@@ -6,6 +6,7 @@ jobs:
   hw:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    env: { HWTEST_SEED: '${{ github.run_id }}${{ matrix.i }}' } # new inputs every time; the log prints it for a rerun
     strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5] } }
     steps:
       - uses: actions/checkout@v4

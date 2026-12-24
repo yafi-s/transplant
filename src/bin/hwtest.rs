@@ -1,6 +1,7 @@
 //! Compare the software model with a real AVX-512 CPU, one instruction form at a time, on random inputs.
 //! usage: hwtest [cases-per-form] [name-filter]    prints one JSON line per instruction form
 //! With HWTEST_FAULTS=1, memory operands are placed across an inaccessible page: hardware and model must agree on which accesses fault.
+//! HWTEST_SEED=n selects other random inputs.
 use iced_x86::*;
 use std::arch::global_asm;
 use std::collections::BTreeMap;
@@ -119,6 +120,7 @@ fn cpu_has(code: Code, flags: &[String]) -> bool {
 }
 
 fn main() {
+    let seed: u64 = std::env::var("HWTEST_SEED").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
     let faults = std::env::var("HWTEST_FAULTS").is_ok_and(|x| x == "1");
     let flags: Vec<String> = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find(|l| l.starts_with("flags")).unwrap_or("").split_whitespace().map(|x| x.replace('_', "")).collect();
     let n: u64 = std::env::args().nth(1).and_then(|x| x.parse().ok()).unwrap_or(400); let filt = std::env::args().nth(2).unwrap_or_default().to_lowercase();
@@ -134,7 +136,7 @@ fn main() {
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
-        let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false;
+        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false;
         for _ in 0..n {
             let Some(mut ins) = build(code, &mut r) else { noenc += 1; break }; let mem = ins.op_kinds().any(|k| k == OpKind::Memory); if faults && !mem { continue }
             let vsib = ins.memory_index().is_vector_register();
@@ -175,7 +177,7 @@ fn main() {
         *tot.entry(st).or_default() += 1;
         println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"first\":{:?}}}", feats.join("+"), first);
     }
-    eprintln!("native={native} {tot:?}");
+    eprintln!("native={native} seed={seed} {tot:?}");
 }
 fn diff(i: &Instruction, s: &Cpu, hw: &Cpu, sw: &Cpu, m: bool) -> String {
     let h = |b: &[u8; 64]| b.chunks(8).rev().map(|c| format!("{:016x}", u64::from_le_bytes(c.try_into().unwrap()))).collect::<Vec<_>>().join("_"); let mut o = format!("{i} mxcsr={:x}", s.mxcsr);
