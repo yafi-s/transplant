@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""table.py RESULTS_DIR    Markdown tables from the raw records. Nothing is dropped: whatever has no result is listed at the end."""
+import collections, glob, json, math, os, statistics as S, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from programs import ALL
+D = sys.argv[1]; rows, fresh, skipped, selft, hosts = [], [], [], [], {}
+def lines(p): return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
+cap = {json.dumps(r, sort_keys=True): r for f in glob.glob(f"{D}/*/capture.jsonl") for r in lines(f)}.values()
+for d in sorted(glob.glob(f"{D}/*/")):
+    if not os.path.exists(d + "host.json"): continue
+    h = json.load(open(d + "host.json")); hosts[d] = h
+    for n, l in (("wake", rows), ("fresh", fresh), ("skipped", skipped), ("selftest", selft)): l += [dict(r, host=h["cpu"], a512=h["avx512"], res=os.path.basename(d[:-1])) for r in lines(f"{d}{n}.jsonl")]
+def wilson(k, n):
+    if not n: return "-"
+    z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
+def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
+med = lambda l: S.median(l) if l else None
+fr = {(r["prog"], r["res"]): r for r in fresh}; T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"]]; methods = [m for m in ("criu", "transplant", "sde", "dravx") if any(r["method"] == m for r in T)]
+print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
+print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
+real = {p["name"] for p in ALL if not p["constructed"]}
+for p in ALL:
+    n = p["name"]; k = [r for r in cap if r.get("ok") and r["prog"] == n]; w = [r["where"] for r in k if "threads" in r["where"]]
+    if any(r["prog"] == n for r in list(cap) + rows): print(f"| {n}{' (constructed)' if p['constructed'] else ''} | {len(k)} | {sum(x['at'] for x in w)} / {sum(x['near'] for x in w)} of {sum(x['threads'] for x in w)} | " + " | ".join(cell([r for r in T if r["method"] == m and r["prog"] == n]) for m in methods) + f" | {cell([r for r in C if r['prog'] == n])} |")
+print("\n## Totals\n\n| | " + " | ".join(methods) + " | control |"); print("|---|" + "---|" * (len(methods) + 1)); ident = lambda l: wilson(sum(r["result"] == "identical" for r in l), len(l))
+good = {(r["artifact"], r["prog"], r["snap"]) for r in C if r["result"] == "identical"}
+print("| All real programs | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real]) for m in methods) + f" | {ident([r for r in C if r['prog'] in real])} |")
+print("| Only snapshots whose control was identical | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real and (r["artifact"], r["prog"], r["snap"]) in good]) for m in methods) + " | |")
+print("| Only snapshots with a thread at or near AVX-512 | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real and r["where"].get("at", 0) + r["where"].get("near", 0) > 0]) for m in methods) + " | |")
+print("| Constructed programs | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] not in real]) for m in methods) + f" | {ident([r for r in C if r['prog'] not in real])} |")
+print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n\nSpeed: lines per second after the wake divided by lines per second of the same program started from scratch on the same machine; medians. \"Late\" leaves out the first 5 seconds.\n")
+print("| Program | Speed | Late speed | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---|")
+for p in ALL:
+    n = p["name"]; w = [r for r in T if r["method"] == "transplant" and r["prog"] == n and r["result"] != "restore_failed"]
+    if not w: continue
+    def rel(k): v = [r[k] / fr[n, r["res"]]["rate"] for r in w if r.get(k) is not None and r["result"] == "identical" and fr.get((n, r["res"]), {}).get("rate")]; return f"{med(v):.2f}" if v else "-"
+    st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; f = [r for r in fresh if r["prog"] == n and not r["a512"]]
+    print(f"| {n} | {rel('rate')} | {rel('late_rate')} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+print("\n## Every failure of transplant\n")
+for r in T:
+    if r["method"] == "transplant" and r["result"] != "identical": print(f"- **{r['prog']}** `{r['artifact']}/{r['prog']}.tar.zst` snap{r['snap']}, from {r['src']}, woken on {r['host']} (`{r['res']}`): {r['result']}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "") + f", {r.get('good_lines', 0)} good lines; first bad: {json.dumps(r.get('first_bad'))}; stats {json.dumps(r.get('stats'))}; kernel {r.get('kernel')}; {r.get('error') or ''} {r.get('complaints') or ''} tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`")
+print("\n## How the other tools failed (most common last words)\n")
+for m in ("criu", "sde", "dravx"):
+    c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
+    for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
+print("\n## Can the attaching tools attach to an ordinary process on these machines?\n"); [print(f"- {r['method']}, process {'stopped' if r['stopped_first'] else 'running'}: alive={r['alive']}, further output {r['more_output']} bytes, attach exit {r['attach_exit']}, libraries mapped {r['tool_mapped']}, said {r['tool'][-300:]!r}") for r in selft]
+print("\n## Not captured, not woken\n"); [print(f"- {json.dumps(r)}") for r in list(cap) if r.get("error") or r.get("original_alive_at_end") is False]
+seen = {(r["artifact"], r["prog"], r["snap"], r["method"]) for r in T}
+for r in skipped: print(f"- time limit: {r['src']}/{r['prog']} {r['methods']} on {r['res']}")
+print("\nMachines: " + "; ".join(f"{a} ({'AVX-512' if b else 'no AVX-512'}) x{v}" for (a, b), v in collections.Counter((h["cpu"], h["avx512"]) for h in hosts.values()).items()))

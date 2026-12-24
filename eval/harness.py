@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Runs as root.   harness.py capture OUT PROG...     start each program, snapshot it at random moments, let it run on
+                harness.py wake SNAPS OUT METHODS PROG...   wake every snapshot of these programs with each method and compare with the truth
+                harness.py selftest OUT METHODS        can the attaching tools attach to an ordinary process here at all?"""
+import glob, json, os, random, re, shutil, signal, struct, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from programs import ALL, BY, ENV
+RUN = "/opt/t/run"; HERE = os.path.dirname(os.path.abspath(__file__)); rng = random.SystemRandom()
+WINDOW = float(os.environ.get("EVAL_WINDOW", 15)); SNAPSHOTS = int(os.environ.get("EVAL_SNAPSHOTS", 3)); MIN_LINES = 3; CRIU = ["--file-locks"]
+def read(p, d=b""):
+    try:
+        with open(p, "rb") as f: return f.read()
+    except OSError: return d
+def host():
+    c = read("/proc/cpuinfo").decode(); return dict(cpu=re.search(r"model name\s*: (.*)", c)[1].strip(), avx512="avx512f" in c, kernel=os.uname().release)
+def stat(pid):
+    s = read(f"/proc/{pid}/stat").decode(errors="replace"); return s.rsplit(")", 1)[1].split() if s else None
+def members(sid): return [int(p) for p in os.listdir("/proc") if p.isdigit() and (s := stat(p)) and int(s[3]) == sid and s[0] not in "ZX"]
+def alive(pid): s = stat(pid); return bool(s) and s[0] not in "ZX"
+def kill(sid):
+    for _ in range(100):
+        m = members(sid)
+        if not m: return
+        for p in m:
+            try: os.kill(p, signal.SIGKILL)
+            except OSError: pass
+        time.sleep(0.1)
+def out(d, name, **k): print(json.dumps(k), flush=True); open(f"{d}/{name}.jsonl", "a").write(json.dumps(k) + "\n")
+def launch(p, live, cmd=None, pid=None):
+    shutil.rmtree(live, ignore_errors=True); os.makedirs(live)
+    if pid: open("/proc/sys/kernel/pid_max", "w").write("4194304"); open("/proc/sys/kernel/ns_last_pid", "w").write(str(pid))  # numbers that are free on the other machine
+    return subprocess.Popen(cmd or p["cmd"], cwd=live, stdin=subprocess.DEVNULL, stdout=open(f"{live}/log", "wb"), stderr=open(f"{live}/err", "wb"), env={**ENV, **p["env"]}, start_new_session=True)
+
+# ---- capture ----
+def fields(b):
+    p = 0; o = []
+    def var():
+        nonlocal p; v = s = 0
+        while True:
+            x = b[p]; p += 1; v |= (x & 127) << s; s += 7
+            if x < 128: return v
+    while p < len(b):
+        t = var(); w = t & 7
+        if w == 0: o.append((t >> 3, var()))
+        elif w == 2: n = var(); o.append((t >> 3, b[p:p + n])); p += n
+        elif w == 1: o.append((t >> 3, struct.unpack_from("<Q", b, p)[0])); p += 8
+        else: o.append((t >> 3, struct.unpack_from("<I", b, p)[0])); p += 4
+    return o
+def rip(core):
+    b = read(core); f = lambda m, n: next(v for k, v in m if k == n); e = fields(b[12:12 + struct.unpack_from("<I", b, 8)[0]]); return f(fields(f(fields(f(e, 2)), 2)), 17)
+def where(img):
+    """For each thread: is the next instruction AVX-512, or is there one among the next 16 in a straight line?"""
+    import capstone
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64); r = []
+    for c in glob.glob(f"{img}/core-*.img"):
+        tid = int(re.search(r"core-(\d+)", c)[1]); ip = rip(c); k = "other"
+        try:
+            with open(f"/proc/{tid}/mem", "rb", 0) as f: f.seek(ip); code = f.read(160)
+        except (OSError, ValueError, OverflowError): code = b""
+        for n, i in enumerate(md.disasm(code, ip)):
+            if n >= 16: break
+            if i.bytes[0] == 0x62 or i.mnemonic[0] == "k": k = "at" if n == 0 else "near"; break
+        r.append(k)
+    return dict(threads=len(r), at=r.count("at"), near=r.count("near"))
+def hook(live, snap):
+    if os.environ.get("CRTOOLS_SCRIPT_ACTION") != "post-dump": return   # every process is still stopped at this point
+    shutil.rmtree(f"{snap}/live", ignore_errors=True); subprocess.run(["cp", "-a", live, f"{snap}/live"], check=True)
+    try: w = where(f"{snap}/img")
+    except Exception as e: w = dict(error=repr(e))
+    json.dump(w, open(f"{snap}/where.json", "w"))
+def capture(o, names):
+    h = host(); os.makedirs(o, exist_ok=True); json.dump(h, open(f"{o}/host.json", "w"))
+    for name in names:
+        p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); live = f"{d}/live"; base = 1_000_000 + 20_000 * [q["name"] for q in ALL].index(name) + rng.randrange(9000)
+        c = launch(p, live, pid=base); t0 = time.time(); lines = lambda: read(f"{live}/log").count(b"\n")
+        while time.time() - t0 < 90 and (time.time() - t0 < p["warm"] or lines() < 3) and c.poll() is None: time.sleep(0.2)
+        if c.poll() is not None or lines() < 3: out(o, "capture", prog=name, error="did not start", err=read(f"{live}/err")[-300:].decode(errors="replace")); kill(c.pid); continue
+        good = 0
+        for k in range(SNAPSHOTS):
+            wait = rng.uniform(0.3, 4); time.sleep(wait); s = f"{d}/snap{k}"; os.makedirs(f"{s}/img")
+            open(f"{d}/hook.sh", "w").write(f"#!/bin/sh\nexec python3 {HERE}/harness.py hook {live} {s}\n"); os.chmod(f"{d}/hook.sh", 0o755)
+            r = subprocess.run(["criu", "dump", "-t", str(c.pid), "-D", f"{s}/img", "-o", "dump.log", "--leave-running", "--action-script", f"{d}/hook.sh"] + CRIU, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
+            ok = r.returncode == 0 and os.path.exists(f"{s}/where.json"); err = [] if ok else [l for l in read(f"{s}/img/dump.log").decode(errors="replace").splitlines() if "Error" in l][:3]
+            meta = dict(prog=name, snap=k, pid=c.pid, ok=ok, after_start=round(time.time() - t0, 2), random_wait=round(wait, 3), src=h["cpu"], error=err)
+            if ok: meta.update(offset=os.path.getsize(f"{s}/live/log"), where=json.load(open(f"{s}/where.json")), mb=sum(os.path.getsize(f) for f in glob.glob(f"{s}/img/*")) >> 20); good += 1
+            else: shutil.rmtree(s, ignore_errors=True)
+            if ok: json.dump(meta, open(f"{s}/meta.json", "w"))
+            out(o, "capture", **meta)
+        time.sleep(WINDOW + 10); up = c.poll() is None; kill(c.pid); c.wait(); shutil.copy(f"{live}/log", f"{d}/truth"); out(o, "capture", prog=name, original_alive_at_end=up, truth_lines=lines(), snapshots=good, err=read(f"{live}/err")[-300:].decode(errors="replace"))
+        shutil.rmtree(live); subprocess.run(f"tar -C / -cf - opt/t/run/{name} | zstd -q -T0 -3 --long=27 -o {o}/{name}.tar.zst", shell=True, check=True); shutil.rmtree(d)
+
+# ---- wake ----
+def compare(truth, got, off):
+    """Whole lines only, starting with the line in progress at the snapshot."""
+    b = got.rfind(b"\n", 0, off) + 1; g = got[b:].split(b"\n")[:-1]; t = truth[b:].split(b"\n")[:-1]; r = dict(new_lines=len(g), beyond_truth=max(0, len(g) - len(t)), same_before=got[:off] == truth[:off])
+    for i, (x, y) in enumerate(zip(g, t)):
+        if x != y: return dict(r, good_lines=i, first_bad=dict(line=i, got=x[:200].decode(errors="replace"), want=y[:200].decode(errors="replace")))
+    return dict(r, good_lines=min(len(g), len(t)), first_bad=None)
+SDE, DRAVX = "/opt/rivals/sde/sde64", "/opt/rivals/dravx/bin64/dravx"
+def attach(method, pids, log):
+    """Attach a rival to stopped processes. It gets 10 s with them stopped; then they are let go while it is still attaching, if need be."""
+    ps = [subprocess.Popen([SDE, "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
+    while time.time() - t < 10 and any(q.poll() is None for q in ps): time.sleep(0.1)
+    r = dict(attach_exit=[q.poll() for q in ps], attach_seconds=round(time.time() - t, 1))
+    for p in pids:
+        try: os.kill(p, signal.SIGCONT)
+        except OSError: pass
+    return ps, r
+def tail(s, n=1200): return s[-n:].decode(errors="replace")
+def wake1(p, m, s, truth, method):
+    name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
+    log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
+    if method == "transplant":
+        tool = subprocess.Popen(["transplant", "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1"}, start_new_session=True)
+        while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
+        restored = b"transplant: woke" in read(log.name)
+    else:
+        c = subprocess.run(["criu", "restore", "-D", img, "-o", "restore.log", "--cpu-cap=none", "-d"] + CRIU + ([] if method == "criu" else ["--leave-stopped"]), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120); restored = c.returncode == 0
+        if restored and method != "criu": ps, a = attach(method, members(pid), log); r.update(a); extra = ps
+    r["restore_seconds"] = round(time.time() - t0, 2)
+    if not restored:
+        e = [l for f in ("restore.log", "wake.log") for l in read(f"{img}/{f}").decode(errors="replace").splitlines() if "Error" in l][:4]; kill(pid); r.update(result="restore_failed", error=e, tool=tail(read(log.name))); return r
+    t1 = time.time(); size = []; dead = None
+    while (t := time.time() - t1) < WINDOW:
+        size.append((round(t, 2), os.path.getsize(f"{live}/log")))
+        if not alive(pid): dead = round(t, 2); break
+        time.sleep(0.25)
+    end = time.time() - t1; got = read(f"{live}/log"); kill(pid)
+    for q in extra:
+        try: os.killpg(q.pid, signal.SIGKILL)
+        except OSError: pass
+    if tool:
+        try: r["tool_exit"] = tool.wait(20)
+        except subprocess.TimeoutExpired: tool.kill(); r["tool_exit"] = "hung"
+    r.update(compare(truth, got, m["offset"])); at5 = next((n for t, n in size if t >= 5), None); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=round(got[at5:].count(b"\n") / (end - 5), 2) if at5 is not None and end > 6 else None)
+    r["result"] = "different" if r["first_bad"] or not r["same_before"] else "dead" if dead is not None else "identical" if r["good_lines"] >= MIN_LINES else "stalled"
+    r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
+    if method == "transplant":
+        x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
+        x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
+    if method not in ("transplant", "criu") or r["result"] != "identical": r["tool"] = tail(tl.encode()); r["err"] = tail(read(f"{live}/err"), 400)
+    return r
+def fresh(o, p, truth):
+    """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
+    if not p["fresh"]: return
+    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); time.sleep(p["warm"] + 5); a = os.path.getsize(f"{live}/log"); t = time.time(); time.sleep(10); g = read(f"{live}/log"); dt = time.time() - t; up = c.poll() is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
+    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], alive=up, rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+def wake(snaps, o, methods, names):
+    os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
+    for a in names: src, name = a.split("/"); items.append((src, name))
+    for group in ([x for x in methods if x in ("criu", "transplant")], [x for x in methods if x not in ("criu", "transplant")]):   # rivals last: they may be cut short by the time limit, and that is reported
+        if not group: continue
+        for src, name in items:
+            if time.time() > limit: out(o, "skipped", src=src, prog=name, methods=group); continue
+            p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); subprocess.run(["tar", "-C", "/", "--use-compress-program=zstd --long=27", "-xf", f"{snaps}/{src}/{name}.tar.zst"], check=True); truth = read(f"{d}/truth")
+            if name not in done and "transplant" in group: fresh(o, p, truth); done.add(name)
+            for s in sorted(glob.glob(f"{d}/snap*")):
+                m = json.load(open(f"{s}/meta.json"))
+                for method in group:
+                    try: r = wake1(p, m, s, truth, method)
+                    except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
+                    out(o, "wake", artifact=src, **r)
+            shutil.rmtree(d, ignore_errors=True)
+def selftest(o, methods):
+    for method in methods:
+        for stopped in (False, True):
+            p = BY["bash_loop"]; live = f"{RUN}/selftest/live"; c = launch(p, live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
+            if stopped: os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
+            ps, a = attach(method, [c.pid], log); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = c.poll() is None; more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
+            for q in ps:
+                try: os.killpg(q.pid, signal.SIGKILL)
+                except OSError: pass
+            out(o, "selftest", method=method, stopped_first=stopped, alive=up, more_output=more, tool_mapped=mapped, tool=tail(read(log.name)), **a)
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[0] == "hook": hook(a[1], a[2])
+    elif a[0] == "capture": capture(a[1], a[2:])
+    elif a[0] == "wake": wake(a[1], a[2], a[3].split(","), a[4:])
+    elif a[0] == "selftest": selftest(a[1], a[2].split(","))

@@ -1,0 +1,1 @@
+{ "note": "first light: a few programs through all three stages", "programs": ["bash_loop", "np_sort", "regs", "zstd"], "snapshots": 2, "machines_per_program": 1, "minutes": 40 }

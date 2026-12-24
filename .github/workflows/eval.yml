@@ -1,0 +1,92 @@
+name: eval
+# Freeze programs on machines with AVX-512, wake them on machines without, compare with what the originals went on to print. See eval/PLAN.md.
+# Starts when eval/request.json changes, so that every run's settings are in the history.
+on: { workflow_dispatch: {}, push: { paths: ['eval/request.json'] } }
+concurrency: { group: 'eval-${{ github.ref }}', cancel-in-progress: false }
+permissions: { contents: read, actions: read }
+env: { GH_TOKEN: '${{ github.token }}' }
+jobs:
+  prefix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs: { t: '${{ steps.t.outputs.t }}', reuse: '${{ steps.t.outputs.reuse }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with: { path: "prefix.tar.zst\ndravx.tar.zst", key: "eval-${{ hashFiles('eval/build_prefix.sh', 'eval/build_dravx.sh', 'eval/w/**') }}" }
+      - if: steps.c.outputs.cache-hit != 'true'
+        run: bash eval/build_prefix.sh && bash eval/build_dravx.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: prefix, path: prefix.tar.zst, retention-days: 30, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: dravx, path: dravx.tar.zst, retention-days: 30, compression-level: 0 }
+      - id: t
+        run: echo "t=$(date +%s)" >> $GITHUB_OUTPUT; echo "reuse=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("reuse_run", ""))')" >> $GITHUB_OUTPUT
+  capture:
+    needs: prefix
+    if: needs.prefix.outputs.reuse == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: cpu
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "k=cap" >> $GITHUB_OUTPUT; grep -m1 'model name' /proc/cpuinfo > ticket; fi
+      - if: steps.cpu.outputs.k
+        uses: actions/upload-artifact@v4
+        with: { name: 'cap-${{ github.run_attempt }}-${{ matrix.i }}', path: ticket, retention-days: 5 }
+      - if: steps.cpu.outputs.k
+        uses: actions/download-artifact@v4
+        with: { name: prefix }
+      - if: steps.cpu.outputs.k
+        run: |
+          bash eval/setup.sh; pip install -q --break-system-packages capstone 2>&1 | tail -1; sudo pip install -q --break-system-packages capstone 2>&1 | tail -1
+          eval $(python3 eval/ticket.py cap-${{ github.run_attempt }} cap-${{ github.run_attempt }}-${{ matrix.i }} ${{ needs.prefix.outputs.t }}); P=$(python3 eval/plan.py capture $rank $total); echo "rank $rank of $total: $P"; mkdir -p out
+          [ -z "$P" ] || sudo env EVAL_SNAPSHOTS=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("snapshots", 3))') python3 eval/harness.py capture out $P; ls -la out
+      - if: ${{ always() && steps.cpu.outputs.k }}
+        uses: actions/upload-artifact@v4
+        with: { name: 'snap-${{ matrix.i }}', path: out, retention-days: 60, compression-level: 0 }
+  clock:
+    needs: [prefix, capture]
+    if: ${{ !cancelled() && needs.prefix.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs: { t: '${{ steps.t.outputs.t }}' }
+    steps: [{ id: t, run: 'echo "t=$(date +%s)" >> $GITHUB_OUTPUT' }]
+  wake:
+    needs: [prefix, clock]
+    if: ${{ !cancelled() && needs.clock.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
+    env: { RUN: "${{ needs.prefix.outputs.reuse || github.run_id }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - id: cpu
+        run: |
+          grep -m1 'model name' /proc/cpuinfo | tee ticket; if grep -q avx512f /proc/cpuinfo; then echo "k=ctl" >> $GITHUB_OUTPUT; else echo "k=tgt" >> $GITHUB_OUTPUT; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: '${{ steps.cpu.outputs.k }}-${{ github.run_attempt }}-${{ matrix.i }}', path: ticket, retention-days: 5 }
+      - id: work
+        run: |
+          K=${{ steps.cpu.outputs.k }}; gh run download $RUN -n prefix; bash eval/setup.sh; sudo mkdir -p /mnt/snaps res; sudo chown $USER /mnt/snaps
+          eval $(python3 eval/ticket.py $K-${{ github.run_attempt }} $K-${{ github.run_attempt }}-${{ matrix.i }} ${{ needs.clock.outputs.t }}); echo "$K rank $rank of $total"; [ "$rank" -ge 0 ] || exit 0
+          for a in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' | grep '^snap-'); do gh run download $RUN -n $a -D /mnt/snaps/$a; done; df -h /mnt; mkdir -p res; sudo chown $USER res; cat /mnt/snaps/*/capture.jsonl > res/capture.jsonl || true
+          P=$(python3 eval/plan.py wake $rank $total /mnt/snaps); echo "$P"; [ -n "$P" ] || exit 0; M=criu; export EVAL_MINUTES=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("minutes", 60))')
+          if [ $K = tgt ]; then gh run download ${{ github.run_id }} -n dravx; bash eval/rivals.sh; cargo build --release --bin transplant 2>&1 | tail -3; sudo cp target/release/transplant /usr/local/bin/; M=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("methods", "criu,transplant,sde,dravx"))'); sudo -E python3 eval/harness.py selftest res sde,dravx; fi
+          git rev-parse HEAD > res/commit; sudo -E python3 eval/harness.py wake /mnt/snaps res $M $P
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'res-${{ steps.cpu.outputs.k }}-${{ matrix.i }}', path: res, retention-days: 90, if-no-files-found: ignore }
+  table:
+    needs: wake
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'res-*', path: results }
+      - run: python3 eval/table.py results | tee table.md >> $GITHUB_STEP_SUMMARY; cat table.md
+      - uses: actions/upload-artifact@v4
+        with: { name: table, path: table.md, retention-days: 90 }
