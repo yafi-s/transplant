@@ -1,8 +1,10 @@
 //! Wake a frozen x86-64 process on a CPU that lacks the vector instructions it was using.
 pub mod criu;
+pub mod elf;
 pub mod interp;
 pub mod state;
 pub mod trace;
+pub mod xlate;
 
 use iced_x86::{Code, CpuidFeature, EncodingKind};
 /// Instructions that raise #UD on a CPU without AVX-512: everything EVEX-encoded, and the VEX-encoded opmask instructions.
