@@ -110,7 +110,7 @@ impl F {
         let (q, m) = (self.quiet(), !self.sign());
         if self.snan(a) { return a | q } if self.snan(b) { return b | q }
         let (a, b) = (self.daz(a, mx), self.daz(b, mx));
-        let v = if self.nan(a) { b } else if self.nan(b) { a } else {
+        let v = if self.nan(b) { a } else if self.nan(a) { b } else {
             let key = |x: u64| { let k = (x & m) as i64; if self.neg(x) { -k - 1 } else { k } }; let abs = |x: u64| ((x & m) as i64, key(x));
             let less = if imm & 2 != 0 { abs(a) < abs(b) } else { key(a) < key(b) }; if less == (imm & 1 == 0) { a } else { b }
         };
@@ -120,6 +120,18 @@ impl F {
         let (x, neg) = (self.daz(x, mx), self.neg(x)); let (zero, fin, den) = (self.zero(x), x & self.inf() != self.inf(), x & self.inf() == 0);
         let is = [self.nan(x) && !self.snan(x), zero && !neg, zero && neg, self.is_inf(x) && !neg, self.is_inf(x) && neg, den && !zero, neg && fin && !zero, self.snan(x)];
         is.iter().enumerate().any(|(i, t)| *t && imm >> i & 1 != 0)
+    }
+    /// vrcp14: the reciprocal to 16 fraction bits, always rounded the same way. Powers of two are exact.
+    fn rcp14(self, x: u64, mx: u32) -> u64 {
+        if self.nan(x) { return x | self.quiet() }
+        let x = self.daz(x, mx); let s = x & self.sign(); if self.is_inf(x) { return s } if self.zero(x) { return s | self.inf() }
+        let (exp, sig) = self.unpack(x); let (e, r) = if sig == 1 << 63 { (-exp, sig) } else { (-exp - 1, approx(&RCP14, sig << 1 >> 48)) }; self.pack(s != 0, e, r, mx & !0x6000)
+    }
+    fn rsqrt14(self, x: u64, mx: u32) -> u64 {
+        if self.nan(x) { return x | self.quiet() }
+        let x = self.daz(x, mx); if self.zero(x) { return x | self.inf() } if self.neg(x) { return self.indef() } if self.is_inf(x) { return 0 }
+        let (exp, sig) = self.unpack(x); let half = -(exp >> 1); let odd = exp as u64 & 1;
+        if sig == 1 << 63 && odd == 0 { self.pack(false, half, sig, 0) } else { self.pack(false, half - 1, approx(&RSQRT14, odd << 15 | sig << 1 >> 49), 0) }
     }
     /// vfixupimm: classify `x`, look up the 4-bit response in `table`, and return the value it names.
     fn fixup(self, d: u64, x: u64, table: u64, mx: u32) -> u64 {
@@ -132,6 +144,30 @@ impl F {
         }
     }
 }
+/// Significand of vrcp14 and vrsqrt14: the top 6 bits of the 16-bit argument choose a line `(a - b * low 10 bits) / 512`.
+fn approx(t: &[(u32, u32); 64], i: u64) -> u64 { let (a, b) = t[(i >> 10) as usize]; 1 << 63 | (((a - b * (i as u32 & 1023)) >> 9) as u64) << 47 }
+// Fitted to every single-precision significand as computed by hardware (tools/fit14.py). AMD Zen 4 and 5 and Intel Emerald Rapids and
+// Granite Rapids agree on all of them. The argument is 16 fraction bits (vrcp14), or the exponent's low bit and 15 fraction bits (vrsqrt14).
+const RCP14: [(u32, u32); 64] = [
+    (33552640, 1009), (32519680, 977), (31519232, 949), (30547968, 921), (29604608, 893), (28690176, 869), (27800320, 843), (26936832, 821),
+    (26096128, 797), (25279488, 777), (24483840, 755), (23710208, 735), (22957056, 717), (22223616, 699), (21508352, 681), (20810752, 663),
+    (20131584, 647), (19468544, 631), (18822656, 617), (18191104, 601), (17575168, 587), (16973568, 573), (16386560, 561), (15811840, 547),
+    (15250944, 535), (14702592, 523), (14167296, 513), (13642240, 501), (13129472, 491), (12627200, 479), (12135936, 469), (11654912, 459),
+    (11184640, 451), (10723072, 441), (10271744, 433), (9828352, 423), (9394688, 415), (8969472, 407), (8552448, 399), (8143616, 391),
+    (7743488, 385), (7349504, 377), (6963456, 369), (6585088, 363), (6213888, 357), (5848320, 349), (5490176, 343), (5138432, 337),
+    (4793088, 331), (4453632, 325), (4120064, 319), (3793408, 315), (3470848, 309), (3154176, 303), (2843648, 299), (2537216, 293),
+    (2236928, 289), (1941248, 285), (1649920, 279), (1364736, 275), (1083648, 271), (806656, 267), (533760, 263), (264960, 259),
+];
+const RSQRT14: [(u32, u32); 64] = [
+    (33551488, 1001), (32526464, 955), (31548032, 915), (30611712, 877), (29714176, 841), (28853120, 807), (28026496, 775), (27232384, 747),
+    (26467584, 719), (25731200, 693), (25021312, 669), (24336896, 647), (23675136, 625), (23035136, 603), (22417280, 585), (21818752, 567),
+    (21238656, 549), (20676992, 533), (20131712, 517), (19602432, 501), (19089024, 487), (18590080, 473), (18105344, 461), (17633664, 449),
+    (17174400, 437), (16727424, 425), (16292608, 415), (15867648, 403), (15454080, 393), (15051520, 385), (14657408, 375), (14273792, 367),
+    (13896320, 707), (13171840, 675), (12480000, 647), (11817472, 619), (11183616, 595), (10574720, 571), (9990272, 549), (9428096, 527),
+    (8887936, 509), (8367488, 491), (7864960, 473), (7380608, 457), (6912640, 441), (6460672, 427), (6023296, 413), (5600640, 401),
+    (5190528, 389), (4792704, 377), (4407168, 365), (4033664, 355), (3670400, 345), (3317504, 335), (2974208, 325), (2640896, 317),
+    (2316544, 309), (2000512, 301), (1692544, 293), (1392384, 285), (1100416, 279), (814720, 271), (536576, 265), (264960, 259),
+];
 /// Rounding mode chosen by the immediate of vrndscale, vreduce and vcvtps2ph.
 fn imm_rc(imm: u8, mx: u32) -> u32 { if imm & 4 != 0 { rc(mx) } else { imm as u32 & 3 } }
 
@@ -242,6 +278,8 @@ pub fn step(x: &mut Ctx) -> R {
         }
         Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.getexp(get(&v, es, j), mx)), es, scalar, 1) }
         Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.getmant(get(&v, es, j), imm, mx)), es, scalar, 1) }
+        Vrcp14ps | Vrcp14pd | Vrcp14ss | Vrcp14sd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.rcp14(get(&v, es, j), mx)), es, scalar, 1) }
+        Vrsqrt14ps | Vrsqrt14pd | Vrsqrt14ss | Vrsqrt14sd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.rsqrt14(get(&v, es, j), mx)), es, scalar, 1) }
         Vscalefps | Vscalefpd | Vscalefss | Vscalefsd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); put(x, &gen(n, es, |j| f.scalef(get(&a, es, j), get(&b, es, j), mx)), es, scalar, 1) }
         Vrangeps | Vrangepd | Vrangess | Vrangesd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); put(x, &gen(n, es, |j| f.range(get(&a, es, j), get(&b, es, j), imm, mx)), es, scalar, 1) }
         Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => {
