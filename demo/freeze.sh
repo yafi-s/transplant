@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# On an AVX-512 machine: start the model, freeze it mid-sentence several times while it keeps running, and keep its full answer as the truth.
+set -uo pipefail; mkdir -p out; M=$(grep -m1 'model name' /proc/cpuinfo | sed 's/.*: //'); echo "$M" | tee out/cpu.txt; grep -q avx512_vnni /proc/cpuinfo || { echo "no AVX-512 here"; rm -rf out; exit 0; }
+sudo add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1; sudo apt-get update -qq; sudo apt-get install -y -qq criu zstd >/dev/null; sudo tar -C / --zstd -xf demo.tar.zst; sudo chown -R root /opt/d
+sudo bash -c 'cd /opt/d; exec setsid /opt/d/bin/llama-simple -m /opt/d/model.gguf -ngl 0 -n 700 "Once upon a time, in a data center far away, a small language model was running on a very large server. One night," > /opt/d/run/out.txt 2> /opt/d/run/err.txt < /dev/null' & sleep 1
+P=$(pgrep -f '^/opt/d/bin/llama-simple' | head -1); for i in 1 2 3 4; do while [ "$(sudo stat -c %s /opt/d/run/out.txt)" -lt $((i*350)) ]; do sleep 0.02; done; sudo mkdir -p /opt/d/run/s$i; sudo criu dump -t $P -D /opt/d/run/s$i -o dump.log --shell-job --leave-running && sudo cp /opt/d/run/out.txt /opt/d/run/s$i.out && sudo cp /opt/d/run/err.txt /opt/d/run/s$i.err; done
+wait; sudo cp /opt/d/run/out.txt /opt/d/run/truth.txt; tail -c 300 /opt/d/run/err.txt; for i in 1 2 3 4; do echo "s$i frozen after $(sudo stat -c %s /opt/d/run/s$i.out) bytes: ...$(sudo tail -c 60 /opt/d/run/s$i.out)"; done; sudo tar -C / -cf - opt/d/run | zstd -q -T0 -3 -o out/frozen.tar.zst; ls -la out
