@@ -28,7 +28,7 @@ pub type R = Result<bool, Fault>;
 
 /// Execute one instruction on `c`. The caller advances the instruction pointer.
 pub fn step(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem) -> R {
-    let vl = match i.code().op_code().vector_length() { 256 => 32, 512 => 64, _ => 16 };
+    let vl = { let o = i.code().op_code(); if o.is_lig() { 16 } else { 16usize << o.l() } };
     let mask = if i.op_mask() == Register::None { !0 } else { c.k[i.op_mask().number()] };
     let mut mxcsr = (c.mxcsr & 0xe040) | 0x1f80;
     match i.rounding_control() {
