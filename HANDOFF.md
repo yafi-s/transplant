@@ -8,5 +8,7 @@ Next, in this order:
 4. **Rivals:** CRIU + Intel SDE attached, and Dr.avx, on the same snapshots. If one already rescues most of them, rethink the claim.
 5. Rerun the five native comparisons in the README on the current build: they were made before `2f869dd`.
 
-Branches `dev/lower` (translations, sequence test, benchmarks) and `dev/eval` (evaluation) hold unfinished, unreviewed work.
-Local worktrees: `../transplant-int` (dev/lower) and `../transplant-fp` (dev/eval).
+Branch `dev/eval` holds an unfinished, unreviewed evaluation: a plan, 27 programs, and capture and wake scripts, trial-run with four programs.
+Whether Intel SDE can be downloaded without accepting a licence dialog was still being checked. Branch `dev/lower` has no work beyond `main`:
+the sequence test, the remaining translations and the benchmarks have not been started.
+Local worktrees: `../transplant-fp` (dev/eval) and `../transplant-int` (dev/lower).
