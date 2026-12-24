@@ -99,18 +99,19 @@ fn main() {
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
-        let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false;
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let mut dig = 0xcbf29ce484222325u64;
         for _ in 0..n {
             let Some(mut ins) = build(code, &mut r) else { noenc += 1; break };
             let mut buf = Box::new(Buf([0; 256])); for c in buf.0.chunks_mut(64) { c.copy_from_slice(&r.vector()) } let addr = buf.0.as_ptr() as u64 + 64;
             let mut enc = Encoder::new(64); if enc.encode(&ins, page as u64).is_err() { noenc += 1; continue }
             let bytes = enc.take_buffer(); ins = Decoder::with_ip(64, &bytes, page as u64, DecoderOptions::NONE).decode();
             let mut c = Cpu::default(); for z in c.z.iter_mut() { *z = r.vector() } for k in c.k.iter_mut() { *k = match r.below(4) { 0 => !0, 1 => r.next() & r.next(), _ => r.next() } } for g in c.gpr.iter_mut() { *g = if r.below(3) == 0 { r.below(100) } else { r.next() } }
-            c.gpr[6] = addr; c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 };
+            c.gpr[6] = addr; c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 } | [0, 0, 0, 0x40, 0x8000, 0x8040][r.below(6) as usize];
             let start = c.clone(); let mem0 = buf.0; let mut soft = c.clone();
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interp::step(&mut soft, &ins, &mut Local)));
             let softmem = buf.0; buf.0 = mem0;
             match done { Ok(Ok(true)) => {} _ => { unsup += 1; if first.is_empty() { first = format!("{ins}") } continue } }
+            for b in soft.z.iter().flatten().chain(&softmem).copied().chain(soft.k.iter().chain(soft.gpr.iter().enumerate().filter(|x| x.0 != 6).map(|x| x.1)).chain([&soft.rflags]).flat_map(|x| x.to_le_bytes())) { dig = (dig ^ b as u64).wrapping_mul(0x100000001b3) }
             if !native { ran += 1; continue }
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()); let j = page.add(bytes.len()); *(j as *mut [u8; 6]) = [0xff, 0x25, 0, 0, 0, 0]; (j.add(6) as *mut u64).write_unaligned(native_done as usize as u64);
@@ -121,7 +122,7 @@ fn main() {
         }
         let st = if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if bad > 0 { "WRONG" } else if native { "ok" } else { "runs" };
         *tot.entry(st).or_default() += 1;
-        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"bad\":{bad},\"first\":{:?}}}", feats.join("+"), first);
+        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"bad\":{bad},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
     }
     eprintln!("native={native} {tot:?}");
 }
