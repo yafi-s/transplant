@@ -1,0 +1,392 @@
+//! Translate one function from AVX-512 to AVX2, in place.
+//!
+//! The state this CPU has no registers for lives in a per-thread area addressed through `gs`. A 512-bit register `zmm0..15` keeps its
+//! lower half in the real `ymm` register; `zmm16..31` live entirely in the area. Instructions without a lowering are kept as they are:
+//! they trap, and the supervisor executes them in software, so an incomplete table costs speed and never correctness.
+//!
+//! One subtlety decides correctness. On an AVX-512 CPU a VEX instruction that writes `ymm3` also clears the upper half of `zmm3`; here
+//! nothing happens. The area therefore holds a validity byte per register: `V[n] == 0` means the upper half is zero. Translated code keeps
+//! it exact for every VEX write in the function. For VEX writes in untranslated code, `LOW[n]` remembers the lower half at the moment
+//! control left translated code; if it has changed since, the upper half was cleared.
+use crate::needs_avx512;
+use iced_x86::code_asm::{eax, rsp, CodeAssembler, CodeLabel};
+use iced_x86::{BlockEncoderOptions, Code, FlowControl, IcedError, Instruction, InstructionInfoFactory, MemoryOperand, Mnemonic, OpAccess, OpKind, Register};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+
+/// Offsets in the per-thread area.
+pub mod area {
+    pub const UP: i64 = 0; // upper halves of zmm0-15
+    pub const HI: i64 = 512; // zmm16-31
+    pub const K: i64 = 1536;
+    pub const LOW: i64 = 1600;
+    pub const SPILL: i64 = 2112;
+    pub const GPR: i64 = 2624;
+    pub const V: i64 = 2752; // 32 bytes
+    pub const SIZE: usize = 4096;
+}
+use area::*;
+
+/// Constants the generated code refers to, placed at the start of every code region.
+pub struct Pool { pub bytes: Vec<u8>, map: HashMap<[u8; 32], u64>, pub base: u64 }
+impl Pool {
+    pub const SIZE: usize = 4096;
+    pub fn new(base: u64) -> Self { Pool { bytes: vec![], map: HashMap::new(), base } }
+    pub fn at(&mut self, v: [u8; 32]) -> u64 { let b = &mut self.bytes; let base = self.base; *self.map.entry(v).or_insert_with(|| { b.extend_from_slice(&v); assert!(b.len() <= Self::SIZE); base + b.len() as u64 - 32 }) }
+}
+fn c32(f: impl Fn(usize) -> u32) -> [u8; 32] { let mut o = [0; 32]; for i in 0..8 { o[i * 4..][..4].copy_from_slice(&f(i).to_le_bytes()) } o }
+fn c64(f: impl Fn(usize) -> u64) -> [u8; 32] { let mut o = [0; 32]; for i in 0..4 { o[i * 8..][..8].copy_from_slice(&f(i).to_le_bytes()) } o }
+fn c16(f: impl Fn(usize) -> u16) -> [u8; 32] { let mut o = [0; 32]; for i in 0..16 { o[i * 2..][..2].copy_from_slice(&f(i).to_le_bytes()) } o }
+fn c8(f: impl Fn(usize) -> u8) -> [u8; 32] { std::array::from_fn(f) }
+
+pub struct Translation { pub code: Vec<u8>, /// original address -> translated address
+    pub map: BTreeMap<u64, u64>, pub entry: u64, pub fast: usize, pub slow: usize, pub slow_forms: BTreeMap<String, usize>, /// for each stretch of translated code: where it ends, what it stands for, and how to get back to the state before it
+    pub back: BTreeMap<u64, Back>, /// scratch registers, and per AVX-512 instruction the upper halves that must be exact when entering there
+    pub free: Vec<usize>, pub live: HashMap<u64, u32> }
+
+/// How to undo a partly executed lowering: the original instruction, and the registers it had borrowed when it started.
+#[derive(Clone, Debug, Default)]
+pub struct Back { pub end: u64, pub ip: u64, pub vec: Vec<u8>, pub gpr: Vec<u8>, /// scratch registers saved for the whole function
+    pub free: Vec<u8>, pub next: u64 }
+
+type E = Result<(), IcedError>;
+fn gs(o: i64) -> MemoryOperand { MemoryOperand::new(Register::None, Register::None, 1, o, 8, false, Register::GS) }
+fn rip(a: u64) -> MemoryOperand { MemoryOperand::with_base_displ(Register::RIP, a as i64) }
+fn y(n: usize) -> Register { Register::YMM0 + n as u32 }
+fn x(n: usize) -> Register { Register::XMM0 + n as u32 }
+
+/// VEX instruction that does the same thing on 128 or 256 bits, for operations that work within 128-bit lanes.
+fn twin(c: Code) -> Option<Code> {
+    static T: OnceLock<HashMap<Code, Code>> = OnceLock::new();
+    T.get_or_init(|| {
+        use Mnemonic::*;
+        let lanewise = |m: Mnemonic| matches!(m, Vaddps | Vaddpd | Vsubps | Vsubpd | Vmulps | Vmulpd | Vdivps | Vdivpd | Vminps | Vminpd | Vmaxps | Vmaxpd | Vsqrtps | Vsqrtpd | Vandps | Vandpd | Vandnps | Vandnpd | Vorps | Vorpd | Vxorps | Vxorpd
+            | Vpaddb | Vpaddw | Vpaddd | Vpaddq | Vpsubb | Vpsubw | Vpsubd | Vpsubq | Vpaddsb | Vpaddsw | Vpaddusb | Vpaddusw | Vpsubsb | Vpsubsw | Vpsubusb | Vpsubusw | Vpmulld | Vpmullw | Vpmulhw | Vpmulhuw | Vpmulhrsw | Vpmuludq | Vpmuldq | Vpmaddwd | Vpmaddubsw | Vpsadbw
+            | Vpminub | Vpminuw | Vpminud | Vpminsb | Vpminsw | Vpminsd | Vpmaxub | Vpmaxuw | Vpmaxud | Vpmaxsb | Vpmaxsw | Vpmaxsd | Vpavgb | Vpavgw | Vpabsb | Vpabsw | Vpabsd
+            | Vpshufb | Vpshufd | Vpshufhw | Vpshuflw | Vshufps | Vshufpd | Vpermilps | Vpermilpd | Vpalignr | Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq | Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq | Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd
+            | Vpackssdw | Vpacksswb | Vpackusdw | Vpackuswb | Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw | Vpsllvd | Vpsllvq | Vpsrlvd | Vpsrlvq | Vpsravd | Vpslldq | Vpsrldq | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq | Vmovshdup | Vmovsldup | Vmovddup)
+            || format!("{m:?}").starts_with("Vfmadd") || format!("{m:?}").starts_with("Vfmsub") || format!("{m:?}").starts_with("Vfnm");
+        let names: HashMap<String, Code> = Code::values().filter(|c| c.encoding() == iced_x86::EncodingKind::VEX).map(|c| (format!("{c:?}"), c)).collect();
+        let mut t = HashMap::new();
+        for c in Code::values().filter(|c| c.encoding() == iced_x86::EncodingKind::EVEX) {
+            let m = c.mnemonic(); let n = format!("{c:?}"); let alias = [("Vpandd", "Vpand"), ("Vpandq", "Vpand"), ("Vpandnd", "Vpandn"), ("Vpandnq", "Vpandn"), ("Vpord", "Vpor"), ("Vporq", "Vpor"), ("Vpxord", "Vpxor"), ("Vpxorq", "Vpxor")];
+            let mn = format!("{m:?}"); let al = alias.iter().find(|a| a.0 == mn); if !lanewise(m) && al.is_none() { continue }
+            let mut v = n.replacen("EVEX_", "VEX_", 1).replace("_k1z", "").replace("_er", "").replace("_sae", "").replace("zmmm512", "ymmm256").replace("zmm", "ymm"); for b in ["b16", "b32", "b64"] { v = v.replace(&format!("m256{b}"), "m256").replace(&format!("m128{b}"), "m128") }
+            if let Some(a) = al { v = v.replacen(&format!("_{}_", a.0), &format!("_{}_", a.1), 1) }
+            if let Some(w) = names.get(&v) { t.insert(c, *w); }
+        }
+        t
+    }).get(&c).copied()
+}
+
+/// Size of the elements a writemask bit covers.
+fn mask_size(i: &Instruction) -> usize {
+    use Mnemonic::*;
+    match i.mnemonic() { Vpmaddwd | Vpslld | Vpsrld | Vpsrad => 4, Vpmaddubsw | Vpackssdw | Vpackusdw | Vpsllw | Vpsrlw | Vpsraw => 2, Vpacksswb | Vpackuswb => 1, Vpmuludq | Vpmuldq | Vpsllq | Vpsrlq => 8, _ => i.code().op_code().memory_size().element_size() }
+}
+
+/// What the function does to vector registers, per instruction.
+#[derive(Clone, Copy, Default)]
+struct Fx { /// zmm registers whose bits 256.. are read
+    rd: u32, /// written with possibly non-zero bits 256..
+    wr: u32, /// bits 256.. cleared
+    clr: u32, /// lower half written by a legacy SSE instruction, which leaves the upper half alone
+    sse: u32 }
+
+struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the function never touches, used as scratch throughout
+    free: Vec<usize>, tmp: Vec<usize>, spilled: Vec<usize>, gp: Vec<Register>, log: (Vec<u8>, Vec<u8>) }
+
+pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> {
+    let _ = &dispatch; let mut inf = InstructionInfoFactory::new(); let n = ins.len(); let (lo, hi) = (ins[0].ip(), ins[n - 1].next_ip()); let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
+    let mut used = 0u32; let mut fx = vec![Fx::default(); n];
+    for (j, i) in ins.iter().enumerate() {
+        let vz = matches!(i.mnemonic(), Mnemonic::Vzeroupper | Mnemonic::Vzeroall); if vz { fx[j].clr = 0xffff; if i.mnemonic() == Mnemonic::Vzeroall { used |= 0xffff } continue }
+        let vex = i.encoding() == iced_x86::EncodingKind::VEX; let evex = i.encoding() == iced_x86::EncodingKind::EVEX;
+        for r in inf.info(i).used_registers() {
+            let g = r.register(); if !g.is_vector_register() { continue } let m = 1u32 << g.number(); if g.number() < 16 { used |= m }
+            let w = matches!(r.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite); let rd = !matches!(r.access(), OpAccess::Write);
+            if evex { if g.is_zmm() && rd { fx[j].rd |= m } if w { let d = i.op0_register(); let wide = d.is_zmm() && d.number() == g.number(); if wide { fx[j].wr |= m } else { fx[j].clr |= m } } }
+            else if vex && w { fx[j].clr |= m } else if w { fx[j].sse |= m }
+        }
+        fx[j].clr &= !fx[j].wr;
+    }
+    // Which upper halves are read later inside the function (so the slot itself must hold the right bytes)?
+    let succ = |j: usize| -> (Vec<usize>, bool) { let i = &ins[j]; let t = || idx.get(&i.near_branch_target()).copied(); let nx = if j + 1 < n { Some(j + 1) } else { None };
+        match i.flow_control() { FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall | FlowControl::Interrupt | FlowControl::XbeginXabortXend => (nx.into_iter().collect(), false), FlowControl::ConditionalBranch => (nx.into_iter().chain(t()).collect(), t().is_none()), FlowControl::UnconditionalBranch => (t().into_iter().collect(), t().is_none()), FlowControl::IndirectBranch => (vec![], true), _ => (vec![], false) } };
+    let indirect = ins.iter().any(|i| i.flow_control() == FlowControl::IndirectBranch); let mut live = vec![0u32; n]; let mut ch = true;
+    while ch { ch = false; for j in (0..n).rev() { let (s, _) = succ(j); let mut o = s.iter().fold(0, |a, k| a | live[*k]); if indirect && ins[j].flow_control() == FlowControl::IndirectBranch { o = !0 } let v = fx[j].rd | (o & !(fx[j].wr | fx[j].clr)); if v != live[j] { live[j] = v; ch = true } } }
+    let live_out: Vec<u32> = (0..n).map(|j| if ins[j].flow_control() == FlowControl::IndirectBranch { !0 } else { succ(j).0.iter().fold(0, |a, k| a | live[*k]) }).collect();
+    // Validity byte already known to be 1 (or 0) on every path, so the store can be skipped.
+    let (mut k1, mut k0) = (vec![!0u32; n], vec![!0u32; n]); let ei = idx[&entry]; (k1[ei], k0[ei]) = (0, 0); if indirect { k1.fill(0); k0.fill(0) }
+    if !indirect { let mut pred = vec![vec![]; n]; for j in 0..n { for s in succ(j).0 { pred[s].push(j) } } let mut ch = true;
+        while ch { ch = false; for j in 0..n { if j == ei { continue } let (mut a, mut b) = (!0u32, !0u32); if pred[j].is_empty() { (a, b) = (0, 0) }
+            for p in &pred[j] { let (mut x1, mut x0) = (k1[*p], k0[*p]); let f = fx[*p]; x1 = (x1 | f.wr) & !f.clr; x0 = (x0 | f.clr) & !f.wr; if matches!(ins[*p].flow_control(), FlowControl::Call | FlowControl::IndirectCall) { (x1, x0) = (0, 0) } a &= x1; b &= x0 }
+            if (a, b) != (k1[j], k0[j]) { (k1[j], k0[j]) = (a, b); ch = true } } } }
+    let written = fx.iter().fold(0, |a, f| a | f.wr | f.sse) & 0xffff;
+
+    let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) };
+    let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
+    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    // Function entry: save scratch registers, bring live upper halves up to date.
+    g.a.set_label(&mut start)?; g.save_free()?; g.guard(live[ei], None)?; { let l = lab[ei]; g.a.jmp(l)? }
+    for (j, i) in ins.iter().enumerate() {
+        g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); let f = fx[j]; let next_native = |k: &[u32], j: usize| k[j];
+        let maybe = written & !next_native(&k0, j); // upper halves that may be non-zero here
+        match i.flow_control() {
+            FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
+                if !needs_avx512(i.code()) { g.a.add_instruction(*i)? } else {
+                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; continue }
+                }
+                g.valid(f.wr & !k1[j], 1)?; g.valid(f.clr & !k0[j], 0)?; g.zero_slots(f.clr & live_out[j])?;
+            }
+            FlowControl::Call | FlowControl::IndirectCall => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; let lv = live_out[j]; g.guard(lv, Some(()))?; }
+            FlowControl::Return => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
+            FlowControl::UnconditionalBranch => match idx.get(&i.near_branch_target()) { Some(t) => { let l = lab[*t]; g.a.jmp(l)? } None => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? } },
+            FlowControl::ConditionalBranch => { let l = match idx.get(&i.near_branch_target()) { Some(t) => lab[*t], None => { let l = g.a.create_label(); exits.push((l, i.near_branch_target(), maybe)); l } }; g.jcc(i, l)? }
+            // A jump table or an indirect tail call: go to the original address. If it is inside this function the next AVX-512 instruction traps and re-enters.
+            FlowControl::IndirectBranch => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
+        }
+    }
+    g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.lows(m)?; g.restore_free()?; g.a.jmp(t)? }
+    let r = g.a.assemble_options(at, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; for (ip, l) in &marks { let a = r.label_ip(l)?; if (lo..hi).contains(ip) { out.map.insert(*ip, a); } } out.entry = r.label_ip(&start)?;
+    let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, free: freev.clone(), next: end }); } out.code = r.inner.code_buffer; Ok(out)
+}
+
+/// Code that enters a translated function in the middle, coming from untranslated code.
+pub fn side_entry(free: &[usize], live: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) }; g.save_free()?; g.guard(live, None)?; g.a.jmp(target)?; g.a.assemble(at)
+}
+
+impl Gen<'_> {
+    fn i(&mut self, i: Result<Instruction, IcedError>) -> E { let i = i?; self.a.add_instruction(i) }
+    fn i3(&mut self, c: Code, d: Register, s: Register, t: impl Into<Src>) -> E { match t.into() { Src::R(r) => self.i(Instruction::with3(c, d, s, r)), Src::M(m) => self.i(Instruction::with3(c, d, s, m)) } }
+    fn ld(&mut self, d: Register, m: impl Into<Src>) -> E { match m.into() { Src::R(r) if r == d => Ok(()), Src::R(r) => self.i(Instruction::with2(Code::VEX_Vmovdqa_ymm_ymmm256, d, r)), Src::M(m) => self.i(Instruction::with2(Code::VEX_Vmovdqu_ymm_ymmm256, d, m)) } }
+    fn st(&mut self, m: MemoryOperand, s: Register) -> E { self.i(Instruction::with2(Code::VEX_Vmovdqu_ymmm256_ymm, m, s)) }
+    fn save_free(&mut self) -> E { for r in self.free.clone() { self.st(gs(SPILL + 32 * r as i64), y(r))? } Ok(()) }
+    fn restore_free(&mut self) -> E { for r in self.free.clone() { self.ld(y(r), gs(SPILL + 32 * r as i64))? } Ok(()) }
+    fn valid(&mut self, set: u32, v: u32) -> E {
+        // A run of eight zero bytes at once covers vzeroupper.
+        for q in 0..4 { let b = set >> (q * 8) & 0xff; if b == 0xff && v == 0 { self.i(Instruction::with2(Code::Mov_rm64_imm32, gs(V + q as i64 * 8), 0))? } else { for n in 0..8 { if b >> n & 1 != 0 { self.i(Instruction::with2(Code::Mov_rm8_imm8, gs(V + q as i64 * 8 + n as i64), v))? } } } } Ok(())
+    }
+    fn zero_slots(&mut self, set: u32) -> E { for n in 0..32 { if set >> n & 1 != 0 { for q in 0..4 { self.i(Instruction::with2(Code::Mov_rm64_imm32, gs(half(n, 1) + q * 8), 0))? } } } Ok(()) }
+    fn lows(&mut self, set: u32) -> E { for n in 0..16 { if set >> n & 1 != 0 { self.st(gs(LOW + 32 * n as i64), y(n))? } } Ok(()) }
+    /// Make the slots of these registers hold their true upper halves: zero if marked zero, or if untranslated code has changed the lower half.
+    fn guard(&mut self, set: u32, after_call: Option<()>) -> E {
+        let _ = after_call; if set == 0 { return Ok(()) } let own = self.free.first().copied(); let t = own.unwrap_or(15);
+        self.i(Instruction::with2(Code::Mov_rm64_r64, gs(GPR), Register::RAX))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;
+        if own.is_none() { self.st(gs(SPILL + 32 * t as i64), y(t))? }
+        for n in 0..32usize { if set >> n & 1 == 0 { continue }
+            let mut zero = self.a.create_label(); let mut ok = self.a.create_label(); self.i(Instruction::with2(Code::Cmp_rm8_imm8, gs(V + n as i64), 0u32))?; self.a.je(zero)?;
+            if n < 16 { let cur: Src = if n == t && own.is_none() { gs(SPILL + 32 * t as i64).into() } else { y(n).into() }; self.ld(y(t), gs(LOW + 32 * n as i64))?; self.i3(Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256, y(t), y(t), cur)?; self.i(Instruction::with2(Code::VEX_Vpmovmskb_r32_ymm, Register::EAX, y(t)))?; self.a.cmp(eax, -1)?; self.a.je(ok)?; } else { self.a.jmp(ok)? }
+            self.a.set_label(&mut zero)?; self.zero_slots(1 << n)?; self.valid(1 << n, 0)?; self.a.set_label(&mut ok)?; self.a.nop()?; }
+        if own.is_none() { self.ld(y(t), gs(SPILL + 32 * t as i64))? }
+        self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))
+    }
+    fn jcc(&mut self, i: &Instruction, l: CodeLabel) -> E {
+        use iced_x86::ConditionCode as C; let a = &mut self.a;
+        match i.condition_code() { C::o => a.jo(l), C::no => a.jno(l), C::b => a.jb(l), C::ae => a.jae(l), C::e => a.je(l), C::ne => a.jne(l), C::be => a.jbe(l), C::a => a.ja(l), C::s => a.js(l), C::ns => a.jns(l), C::p => a.jp(l), C::np => a.jnp(l), C::l => a.jl(l), C::ge => a.jge(l), C::le => a.jle(l), C::g => a.jg(l),
+            C::None => match i.mnemonic() { Mnemonic::Jrcxz => a.jrcxz(l), Mnemonic::Jecxz => a.jecxz(l), Mnemonic::Loop => a.loop_(l), Mnemonic::Loope => a.loope(l), _ => a.loopne(l) } }
+    }
+    /// Take `n` scratch vector registers that this instruction does not use. If the function leaves too few free, borrow some and put them back in `done`.
+    fn take(&mut self, i: &Instruction, n: usize) -> Result<Vec<Register>, IcedError> {
+        let mut v: Vec<usize> = self.free.iter().copied().filter(|r| !self.tmp.contains(r)).take(n).collect(); let mut inf = InstructionInfoFactory::new(); let used: Vec<usize> = inf.info(i).used_registers().iter().filter(|r| r.register().is_vector_register()).map(|r| r.register().number()).collect();
+        for r in (0..16).rev() { if v.len() == n { break } if !used.contains(&r) && !self.free.contains(&r) && !self.tmp.contains(&r) { self.st(gs(SPILL + 32 * r as i64), y(r))?; self.spilled.push(r); self.log.0.push(r as u8); v.push(r) } }
+        self.tmp.extend(&v); Ok(v.into_iter().map(y).collect())
+    }
+    /// A scratch general register, saved in the area. Its 64-bit name.
+    fn gpr(&mut self, i: &Instruction) -> Result<Register, IcedError> {
+        let mut inf = InstructionInfoFactory::new(); let info = inf.info(i); let used: Vec<Register> = info.used_registers().iter().map(|r| r.register().full_register()).chain(info.used_memory().iter().flat_map(|m| [m.base().full_register(), m.index().full_register()])).collect();
+        let r = [Register::RAX, Register::RCX, Register::RDX, Register::RSI, Register::RDI, Register::R8, Register::R9].into_iter().find(|r| !used.contains(r) && !self.gp.contains(r)).unwrap(); let s = self.gp.len() as i64; self.gp.push(r); self.log.1.push(r.number() as u8); self.i(Instruction::with2(Code::Mov_rm64_r64, gs(GPR + 8 + 8 * s), r))?; Ok(r)
+    }
+    fn done(&mut self) -> E { for r in std::mem::take(&mut self.spilled) { self.ld(y(r), gs(SPILL + 32 * r as i64))? } self.tmp.clear(); for (s, r) in std::mem::take(&mut self.gp).into_iter().enumerate() { self.i(Instruction::with2(Code::Mov_r64_rm64, r, gs(GPR + 8 + 8 * s as i64)))? } Ok(()) }
+
+    /// Half `h` of vector operand `n`: a real register, a slot, or the instruction's own memory operand. `None` for broadcasts.
+    fn src(&self, i: &Instruction, n: u32, h: usize) -> Option<Src> {
+        if i.op_kind(n) == OpKind::Memory { if i.is_broadcast() { return None } return Some(mem(i, 32 * h as i64)?.into()) }
+        let r = i.op_register(n).number(); Some(if r < 16 && h == 0 { y(r).into() } else { gs(half(r, h)).into() })
+    }
+    /// Like `src`, but always in a register, and with broadcasts expanded.
+    fn reg(&mut self, i: &Instruction, n: u32, h: usize, t: Register) -> Result<Register, IcedError> {
+        match self.src(i, n, h) { Some(Src::R(r)) => Ok(r), Some(m) => { self.ld(t, m)?; Ok(t) }
+            None => { let m = mem(i, 0).unwrap(); self.i(Instruction::with2(if i.memory_size().size() == 8 { Code::VEX_Vbroadcastsd_ymm_m64 } else { Code::VEX_Vbroadcastss_ymm_m32 }, t, m))?; Ok(t) } }
+    }
+    /// All-ones in the elements of half `h` whose mask bit is set.
+    fn mask(&mut self, k: usize, es: usize, h: usize, t: Register) -> E {
+        let kb = K + 8 * k as i64;
+        match es {
+            4 => { let c = self.pool.at(c32(|j| 1 << (j + 8 * h))); self.i(Instruction::with2(Code::VEX_Vpbroadcastd_ymm_xmmm32, t, gs(kb)))?; self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, t, rip(c))?; self.i3(Code::VEX_Vpcmpeqd_ymm_ymm_ymmm256, t, t, rip(c)) }
+            8 => { let c = self.pool.at(c64(|j| 1 << (j + 4 * h))); self.i(Instruction::with2(Code::VEX_Vpbroadcastq_ymm_xmmm64, t, gs(kb)))?; self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, t, rip(c))?; self.i3(Code::VEX_Vpcmpeqq_ymm_ymm_ymmm256, t, t, rip(c)) }
+            2 => { let c = self.pool.at(c16(|j| 1 << j)); self.i(Instruction::with2(Code::VEX_Vpbroadcastw_ymm_xmmm16, t, gs(kb + 2 * h as i64)))?; self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, t, rip(c))?; self.i3(Code::VEX_Vpcmpeqw_ymm_ymm_ymmm256, t, t, rip(c)) }
+            _ => { let (s, c) = (self.pool.at(c8(|j| (j / 8) as u8)), self.pool.at(c8(|j| 1 << (j % 8)))); self.i(Instruction::with2(Code::VEX_Vpbroadcastd_ymm_xmmm32, t, gs(kb + 4 * h as i64)))?; self.i3(Code::VEX_Vpshufb_ymm_ymm_ymmm256, t, t, rip(s))?; self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, t, rip(c))?; self.i3(Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256, t, t, rip(c)) }
+        }
+    }
+    /// Write half `h` of the destination register, applying the instruction's mask. `r` holds the result; `t` is scratch.
+    fn put(&mut self, i: &Instruction, h: usize, r: Register, es: usize, t: Register) -> E {
+        let d = i.op0_register().number(); let slot = gs(half(d, h)); let k = i.op_mask(); let mut r = r; let narrow = i.op0_register().is_xmm();
+        if k != Register::None {
+            self.mask(k.number(), es, h, t)?;
+            if i.zeroing_masking() { self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, t, r)?; } else { // t = mask ? r : old
+                if d < 16 && h == 0 { self.i(Instruction::with4(Code::VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, y(d), y(d), r, t))?; return if narrow { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(d), x(d))) } else { Ok(()) } }
+                // blend(old, r, t) with old in memory: compute r where set, old elsewhere, using an inverted select
+                let o = { assert_ne!(r, t); r }; self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, o, o, t)?; self.i3(Code::VEX_Vpandn_ymm_ymm_ymmm256, t, t, slot)?; self.i3(Code::VEX_Vpor_ymm_ymm_ymmm256, t, t, o)?; }
+            r = t; if narrow { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t.number()), x(t.number())))? }
+        }
+        if d < 16 && h == 0 { self.ld(y(d), r) } else { self.st(slot, r) }
+    }
+    fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> { if i.rounding_control() != iced_x86::RoundingControl::None || i.suppress_all_exceptions() { return Ok(false) } let r = self.lower1(i, live)?; self.done()?; Ok(r) }
+    fn lower1(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
+        use Mnemonic::*; let oc = i.code().op_code(); let vl = if oc.is_lig() { 16 } else { 16usize << oc.l() }; let halves = if vl == 64 { 2 } else { 1 }; let m = i.mnemonic(); let masked = i.op_mask() != Register::None; let _ = live;
+        if i.is_ip_rel_memory_operand() && i.op_kinds().any(|k| k == OpKind::Memory) && vl == 64 && mem(i, 32).is_none() { return Ok(false) }
+        // Same operation, one half at a time.
+        if let Some(c) = twin(i.code()) {
+            let es = if masked { mask_size(i) } else { 4 }; if masked && (![1, 2, 4, 8].contains(&es) || i.is_broadcast() || (i.op_kinds().any(|k| k == OpKind::Memory) && es != oc.memory_size().element_size())) { return Ok(false) }
+            let fma = format!("{m:?}").starts_with("Vfm") || format!("{m:?}").starts_with("Vfnm"); let nop = i.op_count(); let imm = nop > 1 && i.op_kind(nop - 1) == OpKind::Immediate8; let nv = if imm { nop - 1 } else { nop }; let count = matches!(m, Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw) && !imm;
+            let t = self.take(i, 4)?; let small = vl == 16;
+            for h in 0..halves {
+                let sz = |r: Register| if small { x(r.number()) } else { r }; let fix = |s: Src| match s { Src::R(r) => Src::R(sz(r)), s => s };
+                let (d, first) = if fma { let o = self.reg(i, 0, h, t[0])?; if o != t[0] { self.ld(t[0], o)? } (t[0], 1) } else { (t[0], 1) }; let last = nv - 1;
+                // the last source may stay in memory; broadcasts and masked loads (which may touch pages the program must not) are handled apart
+                if masked && i.op_kind(last) == OpKind::Memory && !i.is_broadcast() { if es < 4 { self.undo(); return Ok(false) } self.mask(i.op_mask().number(), es, h, t[1])?; let mm = mem(i, 32 * h as i64).unwrap(); self.i(Instruction::with3(if small { if es == 8 { Code::VEX_Vpmaskmovq_xmm_xmm_m128 } else { Code::VEX_Vpmaskmovd_xmm_xmm_m128 } } else if es == 8 { Code::VEX_Vpmaskmovq_ymm_ymm_m256 } else { Code::VEX_Vpmaskmovd_ymm_ymm_m256 }, sz(t[1]), sz(t[1]), mm))? }
+                let lastop: Src = if count { if i.op_kind(last) == OpKind::Memory { mem(i, 0).unwrap().into() } else { let r = i.op_register(last).number(); if r < 16 { x(r).into() } else { gs(half(r, 0)).into() } } } else if i.is_broadcast() { sz(self.reg(i, last, h, t[1])?).into() } else if masked && i.op_kind(last) == OpKind::Memory { sz(t[1]).into() } else { fix(self.src(i, last, h).unwrap()) };
+                let ins = if last == first { match (lastop, imm) { (Src::R(r), false) => Instruction::with2(c, sz(d), r), (Src::M(r), false) => Instruction::with2(c, sz(d), r), (Src::R(r), true) => Instruction::with3(c, sz(d), r, i.immediate8() as u32), (Src::M(r), true) => Instruction::with3(c, sz(d), r, i.immediate8() as u32) } }
+                    else { let a = sz(self.reg(i, first, h, t[2])?); match (lastop, imm) { (Src::R(r), false) => Instruction::with3(c, sz(d), a, r), (Src::M(r), false) => Instruction::with3(c, sz(d), a, r), (Src::R(r), true) => Instruction::with4(c, sz(d), a, r, i.immediate8() as u32), (Src::M(r), true) => Instruction::with4(c, sz(d), a, r, i.immediate8() as u32) } };
+                self.i(ins)?; self.hold(i, h, d, es, t[3])?;
+            }
+            return self.commit(i, halves);
+        }
+        match m {
+            Vmovdqu8 | Vmovdqu16 | Vmovdqu32 | Vmovdqu64 | Vmovdqa32 | Vmovdqa64 | Vmovups | Vmovupd | Vmovaps | Vmovapd | Vmovntdq | Vmovntps | Vmovntpd | Vmovntdqa => {
+                let es = oc.memory_size().element_size().max(1); let t = self.take(i, 3)?; let small = vl == 16; let sz = |r: Register| if small { x(r.number()) } else { r };
+                if i.op0_kind() == OpKind::Memory {
+                    if masked && es < 4 { self.undo(); return Ok(false) }
+                    for h in 0..halves { let mm = mem(i, 32 * h as i64).unwrap(); let s = self.reg(i, 1, h, t[0])?;
+                        if masked { self.mask(i.op_mask().number(), es, h, t[1])?; self.i(Instruction::with3(if small { if es == 8 { Code::VEX_Vpmaskmovq_m128_xmm_xmm } else { Code::VEX_Vpmaskmovd_m128_xmm_xmm } } else if es == 8 { Code::VEX_Vpmaskmovq_m256_ymm_ymm } else { Code::VEX_Vpmaskmovd_m256_ymm_ymm }, mm, sz(t[1]), sz(s)))? }
+                        else { self.i(Instruction::with2(if small { Code::VEX_Vmovdqu_xmmm128_xmm } else { Code::VEX_Vmovdqu_ymmm256_ymm }, mm, sz(s)))? } }
+                    return Ok(true);
+                }
+                for h in 0..halves {
+                    if masked && i.op1_kind() == OpKind::Memory { if es < 4 { self.undo(); return Ok(false) } self.mask(i.op_mask().number(), es, h, t[0])?; let mm = mem(i, 32 * h as i64).unwrap(); self.i(Instruction::with3(if small { if es == 8 { Code::VEX_Vpmaskmovq_xmm_xmm_m128 } else { Code::VEX_Vpmaskmovd_xmm_xmm_m128 } } else if es == 8 { Code::VEX_Vpmaskmovq_ymm_ymm_m256 } else { Code::VEX_Vpmaskmovd_ymm_ymm_m256 }, sz(t[0]), sz(t[0]), mm))? }
+                    else { match self.src(i, 1, h).unwrap() { Src::R(r) => self.i(Instruction::with2(if small { Code::VEX_Vmovdqa_xmm_xmmm128 } else { Code::VEX_Vmovdqa_ymm_ymmm256 }, sz(t[0]), sz(r)))?, Src::M(q) => self.i(Instruction::with2(if small { Code::VEX_Vmovdqu_xmm_xmmm128 } else { Code::VEX_Vmovdqu_ymm_ymmm256 }, sz(t[0]), q))? } }
+                    self.hold(i, h, t[0], es, t[1])?;
+                }
+                self.commit(i, halves)
+            }
+            Vpbroadcastb | Vpbroadcastw | Vpbroadcastd | Vpbroadcastq | Vbroadcastss | Vbroadcastsd => {
+                let es = match m { Vpbroadcastb => 1, Vpbroadcastw => 2, Vpbroadcastd | Vbroadcastss => 4, _ => 8 }; if masked && i.op1_kind() == OpKind::Memory { return Ok(false) }
+                let t = self.take(i, 3)?; let c = match es { 1 => Code::VEX_Vpbroadcastb_ymm_xmmm8, 2 => Code::VEX_Vpbroadcastw_ymm_xmmm16, 4 => Code::VEX_Vpbroadcastd_ymm_xmmm32, _ => Code::VEX_Vpbroadcastq_ymm_xmmm64 };
+                if i.op1_kind() == OpKind::Memory { self.i(Instruction::with2(c, t[0], mem(i, 0).unwrap()))? } else { let r = i.op1_register();
+                    if r.is_gpr() { let g = r.full_register(); if es == 8 { self.i(Instruction::with2(Code::VEX_Vmovq_xmm_rm64, x(t[0].number()), g))? } else { self.i(Instruction::with2(Code::VEX_Vmovd_xmm_rm32, x(t[0].number()), r.full_register32()))? } self.i(Instruction::with2(c, t[0], x(t[0].number())))? }
+                    else if r.number() < 16 { self.i(Instruction::with2(c, t[0], x(r.number())))? } else { self.i(Instruction::with2(c, t[0], gs(half(r.number(), 0))))? } }
+                if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? }
+                for h in 0..halves { self.ld(t[1], t[0])?; self.hold(i, h, t[1], es, t[2])? } self.commit(i, halves)
+            }
+            Vmovd | Vmovq => {
+                let (d, s) = (i.op0_kind(), i.op1_kind()); let q = m == Vmovq; use Code::*;
+                if d == OpKind::Register && i.op0_register().is_vector_register() {
+                    let t = self.take(i, 1)?; let w = x(t[0].number()); let v = if s == OpKind::Register { let r = i.op1_register(); if r.is_gpr() { Instruction::with2(if q { VEX_Vmovq_xmm_rm64 } else { VEX_Vmovd_xmm_rm32 }, w, r) } else if r.number() < 16 { Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, x(r.number())) } else { Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, gs(half(r.number(), 0))) } } else { Instruction::with2(if q { VEX_Vmovq_xmm_xmmm64 } else { VEX_Vmovd_xmm_rm32 }, w, mem(i, 0).unwrap()) };
+                    self.i(v)?; self.hold(i, 0, t[0], 4, t[0])?; return Ok(true) }
+                let r = i.op1_register().number(); if d == OpKind::Register { let g = i.op0_register(); return self.i(if r < 16 { Instruction::with2(if q { VEX_Vmovq_rm64_xmm } else { VEX_Vmovd_rm32_xmm }, g, x(r)) } else { Instruction::with2(if q { Mov_r64_rm64 } else { Mov_r32_rm32 }, g, gs(half(r, 0))) }).map(|_| true) }
+                let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovdqu_xmm_xmmm128, w, if r < 16 { return self.i(Instruction::with2(if q { VEX_Vmovq_xmmm64_xmm } else { VEX_Vmovd_rm32_xmm }, mem(i, 0).unwrap(), x(r))).map(|_| true) } else { gs(half(r, 0)) }))?; self.i(Instruction::with2(if q { VEX_Vmovq_xmmm64_xmm } else { VEX_Vmovd_rm32_xmm }, mem(i, 0).unwrap(), w))?; Ok(true)
+            }
+            Vpternlogd | Vpternlogq => {
+                let es = if m == Vpternlogd { 4 } else { 8 }; if masked && i.op_kind(2) == OpKind::Memory && !i.is_broadcast() { return Ok(false) } let t = self.take(i, 5)?; let f = i.immediate8();
+                for h in 0..halves { let a = self.reg(i, 0, h, t[0])?; let b = self.reg(i, 1, h, t[1])?; let c = self.reg(i, 2, h, t[2])?; self.logic3(f, a, b, c, t[3], t[4])?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[3].number()), x(t[3].number())))? } self.hold(i, h, t[3], es, t[4])? } self.commit(i, halves)
+            }
+            Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq | Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq | Vpcmpb | Vpcmpw | Vpcmpd | Vpcmpq | Vpcmpub | Vpcmpuw | Vpcmpud | Vpcmpuq | Vptestmb | Vptestmw | Vptestmd | Vptestmq | Vptestnmb | Vptestnmw | Vptestnmd | Vptestnmq | Vcmpps | Vcmppd => self.compare(i, vl, halves),
+            _ => self.opmask(i),
+        }
+    }
+    /// Undo bookkeeping when a lowering gives up before emitting anything that matters: borrowed registers are simply put back.
+    fn undo(&mut self) { }
+
+    /// Results of half 0 must not be written before half 1 has read its sources, unless they cannot overlap: slots and real registers are disjoint between halves, so writing at once is safe.
+    fn hold(&mut self, i: &Instruction, h: usize, r: Register, es: usize, t: Register) -> E { self.put(i, h, r, es, t) }
+    fn commit(&mut self, _i: &Instruction, _halves: usize) -> Result<bool, IcedError> { Ok(true) }
+
+    /// d = f(a, b, c) for any three-input truth table (bit index = a<<2 | b<<1 | c).
+    fn logic3(&mut self, f: u8, a: Register, b: Register, c: Register, d: Register, u: Register) -> E {
+        use Code::{VEX_Vpand_ymm_ymm_ymmm256 as AND, VEX_Vpandn_ymm_ymm_ymmm256 as ANDN, VEX_Vpcmpeqd_ymm_ymm_ymmm256 as EQ, VEX_Vpor_ymm_ymm_ymmm256 as OR, VEX_Vpxor_ymm_ymm_ymmm256 as XOR};
+        match f { 0x96 => { self.i3(XOR, d, a, b)?; return self.i3(XOR, d, d, c) } 0xfe => { self.i3(OR, d, a, b)?; return self.i3(OR, d, d, c) } 0x80 => { self.i3(AND, d, a, b)?; return self.i3(AND, d, d, c) } 0xff => return self.i3(EQ, d, d, d), 0 => return self.i3(XOR, d, d, d), _ => {} }
+        // g(b, c) for a 4-bit table, into r
+        let g = |s: &mut Self, t: u8, r: Register| -> E { let not = |s: &mut Self| -> E { let o = s.pool.at([0xff; 32]); s.i3(XOR, r, r, rip(o)) };
+            match t & 15 { 0 => s.i3(XOR, r, r, r), 15 => s.i3(EQ, r, r, r), 8 => s.i3(AND, r, b, c), 14 => s.i3(OR, r, b, c), 6 => s.i3(XOR, r, b, c), 12 => s.ld(r, b), 10 => s.ld(r, c), 2 => s.i3(ANDN, r, b, c), 4 => s.i3(ANDN, r, c, b), 7 => { s.i3(AND, r, b, c)?; not(s) } 1 => { s.i3(OR, r, b, c)?; not(s) } 9 => { s.i3(XOR, r, b, c)?; not(s) } 3 => { s.ld(r, b)?; not(s) } 5 => { s.ld(r, c)?; not(s) } 13 => { s.i3(ANDN, r, b, c)?; not(s) } _ => { s.i3(ANDN, r, c, b)?; not(s) } } };
+        let (f1, f0) = (f >> 4, f & 15); if f1 == f0 { return g(self, f1, d) } if f1 == (!f0 & 15) { g(self, f0, d)?; return self.i3(XOR, d, d, a) }
+        if f0 == 0 { g(self, f1, d)?; return self.i3(AND, d, d, a) } if f1 == 0 { g(self, f0, d)?; return self.i3(ANDN, d, a, d) } if f1 == 15 { g(self, f0, d)?; return self.i3(OR, d, d, a) }
+        g(self, f1, d)?; self.i3(AND, d, d, a)?; g(self, f0, u)?; self.i3(ANDN, u, a, u)?; self.i3(OR, d, d, u)
+    }
+
+    fn compare(&mut self, i: &Instruction, vl: usize, halves: usize) -> Result<bool, IcedError> {
+        use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let fp = matches!(m, Vcmpps | Vcmppd); let es: usize = match nm.as_bytes()[nm.len() - 1] { b'b' => 1, b'w' => 2, b'd' if m != Vcmppd => 4, b's' => 4, _ => 8 };
+        // A masked load must not fault on elements that are masked off. This one may; the supervisor then rewinds (see `Back`) and redoes it in software.
+        let t = self.take(i, 4)?; let g0 = self.gpr(i)?; let g1 = self.gpr(i)?; let (e0, e1) = (g0.full_register32(), g1.full_register32());
+        use Code::*; let eq = [VEX_Vpcmpeqb_ymm_ymm_ymmm256, VEX_Vpcmpeqw_ymm_ymm_ymmm256, VEX_Vpcmpeqd_ymm_ymm_ymmm256, VEX_Vpcmpeqq_ymm_ymm_ymmm256][es.trailing_zeros() as usize]; let gt = [VEX_Vpcmpgtb_ymm_ymm_ymmm256, VEX_Vpcmpgtw_ymm_ymm_ymmm256, VEX_Vpcmpgtd_ymm_ymm_ymmm256, VEX_Vpcmpgtq_ymm_ymm_ymmm256][es.trailing_zeros() as usize];
+        // predicate 0 eq 1 lt 2 le 3 false 4 ne 5 ge 6 gt 7 true; `test` compares a&b with zero
+        let test = nm.starts_with("Vptest"); let uns = nm.starts_with("Vpcmpu"); let p = if nm.starts_with("Vpcmpeq") { 0 } else if nm.starts_with("Vpcmpgt") { 6 } else if nm.starts_with("Vptestm") { 4 } else if nm.starts_with("Vptestnm") { 0 } else { i.immediate8() & 7 }; let bits = (vl / es) as u32; let mut inv = false;
+        for h in 0..halves {
+            let a = self.reg(i, 1, h, t[0])?; let b = self.reg(i, 2, h, t[1])?; let r = t[2];
+            if fp { self.i(Instruction::with4(if es == 4 { VEX_Vcmpps_ymm_ymm_ymmm256_imm8 } else { VEX_Vcmppd_ymm_ymm_ymmm256_imm8 }, r, a, b, i.immediate8() as u32))? }
+            else if test { self.i3(VEX_Vpand_ymm_ymm_ymmm256, r, a, b)?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[3], t[3], t[3])?; self.i3(eq, r, r, t[3])?; inv = p == 4 }
+            else { let (mut a, mut b) = (a, b); if uns && !matches!(p, 0 | 3 | 4 | 7) { let c = self.pool.at(match es { 1 => [0x80; 32], 2 => c16(|_| 0x8000), 4 => c32(|_| 1 << 31), _ => c64(|_| 1 << 63) }); self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[2], a, rip(c))?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[3], b, rip(c))?; (a, b) = (t[2], t[3]) }
+                match p { 0 => self.i3(eq, r, a, b)?, 4 => { self.i3(eq, r, a, b)?; inv = true } 6 => self.i3(gt, r, a, b)?, 2 => { self.i3(gt, r, a, b)?; inv = true } 1 => self.i3(gt, r, b, a)?, 5 => { self.i3(gt, r, b, a)?; inv = true } 3 => self.i3(VEX_Vpxor_ymm_ymm_ymmm256, r, r, r)?, _ => self.i3(eq, r, r, r)? } }
+            let e = if h == 0 { e0 } else { e1 };
+            match es { 1 => self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, e, r))?, 4 => self.i(Instruction::with2(VEX_Vmovmskps_r32_ymm, e, r))?, 8 => self.i(Instruction::with2(VEX_Vmovmskpd_r32_ymm, e, r))?,
+                _ => { self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[3], t[3], t[3])?; self.i3(VEX_Vpacksswb_ymm_ymm_ymmm256, r, r, t[3])?; self.i(Instruction::with3(VEX_Vpermq_ymm_ymmm256_imm8, r, r, 0xd8u32))?; self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, e, r))? } }
+        }
+        let half_bits = 32 / es as u32; if halves == 2 { self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g1, g1, 64 - half_bits))?; self.i(Instruction::with2(Lea_r64_m, g0, MemoryOperand::with_base_index(g0, g1)))? }
+        // Keep `bits` bits, invert if needed, apply the writemask: done on vector registers, because integer logic would change the flags.
+        let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_rm64, w, g0))?; let full = if bits == 64 { !0u64 } else { (1 << bits) - 1 };
+        if inv { let c = self.pool.at(c64(|j| if j == 0 { full } else { 0 })); self.i3(VEX_Vpxor_xmm_xmm_xmmm128, w, w, rip(c))? } if vl < 32 || inv { let c = self.pool.at(c64(|j| if j == 0 { full } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(c))? }
+        if i.op_mask() != Register::None { self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, gs(K + 8 * i.op_mask().number() as i64))? }
+        self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(K + 8 * i.op0_register().number() as i64), w))?; Ok(true)
+    }
+
+    fn opmask(&mut self, i: &Instruction) -> Result<bool, IcedError> {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let k = |r: Register| gs(K + 8 * r.number() as i64);
+        let bits = match nm.as_bytes()[nm.len() - 1] { b'b' => 8u32, b'w' => 16, b'd' => 32, _ => 64 }; let full = if bits == 64 { !0u64 } else { (1 << bits) - 1 }; let keep = c64(|j| if j == 0 { full } else { 0 });
+        match m {
+            Kmovb | Kmovw | Kmovd | Kmovq => {
+                let (d, s) = (i.op0_kind(), i.op1_kind());
+                if d == OpKind::Register && i.op0_register().is_gpr() { let (g, s) = (i.op0_register(), k(i.op1_register())); return self.i(match bits { 8 => Instruction::with2(Movzx_r32_rm8, g, s), 16 => Instruction::with2(Movzx_r32_rm16, g, s), 32 => Instruction::with2(Mov_r32_rm32, g, s), _ => Instruction::with2(Mov_r64_rm64, g, s) }).map(|_| true) }
+                if s == OpKind::Register && i.op1_register().is_gpr() && bits >= 32 { // the high half of the slot must be cleared for kmovd
+                    let (g, d) = (i.op1_register(), i.op0_register().number() as i64 * 8 + K); if bits == 64 { self.i(Instruction::with2(Mov_rm64_r64, gs(d), g))? } else { let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovd_xmm_rm32, w, g))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(d), w))? } return Ok(true) }
+                let g = self.gpr(i)?; let e = g.full_register32();
+                if d == OpKind::Memory { self.i(Instruction::with2(Mov_r64_rm64, g, k(i.op1_register())))?; let mm = mem(i, 0).unwrap(); self.i(match bits { 8 => { if !matches!(g, Register::RAX | Register::RCX | Register::RDX) { return Ok(false) } Instruction::with2(Mov_rm8_r8, mm, Register::AL + (g.number() as u32)) } 16 => Instruction::with2(Mov_rm16_r16, mm, Register::AX + g.number() as u32), 32 => Instruction::with2(Mov_rm32_r32, mm, e), _ => Instruction::with2(Mov_rm64_r64, mm, g) })?; return Ok(true) }
+                let src: Src = if s == OpKind::Memory { mem(i, 0).unwrap().into() } else if i.op1_register().is_k() { k(i.op1_register()).into() } else { i.op1_register().into() };
+                match (bits, src) { (8, Src::M(q)) => self.i(Instruction::with2(Movzx_r32_rm8, e, q))?, (16, Src::M(q)) => self.i(Instruction::with2(Movzx_r32_rm16, e, q))?, (32, Src::M(q)) => self.i(Instruction::with2(Mov_r32_rm32, e, q))?, (_, Src::M(q)) => self.i(Instruction::with2(Mov_r64_rm64, g, q))?,
+                    (16, Src::R(r)) => self.i(Instruction::with2(Movzx_r32_rm16, e, Register::AX + r.number() as u32))?, (_, Src::R(r)) => self.i(Instruction::with2(Movzx_r32_rm8, e, if r.number() < 4 { Register::AL + r.number() as u32 } else { [Register::SPL, Register::BPL, Register::SIL, Register::DIL, Register::R8L, Register::R9L, Register::R10L, Register::R11L, Register::R12L, Register::R13L, Register::R14L, Register::R15L][r.number() - 4] }))? }
+                self.i(Instruction::with2(Mov_rm64_r64, k(i.op0_register()), g))?; Ok(true)
+            }
+            Kandb | Kandw | Kandd | Kandq | Korb | Korw | Kord | Korq | Kxorb | Kxorw | Kxord | Kxorq | Kxnorb | Kxnorw | Kxnord | Kxnorq | Kandnb | Kandnw | Kandnd | Kandnq | Knotb | Knotw | Knotd | Knotq => {
+                let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, k(i.op1_register())))?; let c = if nm.starts_with("Kandn") { VEX_Vpandn_xmm_xmm_xmmm128 } else if nm.starts_with("Kand") { VEX_Vpand_xmm_xmm_xmmm128 } else if nm.starts_with("Kor") { VEX_Vpor_xmm_xmm_xmmm128 } else { VEX_Vpxor_xmm_xmm_xmmm128 };
+                if !nm.starts_with("Knot") { self.i3(c, w, w, k(i.op2_register()))? } let kc = self.pool.at(keep); if nm.starts_with("Knot") || nm.starts_with("Kxnor") { self.i3(VEX_Vpxor_xmm_xmm_xmmm128, w, w, rip(kc))? } self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, k(i.op0_register()), w))?; Ok(true)
+            }
+            Kortestb | Kortestw | Kortestd | Kortestq => {
+                // ZF = (a|b == 0), CF = (a|b == all ones), the other status flags are cleared.
+                let g0 = self.gpr(i)?; let g1 = self.gpr(i)?; let (e0, e1) = (g0.full_register32(), g1.full_register32());
+                let ld = |r: Register, e: Register, q: MemoryOperand| match bits { 8 => Instruction::with2(Movzx_r32_rm8, e, q), 16 => Instruction::with2(Movzx_r32_rm16, e, q), 32 => Instruction::with2(Mov_r32_rm32, e, q), _ => Instruction::with2(Mov_r64_rm64, r, q) };
+                self.i(ld(g0, e0, k(i.op0_register())))?; if i.op0_register() != i.op1_register() { self.i(ld(g1, e1, k(i.op1_register())))?; self.i(Instruction::with2(Or_r64_rm64, g0, g1))? }
+                // g1 = 1 if all ones, then combine: with v = a|b, `cmp` on a value built so that the right flags appear
+                let ones = if bits == 64 { u64::MAX } else { full }; self.i(Instruction::with2(Xor_r32_rm32, e1, e1))?; if bits == 64 { self.i(Instruction::with2(Cmp_rm64_imm8, g0, -1))? } else if bits == 32 { self.i(Instruction::with2(Cmp_rm32_imm8, e0, -1))? } else { self.i(Instruction::with2(Cmp_rm32_imm32, e0, ones as u32))? }
+                self.i(Instruction::with1(Sete_rm8, if g1 == Register::RAX { Register::AL } else if g1 == Register::RCX { Register::CL } else if g1 == Register::RDX { Register::DL } else if g1 == Register::RSI { Register::SIL } else if g1 == Register::RDI { Register::DIL } else { Register::R8L + (g1.number() as u32 - 8) }))?;
+                // test sets ZF and clears CF, OF (SF, PF follow the value); shifting the flag byte out through `bt` then sets CF and leaves ZF alone
+                self.i(Instruction::with2(Test_rm64_r64, g0, g0))?; self.i(Instruction::with2(Bt_rm32_imm8, e1, 0u32))?; Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+fn half(r: usize, h: usize) -> i64 { if r < 16 { UP + 32 * r as i64 } else { HI + 64 * (r as i64 - 16) + 32 * h as i64 } }
+
+#[derive(Clone, Copy)]
+enum Src { R(Register), M(MemoryOperand) }
+impl From<Register> for Src { fn from(r: Register) -> Self { Src::R(r) } }
+impl From<MemoryOperand> for Src { fn from(m: MemoryOperand) -> Self { Src::M(m) } }
+
+/// The instruction's memory operand moved by `off` bytes.
+fn mem(i: &Instruction, off: i64) -> Option<MemoryOperand> {
+    if i.is_ip_rel_memory_operand() { return Some(MemoryOperand::with_base_displ(Register::RIP, i.ip_rel_memory_address().wrapping_add_signed(off) as i64)) }
+    let d = i.memory_displacement64() as i64 + off; if d != d as i32 as i64 { return None }
+    let size = if i.memory_base() == Register::None && i.memory_index() == Register::None { 8 } else if d == 0 && i.memory_base() != Register::None && !matches!(i.memory_base(), Register::RBP | Register::R13) { 0 } else { 1 };
+    Some(MemoryOperand::new(i.memory_base(), i.memory_index(), i.memory_index_scale(), d, size, false, if i.segment_prefix() == Register::None { Register::None } else { i.segment_prefix() }))
+}

@@ -1,0 +1,39 @@
+//! transplant run -- PROG ARGS...        start a program and execute the AVX-512 instructions it contains in software
+//! transplant wake DIR [-- CRIU ARGS]    restore a CRIU snapshot and keep it running on this CPU
+//! transplant inspect DIR                show the AVX-512 state a snapshot holds
+use std::path::PathBuf;
+use std::process::{exit, Command};
+use transplant::{criu, trace::*};
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect(); let verbose = std::env::var_os("TRANSPLANT_STATS").is_some();
+    let r = match a.first().map(|s| s.as_str()) { Some("run") => run(&a[1..], verbose), Some("wake") => wake(&a[1..], verbose), Some("inspect") => inspect(&a[1..]), _ => { eprintln!("usage: transplant run -- PROG ARGS... | wake DIR [-- CRIU ARGS...] | inspect DIR"); exit(2) } };
+    match r { Ok(c) => exit(c), Err(e) => { eprintln!("transplant: {e}"); exit(1) } }
+}
+fn report(t: &Tracer, v: bool) { if v { let s = &t.stats; eprintln!("transplant: {} traps, {} instructions executed, {} upper halves cleared, {} ambiguous, {} rewound", s.traps, s.executed, s.cleared, s.ambiguous, s.rewound); let mut f: Vec<_> = s.by_form.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); eprintln!("transplant: {} functions translated; instructions left to software in them: {:?}", s.functions, s.slow_forms); for (k, n) in f.iter().take(60) { eprintln!("  {n:>10} {k}") } } }
+
+fn run(a: &[String], verbose: bool) -> std::io::Result<i32> {
+    use std::os::unix::process::CommandExt;
+    let a = if a.first().map(|s| s == "--").unwrap_or(false) { &a[1..] } else { a }; let mut c = Command::new(&a[0]); c.args(&a[1..]);
+    // The child stops itself before exec so that it can be seized with the right options.
+    unsafe { c.pre_exec(|| { libc::raise(libc::SIGSTOP); Ok(()) }) };
+    let pid = { let p = unsafe { libc::fork() }; if p == 0 { let e = c.exec(); eprintln!("transplant: {e}"); exit(127) } p };
+    let mut st = 0; unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }; Tracer::seize(pid)?; let mut t = Tracer::new(pid); t.verbose = verbose; t.add(pid, pid, Shadow::new()); unsafe { libc::kill(pid, libc::SIGCONT) };
+    t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
+}
+fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
+    let dir = PathBuf::from(&a[0]); let extra = a.iter().skip_while(|s| *s != "--").skip(1); let tree = criu::pstree(&dir)?;
+    let s = Command::new("criu").args(["restore", "--cpu-cap=none", "--leave-stopped", "-d", "-o", "wake.log", "-D"]).arg(&dir).args(extra).status()?; if !s.success() { return Err(std::io::Error::other("criu restore failed, see wake.log")) }
+    let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
+    for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
+    eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
+    for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
+    t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
+}
+fn inspect(a: &[String]) -> std::io::Result<i32> {
+    let dir = PathBuf::from(&a[0]); let nz = |v: &[u8]| v.iter().any(|x| *x != 0);
+    for p in criu::pstree(&dir)? { for tid in p.threads { match criu::vector_state(&dir, tid)? {
+        Some((c, bv)) => println!("pid {} tid {tid}: xstate_bv={bv:#x} masks {} | zmm0-15 upper halves non-zero: {} | zmm16-31 non-zero: {}", p.pid, c.k.iter().map(|k| format!("{k:x}")).collect::<Vec<_>>().join(","), (0..16).filter(|n| nz(&c.z[*n][32..])).count(), (16..32).filter(|n| nz(&c.z[*n])).count()),
+        None => println!("pid {} tid {tid}: no vector state", p.pid) } } }
+    Ok(0)
+}

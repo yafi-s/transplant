@@ -1,9 +1,10 @@
 //! Compare the software model with a real AVX-512 CPU, one instruction form at a time, on random inputs.
 //! usage: hwtest [cases-per-form] [name-filter]    prints one JSON line per instruction form
+//! With HWTEST_FAULTS=1, memory operands are placed across an inaccessible page: hardware and model must agree on which accesses fault.
 use iced_x86::*;
 use std::arch::global_asm;
 use std::collections::BTreeMap;
-use transplant::{interp, state::*};
+use transplant::{interp, needs_avx512, state::*};
 
 global_asm!(
     ".globl run_native", "run_native:",
@@ -62,6 +63,7 @@ fn build(code: Code, r: &mut Rng) -> Option<Instruction> {
     let oc = code.op_code();
     if !oc.is_instruction() || !oc.mode64() { return None; }
     let mut i = Instruction::default(); i.set_code(code); let mut has_mem = false; let zmm = |r: &mut Rng, b: Register| b + r.below(32) as u32;
+    let mut index = None;
     let gprs = [0u32, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15];
     for n in 0..oc.op_count() {
         use OpCodeOperandKind::*;
@@ -77,11 +79,24 @@ fn build(code: Code, r: &mut Rng) -> Option<Instruction> {
             k_reg | k_rm | k_vvvv => { let x = Register::K0 + r.below(8) as u32; reg(&mut i, x) }
             r32_reg | r32_rm => { let x = Register::EAX + gprs[r.below(12) as usize]; reg(&mut i, x) } r64_reg | r64_rm => { let x = Register::RAX + gprs[r.below(12) as usize]; reg(&mut i, x) }
             r32_or_mem_mpx => return Option::None,
-            imm8 => { i.set_op_kind(n, OpKind::Immediate8); i.set_immediate8(r.next() as u8) }
-            _ => return Option::None, // gather/scatter index vectors, register lists and tile forms are tested separately
+            mem_vsib32x | mem_vsib64x | mem_vsib32y | mem_vsib64y | mem_vsib32z | mem_vsib64z => {
+                let b = match k { mem_vsib32x | mem_vsib64x => Register::XMM0, mem_vsib32y | mem_vsib64y => Register::YMM0, _ => Register::ZMM0 };
+                // A gather whose destination is its own index register is undefined.
+                let mut x = r.below(32) as u32; if n > 0 && i.op0_register().is_vector_register() && i.op0_register().number() as u32 == x { x = (x + 1) % 32 }
+                set_mem(&mut i); i.set_memory_index(b + x); i.set_memory_index_scale(1 << r.below(4)); index = Some(b + x);
+            }
+            kp1_reg => { let x = Register::K0 + 2 * r.below(4) as u32; reg(&mut i, x) }
+            imm8 => { i.set_op_kind(n, OpKind::Immediate8); i.set_immediate8((r.next() & if r.below(3) == 0 { 15 } else { 255 }) as u8) }
+            _ => return Option::None, // register lists and tile forms
         }
     }
     if oc.can_use_op_mask_register() && (oc.require_op_mask_register() || r.below(3) != 0) { i.set_op_mask(Register::K1 + r.below(7) as u32); if oc.can_use_zeroing_masking() && !mem_dest(&i) && r.below(2) == 0 { i.set_zeroing_masking(true) } }
+    // Other addressing modes: scaled index, displacement, 32-bit address. The caller sets rsi so that the address stays the same.
+    if has_mem && r.below(2) == 0 {
+        if index.is_none() && r.below(2) == 0 { i.set_memory_index(Register::RDI); i.set_memory_index_scale(1 << r.below(4)) }
+        i.set_memory_displacement64((r.next() as i32 >> (8 + 8 * r.below(3))) as i64 as u64);
+        if r.below(3) == 0 { i.set_memory_base(Register::ESI); i.set_memory_displ_size(4); i.set_memory_displacement64(i.memory_displacement64() & 0xffff_ffff); if i.memory_index() == Register::RDI { i.set_memory_index(Register::EDI) } }
+    }
     if has_mem { if oc.can_broadcast() && r.below(2) == 0 { i.set_is_broadcast(true) } } else if oc.can_use_rounding_control() && r.below(4) == 0 {
         i.set_rounding_control([RoundingControl::RoundToNearest, RoundingControl::RoundDown, RoundingControl::RoundUp, RoundingControl::RoundTowardZero][r.below(4) as usize]);
     } else if oc.can_suppress_all_exceptions() && !oc.can_use_rounding_control() && r.below(4) == 0 { i.set_suppress_all_exceptions(true) }
@@ -89,44 +104,71 @@ fn build(code: Code, r: &mut Rng) -> Option<Instruction> {
 }
 fn mem_dest(i: &Instruction) -> bool { i.op0_kind() == OpKind::Memory }
 
-pub fn needs_avx512(c: Code) -> bool {
-    let f = c.cpuid_features(); let e = c.encoding();
-    e == EncodingKind::EVEX || (e == EncodingKind::VEX && f.iter().any(|x| format!("{x:?}").starts_with("AVX512")))
+/// Accessible memory `[lo, hi)`; everything else faults, as it does for the native run.
+struct Window { lo: u64, hi: u64 }
+impl Window { fn ok(&self, a: u64, n: usize) -> Result<(), Fault> { if a >= self.lo && a <= self.hi && n as u64 <= self.hi - a { Ok(()) } else { Err(Fault(a)) } } }
+impl Mem for Window {
+    fn read(&mut self, a: u64, b: &mut [u8]) -> Result<(), Fault> { self.ok(a, b.len())?; Local.read(a, b) }
+    fn write(&mut self, a: u64, b: &[u8]) -> Result<(), Fault> { self.ok(a, b.len())?; Local.write(a, b) }
+}
+
+/// Is every extension this form needs listed in /proc/cpuinfo? Only then may an illegal-instruction signal count as "cpu-lacks-it".
+fn cpu_has(code: Code, flags: &[String]) -> bool {
+    code.cpuid_features().iter().all(|f| { let f = format!("{f:?}").to_lowercase().replace('_', ""); flags.iter().any(|x| *x == f) })
 }
 
 fn main() {
+    let faults = std::env::var("HWTEST_FAULTS").is_ok_and(|x| x == "1");
+    let flags: Vec<String> = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find(|l| l.starts_with("flags")).unwrap_or("").split_whitespace().map(|x| x.replace('_', "")).collect();
     let n: u64 = std::env::args().nth(1).and_then(|x| x.parse().ok()).unwrap_or(400); let filt = std::env::args().nth(2).unwrap_or_default().to_lowercase();
     let native = std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("avx512dq") && std::is_x86_feature_detected!("avx512vl");
     let page = unsafe { libc::mmap(std::ptr::null_mut(), 8192, 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as *mut u8 };
-    #[repr(align(64))] struct Buf([u8; 256]);
+    // Two usable pages between two inaccessible ones, below 4 GiB so that 32-bit addressing reaches them. The operand normally sits in the middle.
+    let area = unsafe { libc::mmap(std::ptr::null_mut(), 16384, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_32BIT, -1, 0) as *mut u8 }; assert!(area as isize != -1);
+    unsafe { libc::mprotect(area as _, 4096, 0); libc::mprotect(area.add(12288) as _, 4096, 0); }
+    let (lo, hi) = (area as u64 + 4096, area as u64 + 12288); let usable = lo as *mut [u8; 8192]; let mut win = Window { lo, hi };
+    let get = || unsafe { usable.read_volatile() }; let set = |v: &[u8; 8192]| unsafe { usable.write_volatile(*v) };
     let mut tot: BTreeMap<&str, u64> = BTreeMap::new();
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let mut dig = 0xcbf29ce484222325u64;
         for _ in 0..n {
-            let Some(mut ins) = build(code, &mut r) else { noenc += 1; break };
-            let mut buf = Box::new(Buf([0; 256])); for c in buf.0.chunks_mut(64) { c.copy_from_slice(&r.vector()) } let addr = buf.0.as_ptr() as u64 + 64;
-            let mut enc = Encoder::new(64); if enc.encode(&ins, page as u64).is_err() { noenc += 1; continue }
+            let Some(mut ins) = build(code, &mut r) else { noenc += 1; break }; let mem = ins.op_kinds().any(|k| k == OpKind::Memory); if faults && !mem { continue }
+            let vsib = ins.memory_index().is_vector_register();
+            let mut mem0 = [0u8; 8192]; if mem { for part in if faults { [0..256, 7936..8192] } else { [3584..4096, 4096..4608] } { for c in mem0[part].chunks_mut(64) { c.copy_from_slice(&r.vector()) } } }
+            let aligned = format!("{code:?}").to_lowercase(); let aligned = ["movdqa", "movap", "movnt"].iter().any(|x| aligned.contains(x));
+            let addr = if !faults { lo + 4096 } else { let d = if aligned { 0 } else { r.below(65) & (!0 << r.below(5)) }; if r.below(2) == 0 { hi - d } else { lo - if aligned { 64 } else { d } } };
+            let mut enc = Encoder::new(64); if let Err(e) = enc.encode(&ins, page as u64) { if noenc == 0 { eprintln!("{code:?}: {e}") } noenc += 1; continue }
             let bytes = enc.take_buffer(); ins = Decoder::with_ip(64, &bytes, page as u64, DecoderOptions::NONE).decode();
-            let mut c = Cpu::default(); for z in c.z.iter_mut() { *z = r.vector() } for k in c.k.iter_mut() { *k = match r.below(4) { 0 => !0, 1 => r.next() & r.next(), _ => r.next() } } for g in c.gpr.iter_mut() { *g = if r.below(3) == 0 { r.below(100) } else { r.next() } }
-            c.gpr[6] = addr; c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 } | [0, 0, 0, 0x40, 0x8000, 0x8040][r.below(6) as usize];
-            let start = c.clone(); let mem0 = buf.0; let mut soft = c.clone();
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interp::step(&mut soft, &ins, &mut Local)));
-            let softmem = buf.0; buf.0 = mem0;
-            match done { Ok(Ok(true)) => {} _ => { unsup += 1; if first.is_empty() { first = format!("{ins}") } continue } }
-            for b in soft.z.iter().flatten().chain(&softmem).copied().chain(soft.k.iter().chain(soft.gpr.iter().enumerate().filter(|x| x.0 != 6).map(|x| x.1)).chain([&soft.rflags]).flat_map(|x| x.to_le_bytes())) { dig = (dig ^ b as u64).wrapping_mul(0x100000001b3) }
+            let mut c = Cpu::default(); for z in c.z.iter_mut() { *z = r.vector() } for k in c.k.iter_mut() { *k = match r.below(8) { 0 | 1 => !0, 2 => r.next() & r.next(), 3 => 0, 4 => 1 << r.below(64), 5 => r.next() >> r.below(64), _ => r.next() } } for g in c.gpr.iter_mut() { *g = if r.below(3) == 0 { r.below(100) } else { r.next() } }
+            let mut off = ins.memory_displacement64(); if mem && !vsib && ins.memory_index() != Register::None { off = off.wrapping_add(c.gpr[7].wrapping_mul(ins.memory_index_scale() as u64)) }
+            // Indices of gathers and scatters: small, sometimes overlapping, in both directions.
+            if vsib { let z = &mut c.z[ins.memory_index().number()]; let wide = matches!(ins.memory_index_scale(), 1 | 2); let q = matches!(code.op_code().op_kind(if mem_dest(&ins) { 0 } else { 1 }), OpCodeOperandKind::mem_vsib64x | OpCodeOperandKind::mem_vsib64y | OpCodeOperandKind::mem_vsib64z);
+                let e = |r: &mut Rng| r.below(if wide { 128 } else { 33 }) as i64 - if wide { 64 } else { 16 };
+                if q { for x in z.chunks_mut(8) { x.copy_from_slice(&e(&mut r).to_le_bytes()) } } else { for x in z.chunks_mut(4) { x.copy_from_slice(&(e(&mut r) as i32).to_le_bytes()) } } }
+            c.gpr[6] = addr.wrapping_sub(off); if ins.memory_base() == Register::ESI { c.gpr[6] = c.gpr[6] & 0xffff_ffff | r.next() << 32 }
+            c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 } | [0, 0, 0, 0x40, 0x8000, 0x8040][r.below(6) as usize];
+            let start = c.clone(); let mut soft = c.clone(); if mem { set(&mem0) }
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interp::step(&mut soft, &ins, &mut win)));
+            let softmem = if mem { let v = get(); set(&mem0); v } else { mem0 }; let mut soft_fault = false;
+            match done { Ok(Ok(true)) => {} Ok(Err(_)) => { soft_fault = true; if soft != start { bad += 1; first = format!("{ins}: the model faulted after changing state") } } _ => { unsup += 1; if matches!(done, Ok(Ok(false))) && soft != start { eprintln!("{ins}: declined after changing state") } if first.is_empty() { first = format!("{ins}") } continue } }
+            for b in soft.z.iter().flatten().copied().chain(soft.k.iter().flat_map(|x| x.to_le_bytes())) { dig = (dig ^ b as u64).wrapping_mul(0x100000001b3) }
             if !native { ran += 1; continue }
             unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()); let j = page.add(bytes.len()); *(j as *mut [u8; 6]) = [0xff, 0x25, 0, 0, 0, 0]; (j.add(6) as *mut u64).write_unaligned(native_done as usize as u64);
-                if !guarded(&mut c, page) { illegal = true; break }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), page, bytes.len()); let j = page.add(bytes.len()); *(j as *mut [u8; 6]) = [0xff, 0x25, 0, 0, 0, 0]; (j.add(6) as *mut u64).write_unaligned(native_done as *const () as usize as u64);
+                let sig = guarded(&mut c, page);
+                if sig == libc::SIGILL && !cpu_has(code, &flags) { illegal = true; break }
+                if (sig != 0) != soft_fault { ran += 1; bad += 1; if bad == 1 { first = format!("{ins} mask={:x} operand at {} | hw signal {sig}, model fault {soft_fault}", start.k[ins.op_mask().number() & 7], if addr > lo + 4096 { format!("end-{}", hi - addr) } else { format!("start{:+}", addr as i64 - lo as i64) }) } continue }
+                if sig != 0 { ran += 1; continue }
             }
+            let hwmem = if mem { get() } else { mem0 };
             ran += 1; c.rip = 0; soft.rip = 0; let sticky = 0x3f; c.mxcsr &= !sticky; soft.mxcsr &= !sticky; c.gpr[4] = 0; soft.gpr[4] = 0; c.rflags &= 0x8d5; soft.rflags &= 0x8d5;
-            if c != soft || buf.0 != softmem { bad += 1; if first.is_empty() || bad == 1 { first = diff(&ins, &start, &c, &soft, buf.0 != softmem) } }
+            if c != soft || hwmem != softmem { bad += 1; if first.is_empty() || bad == 1 { first = diff(&ins, &start, &c, &soft, hwmem != softmem) } }
         }
-        let st = if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if bad > 0 { "WRONG" } else if native { "ok" } else { "runs" };
+        let st = if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if ran == 0 { "no-memory-form" } else if bad > 0 { "WRONG" } else if native { "ok" } else { "runs" };
         *tot.entry(st).or_default() += 1;
-        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"bad\":{bad},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
+        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
     }
     eprintln!("native={native} {tot:?}");
 }
@@ -141,14 +183,16 @@ fn diff(i: &Instruction, s: &Cpu, hw: &Cpu, sw: &Cpu, m: bool) -> String {
 // ---- survive an instruction this CPU does not have ----
 extern "C" { fn sigsetjmp_shim(b: *mut u64) -> i32; }
 global_asm!(".globl sigsetjmp_shim", "sigsetjmp_shim:", "mov [rdi],rbx; mov [rdi+8],rbp; mov [rdi+16],r12; mov [rdi+24],r13; mov [rdi+32],r14; mov [rdi+40],r15; lea rdx,[rsp+8]; mov [rdi+48],rdx; mov rdx,[rsp]; mov [rdi+56],rdx; xor eax,eax; ret");
-static mut JB: [u64; 8] = [0; 8];
-extern "C" fn on_ill(_: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void) {
-    unsafe { let g = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext.gregs; let j = &raw const JB; let j = &*j;
+static mut JB: [u64; 8] = [0; 8]; static mut SIG: i32 = 0;
+extern "C" fn on_ill(sig: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void) {
+    unsafe { SIG = sig; let g = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext.gregs; let j = &raw const JB; let j = &*j;
         for (r, v) in [(libc::REG_RBX, 0), (libc::REG_RBP, 1), (libc::REG_R12, 2), (libc::REG_R13, 3), (libc::REG_R14, 4), (libc::REG_R15, 5), (libc::REG_RSP, 6), (libc::REG_RIP, 7)] { g[r as usize] = j[v] as i64 } g[libc::REG_RAX as usize] = 1; }
 }
-unsafe fn guarded(c: &mut Cpu, page: *const u8) -> bool {
+/// Run the code at `page`; 0, or the signal that stopped it.
+#[inline(never)]
+unsafe fn guarded(c: &mut Cpu, page: *const u8) -> i32 {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| { let mut a: libc::sigaction = std::mem::zeroed(); a.sa_sigaction = on_ill as extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) as usize; a.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER; for s in [libc::SIGILL, libc::SIGSEGV, libc::SIGFPE] { libc::sigaction(s, &a, std::ptr::null_mut()); } });
-    if sigsetjmp_shim(&raw mut JB as *mut u64) != 0 { return false }
-    run_native(c, page); true
+    ONCE.call_once(|| { let mut a: libc::sigaction = std::mem::zeroed(); a.sa_sigaction = on_ill as extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) as usize; a.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER; for s in [libc::SIGILL, libc::SIGSEGV, libc::SIGBUS, libc::SIGFPE] { libc::sigaction(s, &a, std::ptr::null_mut()); } });
+    if sigsetjmp_shim(&raw mut JB as *mut u64) != 0 { let mx = 0x1f80u32; std::arch::asm!("ldmxcsr [{}]", in(reg) &mx); return (&raw const SIG).read_volatile() }
+    run_native(c, page); 0
 }
