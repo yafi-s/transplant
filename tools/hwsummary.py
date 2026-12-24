@@ -5,3 +5,6 @@ for r in R:
     if r["status"] == "WRONG": print("WRONG", r["form"], f'{r["bad"]}/{r["ran"]}', r["first"][:700])
 u = collections.Counter(re.sub(r"^(EVEX|VEX)_(V?[A-Za-z0-9]+?)_.*", r"\2", r["form"]) for r in R if r["status"] == "unsupported" and "FP16" not in r["features"])
 print("unsupported outside FP16:", ", ".join(f"{k}:{v}" for k, v in sorted(u.items())))
+
+print("not built:", " ".join(r["form"] for r in R if r["status"] == "not-built"))
+print("cpu-lacks-it:", " ".join(sorted({r["features"] for r in R if r["status"] == "cpu-lacks-it"})))
