@@ -167,7 +167,12 @@ fn main() {
                 let sig = guarded(&mut c, page);
                 if sig == libc::SIGILL && !cpu_has(code, &flags) { illegal = true; break }
                 if (sig != 0) != soft_fault { ran += 1; bad += 1; if bad == 1 { first = format!("{ins} mask={:x} operand at {} | hw signal {sig}, model fault {soft_fault}", start.k[ins.op_mask().number() & 7], if addr > lo + 4096 { format!("end-{}", hi - addr) } else { format!("start{:+}", addr as i64 - lo as i64) }) } continue }
-                if sig != 0 { ran += 1; continue }
+                if sig != 0 {
+                    // Both faulted: neither may have stored anything, except scatters, which complete element by element.
+                    ran += 1; let (h, m) = (get() != mem0, softmem != mem0);
+                    if (h || m) && !(vsib && mem_dest(&ins)) { bad += 1; if bad == 1 { first = format!("{ins} mask={:x} | stored before faulting: hw {h}, model {m}", start.k[ins.op_mask().number() & 7]) } }
+                    continue
+                }
             }
             let hwmem = if mem { get() } else { mem0 };
             ran += 1; c.rip = 0; soft.rip = 0; let sticky = 0x3f; c.mxcsr &= !sticky; soft.mxcsr &= !sticky; c.gpr[4] = 0; soft.gpr[4] = 0; c.rflags &= 0x8d5; soft.rflags &= 0x8d5;

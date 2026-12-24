@@ -79,7 +79,12 @@ impl Ctx<'_> {
         if self.i.op0_kind() == OpKind::Memory {
             let a = self.addr();
             if mask & ones(len / es) == ones(len / es) { self.m.write(a, &v[..len])? }
-            else { for j in 0..len / es { if mask >> j & 1 != 0 { self.m.write(a.wrapping_add((j * es) as u64), &v[j * es..][..es])? } } }
+            else {
+                // Across a page boundary the second page can fault after the first was written: keep the old bytes to undo that.
+                let live = move || (0..len / es).filter(move |j| mask >> j & 1 != 0); let at = |j: usize| a.wrapping_add((j * es) as u64);
+                let mut old = [0u8; 64]; if a & 0xfff > 0x1000 - len as u64 { for j in live() { self.m.read(at(j), &mut old[j * es..][..es])? } }
+                for j in live() { if let Err(f) = self.m.write(at(j), &v[j * es..][..es]) { for u in live().take_while(|&u| u < j) { self.m.write(at(u), &old[u * es..][..es])? } return Err(f) } }
+            }
         } else {
             let d = &mut self.c.z[self.i.op0_register().number()]; let old = *d; *d = [0; 64];
             for j in 0..len / es { let s = j * es..(j + 1) * es; if mask >> j & 1 != 0 { d[s.clone()].copy_from_slice(&v[s]) } else if !z { d[s.clone()].copy_from_slice(&old[s]) } }
