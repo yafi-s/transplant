@@ -1,0 +1,20 @@
+name: scout
+# Temporary: look at the rival tools before using them. Nothing is executed from the Intel archive here; its licence is only printed.
+on: { push: { branches: ['dev/eval'], paths: ['.github/workflows/scout.yml'] } }
+jobs:
+  sde:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          curl -fsSL -o s.txz https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz; sha256sum s.txz; mkdir s; tar -C s --strip-components=1 -xJf s.txz; ls s s/misc | head -60; find s -iname '*licen*' -o -iname '*eula*' -o -iname 'readme*' | tee l
+          grep -iE 'licen|eula' l | while read -r f; do [ -f "$f" ] && { echo "=== $f"; head -c 9000 "$f"; }; done
+          find s -iname '*licen*' -type d -exec sh -c 'for f in "$1"/*; do echo "=== $f"; head -c 7000 "$f"; done' _ {} \;
+  dravx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq libunwind-dev libsnappy-dev liblz4-dev libxxhash-dev >/dev/null
+          git clone -q https://github.com/solecnugit/Dr.avx.git d; cd d; git log -1 --format=%H; (cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4) > b.log 2>&1 || { grep -m20 -iE 'error' b.log; tail -5 b.log; }
+          ls build/bin64 | head -30; ls unittests | head; ./build/bin64/dravx -h 2>&1 | grep -i -A3 attach; grep -m1 'model name' /proc/cpuinfo; grep -c avx512f /proc/cpuinfo; ls -la unittests/vadd-512 && ./build/bin64/dravx -- ./unittests/vadd-512 | tail -5; ./build/bin64/dravx -- /bin/ls | head -3
