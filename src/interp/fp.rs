@@ -146,8 +146,9 @@ impl F {
 }
 /// Significand of vrcp14 and vrsqrt14: the top 6 bits of the 16-bit argument choose a line `(a - b * low 10 bits) / 512`.
 fn approx(t: &[(u32, u32); 64], i: u64) -> u64 { let (a, b) = t[(i >> 10) as usize]; 1 << 63 | (((a - b * (i as u32 & 1023)) >> 9) as u64) << 47 }
-// Fitted to every single-precision significand as computed by hardware (tools/fit14.py). AMD Zen 4 and 5 and Intel Emerald Rapids and
-// Granite Rapids agree on all of them. The argument is 16 fraction bits (vrcp14), or the exponent's low bit and 15 fraction bits (vrsqrt14).
+// Fitted to the outputs of real CPUs for every single-precision significand; the test below holds the hash of those outputs. AMD Zen 4
+// and Zen 5 and Intel Emerald Rapids and Granite Rapids agree on all of them. The argument is 16 fraction bits (vrcp14), or the
+// exponent's low bit and 15 fraction bits (vrsqrt14).
 const RCP14: [(u32, u32); 64] = [
     (33552640, 1009), (32519680, 977), (31519232, 949), (30547968, 921), (29604608, 893), (28690176, 869), (27800320, 843), (26936832, 821),
     (26096128, 797), (25279488, 777), (24483840, 755), (23710208, 735), (22957056, 717), (22223616, 699), (21508352, 681), (20810752, 663),
@@ -250,10 +251,9 @@ pub fn step(x: &mut Ctx) -> R {
         Vcvtneps2bf16 => { let v = u32s(&x.src(1, vl, 4, x.mask)?); x.put(&gen(vl / 4, 2, |j| bf16(v[j])), vl / 2, 2) }
         Vcvtne2ps2bf16 => { let (a, b) = (u32s(&x.src(1, vl, 4, all)?), u32s(&x.src(2, vl, 4, all)?)); let n = vl / 4; x.put(&gen(vl / 2, 2, |j| bf16(if j < n { b[j] } else { a[j - n] })), vl, 2) }
         Vdpbf16ps => {
-            // Two separately rounded steps per element, odd pair first; denormals are zeros and rounding is to nearest whatever MXCSR says.
-            let (d, a, b) = (x.old_dst(), u32s(&x.src(1, vl, 4, all)?), u32s(&x.src(2, vl, 4, x.mask)?)); let hi = |v: [u32; 16]| of32(v.map(|x| x & 0xffff_0000)); let lo = |v: [u32; 16]| of32(v.map(|x| x << 16)); const MX: u32 = 0x9fc0;
-            let odd = host!(MX, "vmulps {d}, {p}, {q}", d, hi(a), hi(b), 32, 32); let even = host!(MX, "vmulps {d}, {p}, {q}", d, lo(a), lo(b), 32, 32);
-            x.put(&host!(MX, "vaddps {d}, {d}, {p}\nvaddps {d}, {d}, {q}", d, odd, even, 32, 32), vl, 4)
+            // Two fused steps, odd pair first; denormals are zeros and rounding is to nearest whatever MXCSR says.
+            let (d, a, b) = (x.old_dst(), u32s(&x.src(1, vl, 4, all)?), u32s(&x.src(2, vl, 4, x.mask)?)); let hi = |v: [u32; 16]| of32(v.map(|x| x & 0xffff_0000)); let lo = |v: [u32; 16]| of32(v.map(|x| x << 16));
+            let t = host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", d, hi(a), hi(b), 32, 32); x.put(&host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", t, lo(a), lo(b), 32, 32), vl, 4)
         }
         Vcmpps | Vcmppd | Vcmpss | Vcmpsd => {
             // Relations (less, equal, greater, unordered) for which predicate 0..15 is true; 16..31 differ only in signalling.
@@ -293,3 +293,15 @@ pub fn step(x: &mut Ctx) -> R {
 }
 /// Extend a `ws`-byte integer to 64 bits.
 fn int(v: u64, ws: usize, signed: bool) -> u64 { match (ws, signed) { (4, true) => v as i32 as i64 as u64, (4, false) => v as u32 as u64, _ => v } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Hashes of vrcp14ps/pd on [1, 2) and vrsqrt14ps/pd on [1, 4), at every multiple of 2^-23 (of the binade), recorded on the CPUs named above.
+    #[test]
+    fn approximations_match_the_hardware_sweep() {
+        let sweep = |n: u64, g: &dyn Fn(u64) -> u64| (0..n << 23).fold(!0u64, |h, i| (h ^ g(i)).wrapping_mul(0x100000001b3));
+        assert_eq!(sweep(1, &|i| S.rcp14(S.one() + i, 0)), 0xf779c66f8d0079ff); assert_eq!(sweep(1, &|i| D.rcp14(D.one() + (i << 29), 0)), 0xd8cf21e77dffffff);
+        assert_eq!(sweep(2, &|i| S.rsqrt14(S.one() + i, 0)), 0x8c89668576fb22ff); assert_eq!(sweep(2, &|i| D.rsqrt14(D.one() + (i << 29), 0)), 0xd081084efbffffff);
+    }
+}

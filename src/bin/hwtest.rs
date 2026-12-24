@@ -42,13 +42,17 @@ impl Rng {
         let mut v = [0u8; 64];
         const S32: [u32; 18] = [0, 0x8000_0000, 1, 0x007f_ffff, 0x0080_0000, 0x3f80_0000, 0xbf80_0000, 0x7f7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7fc0_0001, 0xffc1_2345, 0x7f80_0001, 0x3f00_0000, 0x4b00_0001, 0x4f00_0000, 0xcf00_0000, 0x4f80_0000];
         const S64: [u64; 16] = [0, 1 << 63, 1, 0x000f_ffff_ffff_ffff, 0x0010_0000_0000_0000, 0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001, 0x43e0_0000_0000_0000, 0xc3e0_0000_0000_0000, 0x43f0_0000_0000_0000, 0x3fe0_0000_0000_0000];
-        match self.below(7) {
+        match self.below(10) {
             0 => for c in v.chunks_mut(4) { let x = if self.below(2) == 0 { S32[self.below(18) as usize] } else { f32::to_bits((self.next() as i32 as f32) / 65536.0) }; c.copy_from_slice(&x.to_le_bytes()) },
             1 => for c in v.chunks_mut(8) { let x = if self.below(2) == 0 { S64[self.below(16) as usize] } else { f64::to_bits((self.next() as i64 as f64) / 4294967296.0) }; c.copy_from_slice(&x.to_le_bytes()) },
             2 => for c in v.chunks_mut(4) { c.copy_from_slice(&((self.below(97) as i32) - 32).to_le_bytes()) },
             3 => for c in v.chunks_mut(8) { c.copy_from_slice(&((self.below(97) as i64) - 32).to_le_bytes()) },
             4 => for c in v.chunks_mut(4) { let e = 64 + self.below(128) as u32; c.copy_from_slice(&((e << 23) | (self.next() as u32 & 0x807f_ffff)).to_le_bytes()) },
             5 => { let a = self.next().to_le_bytes(); for (i, b) in v.iter_mut().enumerate() { *b = if self.below(3) == 0 { a[i & 3] } else { self.next() as u8 } } }
+            // Quarter-integers (rounding ties, useful scale factors), then sums of a few powers of two (denormals, ties at any precision).
+            6 => for c in v.chunks_mut(4) { c.copy_from_slice(&((self.below(1601) as f32 - 800.0) / 4.0).to_le_bytes()) },
+            7 => for c in v.chunks_mut(8) { c.copy_from_slice(&((self.below(9601) as f64 - 4800.0) / 4.0).to_le_bytes()) },
+            8 => { let w = 4 << self.below(2); for c in v.chunks_mut(w) { let mut x = 0u64; for _ in 0..1 + self.below(3) { x = x.wrapping_add(1 << self.below(w as u64 * 8)) } if self.below(3) == 0 { x = x.wrapping_neg() } c.copy_from_slice(&x.to_le_bytes()[..w]) } }
             _ => for c in v.chunks_mut(8) { c.copy_from_slice(&self.next().to_le_bytes()) },
         }
         v
