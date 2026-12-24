@@ -3,7 +3,7 @@
 use iced_x86::*;
 use std::arch::global_asm;
 use std::collections::BTreeMap;
-use transplant::{interp, state::*};
+use transplant::{interp, needs_avx512, state::*};
 
 global_asm!(
     ".globl run_native", "run_native:",
@@ -84,11 +84,6 @@ fn build(code: Code, r: &mut Rng) -> Option<Instruction> {
     Some(i)
 }
 fn mem_dest(i: &Instruction) -> bool { i.op0_kind() == OpKind::Memory }
-
-pub fn needs_avx512(c: Code) -> bool {
-    let f = c.cpuid_features(); let e = c.encoding();
-    e == EncodingKind::EVEX || (e == EncodingKind::VEX && f.iter().any(|x| format!("{x:?}").starts_with("AVX512")))
-}
 
 fn main() {
     let n: u64 = std::env::args().nth(1).and_then(|x| x.parse().ok()).unwrap_or(400); let filt = std::env::args().nth(2).unwrap_or_default().to_lowercase();
