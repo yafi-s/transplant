@@ -67,17 +67,11 @@ impl Tracer {
     fn in_code(&self, pid: i32, a: u64) -> bool { self.spaces.get(&pid).map(|s| s.regions.iter().any(|r| r.base <= a && a < r.base + REGION)).unwrap_or(false) }
     /// Copy the thread's area into the shadow.
     fn pull(&mut self, tid: i32) -> Result<()> {
-        let t = self.th.get_mut(&tid).unwrap(); let Some(a) = t.area else { return Ok(()) }; let mut b = [0u8; 2784]; Remote(t.pid).read(a, &mut b).map_err(|_| Error::from_raw_os_error(libc::ESRCH))?;
-        for n in 0..16 { let v = b[area::V as usize + n] != 0; let s = &b[area::UP as usize + n * 32..][..32]; t.sh.z[n][32..].copy_from_slice(if v { s } else { &[0; 32] }); let l = &b[area::LOW as usize + n * 32..][..32]; t.sh.z[n][..32].copy_from_slice(l) }
-        for n in 16..32 { let v = b[area::V as usize + n] != 0; let s = &b[area::HI as usize + (n - 16) * 64..][..64]; t.sh.z[n].copy_from_slice(s); if !v { t.sh.z[n][32..].fill(0) } }
-        for n in 0..8 { t.sh.k[n] = u64::from_le_bytes(b[area::K as usize + n * 8..][..8].try_into().unwrap()) } Ok(())
+        let t = self.th.get_mut(&tid).unwrap(); let Some(a) = t.area else { return Ok(()) }; let mut b = [0u8; area::USED]; Remote(t.pid).read(a, &mut b).map_err(|_| Error::from_raw_os_error(libc::ESRCH))?; (t.sh.z, t.sh.k) = area::unpack(&b); Ok(())
     }
     /// Copy the shadow into the thread's area, with every slot exact and the scratch slots holding the current lower halves.
     fn push(&mut self, tid: i32) -> Result<()> {
-        let t = &self.th[&tid]; let Some(a) = t.area else { return Ok(()) }; let mut b = [0u8; 2784]; let mut g = [0u8; 128]; Remote(t.pid).read(a + area::GPR as u64, &mut g).map_err(|_| Error::from_raw_os_error(libc::ESRCH))?; b[area::GPR as usize..][..128].copy_from_slice(&g);
-        for n in 0..16 { b[area::UP as usize + n * 32..][..32].copy_from_slice(&t.sh.z[n][32..]); b[area::LOW as usize + n * 32..][..32].copy_from_slice(&t.sh.z[n][..32]); b[area::SPILL as usize + n * 32..][..32].copy_from_slice(&t.sh.z[n][..32]) }
-        for n in 16..32 { b[area::HI as usize + (n - 16) * 64..][..64].copy_from_slice(&t.sh.z[n]) } for n in 0..32 { b[area::V as usize + n] = (t.sh.z[n][32..] != [0; 32]) as u8 }
-        for n in 0..8 { b[area::K as usize + n * 8..][..8].copy_from_slice(&t.sh.k[n].to_le_bytes()) } Remote(t.pid).write(a, &b).map_err(|_| Error::from_raw_os_error(libc::ESRCH))
+        let t = &self.th[&tid]; let Some(a) = t.area else { return Ok(()) }; let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut b = area::pack(&t.sh.z, &t.sh.k); let g = area::GPR as usize; Remote(t.pid).read(a + g as u64, &mut b[g..g + 128]).map_err(dead)?; Remote(t.pid).write(a, &b).map_err(dead)
     }
     /// Make the stopped thread perform one system call.
     fn syscall(&mut self, tid: i32, nr: u64, a: [u64; 6]) -> Result<u64> {
@@ -123,21 +117,23 @@ impl Tracer {
     }
     fn new_area_for(&mut self, tid: i32) -> Result<u64> { self.new_area(tid) }
     fn enter1(&mut self, tid: i32, pid: i32, at: u64) -> Result<Option<u64>> {
-        let maps = elf::maps(pid)?; let Some((m, base)) = elf::module(&maps, at) else { return Ok(None) }; let mut mem = Remote(pid);
-        if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::load(&mut mem, base).unwrap_or_default(); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); }
-        let Some((lo, hi)) = self.spaces[&pid].funcs[&base].containing(at) else { return Ok(None) }; if hi - lo > 1 << 20 { return Ok(None) }
-        let mut b = vec![0u8; (hi - lo) as usize]; if mem.read(lo, &mut b).is_err() { return Ok(None) } let mut ins = vec![]; let mut d = Decoder::with_ip(64, &b, lo, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.is_invalid() { return Ok(None) } ins.push(i) }
-        let starts: std::collections::HashSet<u64> = ins.iter().map(|i| i.ip()).collect(); if !starts.contains(&at) || ins.iter().any(|i| i.near_branch_target() != 0 && (lo..hi).contains(&i.near_branch_target()) && !starts.contains(&i.near_branch_target())) { return Ok(None) }
+        let maps = elf::maps(pid)?; let mut mem = Remote(pid); let Some(m) = maps.iter().find(|m| m.start <= at && at < m.end) else { return Ok(None) }; let mut func = None;
+        if let Some((_, base)) = elf::module(&maps, at) {
+            if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::load(&mut mem, base).unwrap_or_default(); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); }
+            func = self.spaces[&pid].funcs[&base].containing(at).filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at));
+        }
+        // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
+        let known = func.is_some(); let ins = match func.or_else(|| reach(&mut mem, at)) { Some(i) => i, None => return Ok(None) }; let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start;
         // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
-        let end = maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap(); let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + ((hi - lo) * 40 + 4096) < REGION;
+        let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
-            let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = maps.iter().find(|x| x.name == m.name).unwrap().start; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
+            let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = if m.name.is_empty() { m.start } else { maps.iter().find(|x| x.name == m.name).unwrap().start }; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; let mut p = pool.lock().unwrap(); let t = match xlate::translate(&ins, lo, dst, &mut p, |_| false) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x}: {e}"); return Ok(None) } };
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
         { let s = self.spaces.get_mut(&pid).unwrap(); s.regions[ri].used += (t.code.len() as u64 + 63) & !63; s.map.extend(t.map.iter()); s.back.extend(t.back.into_iter()); let f = std::sync::Arc::new(t.free.clone()); s.side.extend(t.live.iter().map(|(a, l)| (*a, (f.clone(), *l, 0)))); }
         // Future calls go straight to the translation.
-        let clear = hi - lo >= 5 && !ins.iter().any(|i| (lo + 1..lo + 5).contains(&i.near_branch_target())); self.equip(tid, pid)?; if clear { let ok = self.patch(tid, pid, lo, t.entry)?; if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
+        let clear = known && hi - lo >= 5 && !ins.iter().any(|i| (lo + 1..lo + 5).contains(&i.near_branch_target())); self.equip(tid, pid)?; if clear { let ok = self.patch(tid, pid, lo, t.entry)?; if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
         if !clear && self.verbose { eprintln!("transplant: {lo:#x}+{:#x}: entry not patchable", hi - lo) } Ok(t.map.get(&at).copied())
     }
 
@@ -210,3 +206,22 @@ pub fn tgid(tid: i32) -> Option<i32> { std::fs::read_to_string(format!("/proc/{t
 fn self_shadow(c: &Cpu) -> Shadow { Shadow { z: c.z.to_vec(), k: c.k } }
 /// Write to a process regardless of page protection.
 fn poke(pid: i32, a: u64, b: &[u8]) -> Result<()> { use std::os::unix::fs::FileExt; std::fs::OpenOptions::new().write(true).open(format!("/proc/{pid}/mem"))?.write_all_at(b, a) }
+
+/// Every instruction of a function whose bounds are known. `None` if it does not decode cleanly.
+fn whole(m: &mut Remote, lo: u64, hi: u64, at: u64) -> Option<Vec<iced_x86::Instruction>> {
+    let mut b = vec![0u8; (hi - lo) as usize]; m.read(lo, &mut b).ok()?; let mut ins = vec![]; let mut d = Decoder::with_ip(64, &b, lo, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.is_invalid() { return None } ins.push(i) }
+    let starts: std::collections::HashSet<u64> = ins.iter().map(|i| i.ip()).collect(); if !starts.contains(&at) || ins.iter().any(|i| i.near_branch_target() != 0 && (lo..hi).contains(&i.near_branch_target()) && !starts.contains(&i.near_branch_target())) { return None } Some(ins)
+}
+/// Every instruction reachable from `at` through direct jumps, up to a limit.
+fn reach(m: &mut Remote, at: u64) -> Option<Vec<iced_x86::Instruction>> {
+    use iced_x86::FlowControl::*; let mut seen: BTreeMap<u64, iced_x86::Instruction> = BTreeMap::new(); let mut todo = vec![at]; let mut page: HashMap<u64, Option<Vec<u8>>> = HashMap::new();
+    while let Some(mut a) = todo.pop() {
+        while !seen.contains_key(&a) && seen.len() < 20000 {
+            let mut b = [0u8; 15]; let mut n = 0; for (k, x) in b.iter_mut().enumerate() { let q = a + k as u64; let p = page.entry(q >> 12).or_insert_with(|| { let mut v = vec![0u8; 4096]; m.read(q >> 12 << 12, &mut v).ok().map(|_| v) }); match p { Some(v) => { *x = v[(q & 4095) as usize]; n += 1 } None => break } }
+            let i = Decoder::with_ip(64, &b[..n], a, DecoderOptions::NONE).decode(); if i.is_invalid() { if a == at { return None } break } seen.insert(a, i);
+            match i.flow_control() { Next | Call | IndirectCall | Interrupt | XbeginXabortXend => a = i.next_ip(), ConditionalBranch => { todo.push(i.near_branch_target()); a = i.next_ip() } UnconditionalBranch => a = i.near_branch_target(), _ => break }
+        }
+    }
+    // Overlapping instructions mean the paths disagree about where instructions start: not code we can translate.
+    let v: Vec<_> = seen.into_values().collect(); if v.windows(2).any(|w| w[0].next_ip() > w[1].ip()) { return None } Some(v)
+}

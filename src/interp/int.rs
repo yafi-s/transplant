@@ -149,7 +149,12 @@ impl Ctx<'_> {
         let vl = self.vl; let mut a = self.src(1, vl, es, ALL)?; let b = self.src(2, size, es, ALL)?; let l = self.imm() as usize & (vl / size - 1);
         a[l * size..][..size].copy_from_slice(&b[..size]); self.put(&a, vl, es)
     }
-    fn extract(&mut self, size: usize, es: usize) -> R { let vl = self.vl; let a = self.src(1, vl, es, ALL)?; let l = self.imm() as usize & (vl / size - 1); let mut o = [0; 64]; o[..size].copy_from_slice(&a[l * size..][..size]); self.put(&o, size, es) }
+    /// Unlike other masked stores, these fault on an inaccessible destination whatever the mask, hence the read of all of it.
+    fn extract(&mut self, size: usize, es: usize) -> R {
+        let vl = self.vl; let a = self.src(1, vl, es, ALL)?; let l = self.imm() as usize & (vl / size - 1); let mut o = [0; 64];
+        if self.i.op0_kind() == OpKind::Memory { let p = self.addr(); self.m.read(p, &mut o[..size])? }
+        o[..size].copy_from_slice(&a[l * size..][..size]); self.put(&o, size, es)
+    }
     /// Convert `from`-byte elements to `to`-byte elements; the operand or result shrinks accordingly.
     fn resize(&mut self, from: usize, to: usize, f: impl Fn(u64) -> u64) -> R {
         let n = self.vl / from.max(to); let a = self.src(1, n * from, from, self.mask)?;
@@ -266,7 +271,7 @@ pub fn step(x: &mut Ctx) -> R {
         Vmovss => x.mov_scalar(4), Vmovsd => x.mov_scalar(8),
         Vmovlps | Vmovlpd => x.half(0), Vmovhps | Vmovhpd | Vmovlhps => x.half(1),
         Vmovhlps => { let a = x.src(1, 16, 8, ALL)?; let b = x.src(2, 16, 8, ALL)?; x.set(gen(16, 8, |j| g(if j == 0 { &b } else { &a }, 8, 1))) }
-        Vmovddup if vl == 16 => { let live = (x.mask & 3 != 0) as u64; let v = x.src(1, 8, 8, live)?; x.put(&gen(16, 8, |_| g(&v, 8, 0)), 16, 8) }
+        Vmovddup if vl == 16 => { let v = x.src(1, 8, 8, ALL)?; x.put(&gen(16, 8, |_| g(&v, 8, 0)), 16, 8) }
         Vmovddup => x.pick(1, 8, |j| j & !1), Vmovsldup => x.pick(1, 4, |j| j & !1), Vmovshdup => x.pick(1, 4, |j| j | 1),
         // broadcasts
         Vpbroadcastb => x.broadcast(1, 1), Vpbroadcastw => x.broadcast(2, 2), Vpbroadcastd | Vbroadcastss => x.broadcast(4, 4), Vpbroadcastq | Vbroadcastsd => x.broadcast(8, 8),
@@ -311,7 +316,7 @@ pub fn step(x: &mut Ctx) -> R {
         Vpcmpub => x.cmp_imm(1, false), Vpcmpuw => x.cmp_imm(2, false), Vpcmpud => x.cmp_imm(4, false), Vpcmpuq => x.cmp_imm(8, false),
         Vptestmb => x.cmp(1, |a, b, _| a & b != 0), Vptestmw => x.cmp(2, |a, b, _| a & b != 0), Vptestmd => x.cmp(4, |a, b, _| a & b != 0), Vptestmq => x.cmp(8, |a, b, _| a & b != 0),
         Vptestnmb => x.cmp(1, |a, b, _| a & b == 0), Vptestnmw => x.cmp(2, |a, b, _| a & b == 0), Vptestnmd => x.cmp(4, |a, b, _| a & b == 0), Vptestnmq => x.cmp(8, |a, b, _| a & b == 0),
-        Vpshufbitqmb => { let a = x.src(1, vl, 8, ALL)?; let b = x.src(2, vl, 1, ALL)?; x.putk((0..vl).fold(0, |k, j| k | (g(&a, 8, j / 8) >> (b[j] & 63) & 1) << j), vl) }
+        Vpshufbitqmb => { let a = x.src(1, vl, 8, ALL)?; let b = x.src(2, vl, 1, x.mask)?; x.putk((0..vl).fold(0, |k, j| k | (g(&a, 8, j / 8) >> (b[j] & 63) & 1) << j), vl) }
         m @ (Vp2intersectd | Vp2intersectq) => {
             let es = if m == Vp2intersectd { 4 } else { 8 }; let n = vl / es; let a = x.src(1, vl, es, ALL)?; let b = x.src(2, vl, es, ALL)?; let (mut p, mut q) = (0, 0);
             for i in 0..n { for j in 0..n { if g(&a, es, i) == g(&b, es, j) { p |= 1 << i; q |= 1 << j } } }
