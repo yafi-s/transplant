@@ -1,0 +1,39 @@
+name: gate
+on: { workflow_dispatch: {}, push: { paths: ['gate/**', '.github/workflows/gate.yml'] } }
+concurrency: { group: gate, cancel-in-progress: true }
+jobs:
+  prefix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash gate/build_prefix.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: prefix, path: prefix.tar.zst, retention-days: 5, compression-level: 0 }
+  capture:
+    needs: prefix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: prefix }
+      - run: bash gate/capture.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: 'snap-${{ matrix.i }}', path: out, retention-days: 5, compression-level: 0 }
+  wake:
+    needs: capture
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: prefix }
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'snap-*', path: snaps }
+      - run: bash gate/wake.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: 'wake-${{ matrix.i }}', path: res, retention-days: 30 }
