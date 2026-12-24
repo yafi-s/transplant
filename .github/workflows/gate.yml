@@ -24,7 +24,7 @@ jobs:
         with: { name: 'snap-${{ matrix.i }}', path: out, retention-days: 5, compression-level: 0 }
   wake:
     needs: capture
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.capture.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
