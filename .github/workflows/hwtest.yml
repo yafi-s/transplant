@@ -17,6 +17,8 @@ jobs:
           cargo build --release --bin hwtest 2>&1 | tail -3
           CPU=$(grep -m1 'model name' /proc/cpuinfo | sed 's/.*: //; s/[^A-Za-z0-9]\+/-/g'); mkdir -p res; echo "$CPU" > res/cpu.txt
           ./target/release/hwtest 2000 > res/hwtest.jsonl; python3 tools/hwsummary.py res/hwtest.jsonl | tee -a $GITHUB_STEP_SUMMARY
+          echo '--- operands across an inaccessible page: do hardware and model fault alike?' | tee -a $GITHUB_STEP_SUMMARY
+          HWTEST_FAULTS=1 ./target/release/hwtest 600 > res/faults.jsonl; python3 tools/hwsummary.py res/faults.jsonl | tee -a $GITHUB_STEP_SUMMARY
       - if: steps.cpu.outputs.ok
         uses: actions/upload-artifact@v4
         with: { name: 'hw-${{ matrix.i }}', path: res, retention-days: 30 }
