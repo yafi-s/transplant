@@ -123,11 +123,12 @@ fn main() {
     let flags: Vec<String> = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find(|l| l.starts_with("flags")).unwrap_or("").split_whitespace().map(|x| x.replace('_', "")).collect();
     let n: u64 = std::env::args().nth(1).and_then(|x| x.parse().ok()).unwrap_or(400); let filt = std::env::args().nth(2).unwrap_or_default().to_lowercase();
     let native = std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("avx512dq") && std::is_x86_feature_detected!("avx512vl");
-    let page = unsafe { libc::mmap(std::ptr::null_mut(), 8192, 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as *mut u8 };
+    let page = unsafe { libc::mmap(std::ptr::null_mut(), 8192, 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_32BIT, -1, 0) as *mut u8 };
     // Two usable pages between two inaccessible ones, below 4 GiB so that 32-bit addressing reaches them. The operand normally sits in the middle.
     let area = unsafe { libc::mmap(std::ptr::null_mut(), 16384, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_32BIT, -1, 0) as *mut u8 }; assert!(area as isize != -1);
     unsafe { libc::mprotect(area as _, 4096, 0); libc::mprotect(area.add(12288) as _, 4096, 0); }
     let (lo, hi) = (area as u64 + 4096, area as u64 + 12288); let usable = lo as *mut [u8; 8192]; let mut win = Window { lo, hi };
+    const GS_BASE: u64 = 0x1234_5678; unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1001, GS_BASE) }; // ARCH_SET_GS
     let get = || unsafe { usable.read_volatile() }; let set = |v: &[u8; 8192]| unsafe { usable.write_volatile(*v) };
     let mut tot: BTreeMap<&str, u64> = BTreeMap::new();
     for code in Code::values() {
@@ -140,6 +141,9 @@ fn main() {
             let mut mem0 = [0u8; 8192]; if mem { for part in if faults { [0..256, 7936..8192] } else { [3584..4096, 4096..4608] } { for c in mem0[part].chunks_mut(64) { c.copy_from_slice(&r.vector()) } } }
             let aligned = format!("{code:?}").to_lowercase(); let aligned = ["movdqa", "movap", "movnt"].iter().any(|x| aligned.contains(x));
             let addr = if !faults { lo + 4096 } else { let d = if aligned { 0 } else { r.below(65) & (!0 << r.below(5)) }; if r.below(2) == 0 { hi - d } else { lo - if aligned { 64 } else { d } } };
+            // Some operands are relative to the instruction pointer, to GS, or have no base register.
+            let gs = mem && r.below(8) == 0; if gs { ins.set_segment_prefix(Register::GS) }
+            if mem && !gs && r.below(12) == 0 { ins.set_memory_base(if vsib { Register::None } else { Register::RIP }); if !vsib { ins.set_memory_index(Register::None); ins.set_memory_index_scale(1) } ins.set_memory_displ_size(8); ins.set_memory_displacement64(addr) }
             let mut enc = Encoder::new(64); if let Err(e) = enc.encode(&ins, page as u64) { if noenc == 0 { eprintln!("{code:?}: {e}") } noenc += 1; continue }
             let bytes = enc.take_buffer(); ins = Decoder::with_ip(64, &bytes, page as u64, DecoderOptions::NONE).decode();
             let mut c = Cpu::default(); for z in c.z.iter_mut() { *z = r.vector() } for k in c.k.iter_mut() { *k = match r.below(8) { 0 | 1 => !0, 2 => r.next() & r.next(), 3 => 0, 4 => 1 << r.below(64), 5 => r.next() >> r.below(64), _ => r.next() } } for g in c.gpr.iter_mut() { *g = if r.below(3) == 0 { r.below(100) } else { r.next() } }
@@ -148,6 +152,7 @@ fn main() {
             if vsib { let z = &mut c.z[ins.memory_index().number()]; let wide = matches!(ins.memory_index_scale(), 1 | 2); let q = matches!(code.op_code().op_kind(if mem_dest(&ins) { 0 } else { 1 }), OpCodeOperandKind::mem_vsib64x | OpCodeOperandKind::mem_vsib64y | OpCodeOperandKind::mem_vsib64z);
                 let e = |r: &mut Rng| r.below(if wide { 128 } else { 33 }) as i64 - if wide { 64 } else { 16 };
                 if q { for x in z.chunks_mut(8) { x.copy_from_slice(&e(&mut r).to_le_bytes()) } } else { for x in z.chunks_mut(4) { x.copy_from_slice(&(e(&mut r) as i32).to_le_bytes()) } } }
+            c.gs_base = GS_BASE; if gs { off = off.wrapping_add(GS_BASE) }
             c.gpr[6] = addr.wrapping_sub(off); if ins.memory_base() == Register::ESI { c.gpr[6] = c.gpr[6] & 0xffff_ffff | r.next() << 32 }
             c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 };
             let start = c.clone(); let mut soft = c.clone(); if mem { set(&mem0) }
