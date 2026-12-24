@@ -248,7 +248,7 @@ impl Gen<'_> {
         }
         if d < 16 && h == 0 { self.ld(y(d), r) } else { self.st(slot, r) }
     }
-    fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> { if i.rounding_control() != iced_x86::RoundingControl::None || i.suppress_all_exceptions() { return Ok(false) } let r = self.lower1(i, live)?; self.done()?; Ok(r) }
+    fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {  let r = self.lower1(i, live)?; self.done()?; Ok(r) }
     fn lower1(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
         use Mnemonic::*; let oc = i.code().op_code(); let vl = if oc.is_lig() { 16 } else { 16usize << oc.l() }; let halves = if vl == 64 { 2 } else { 1 }; let m = i.mnemonic(); let nm = format!("{m:?}"); let masked = i.op_mask() != Register::None; let _ = live;
         if i.op_kinds().any(|k| k == OpKind::Memory) && (mem(i, 0).is_none() || mem(i, 63).is_none()) { return Ok(false) }
@@ -269,7 +269,9 @@ impl Gen<'_> {
                 let im = if matches!(m, Vshufpd | Vpermilpd) { i.immediate8() as u32 >> (4 * h) } else { i.immediate8() as u32 };
                 let ins = if last == first { match (lastop, imm) { (Src::R(r), false) => Instruction::with2(c, sz(d), r), (Src::M(r), false) => Instruction::with2(c, sz(d), r), (Src::R(r), true) => Instruction::with3(c, sz(d), r, im), (Src::M(r), true) => Instruction::with3(c, sz(d), r, im) } }
                     else { let a = sz(self.reg(i, first, h, t[2])?); match (lastop, imm) { (Src::R(r), false) => Instruction::with3(c, sz(d), a, r), (Src::M(r), false) => Instruction::with3(c, sz(d), a, r), (Src::R(r), true) => Instruction::with4(c, sz(d), a, r, im), (Src::M(r), true) => Instruction::with4(c, sz(d), a, r, im) } };
-                self.i(ins)?; self.hold(i, h, d, es, t[3])?;
+                let rc = match i.rounding_control() { iced_x86::RoundingControl::None => None, iced_x86::RoundingControl::RoundToNearest => Some(0u32), iced_x86::RoundingControl::RoundDown => Some(0x20), iced_x86::RoundingControl::RoundUp => Some(0x40), _ => Some(0x60) };
+                if let Some(rc) = rc { let g = self.gpr(i)?; if h == 0 { self.i(Instruction::with1(Code::VEX_Vstmxcsr_m32, gs(BUF + 160)))?; self.i(Instruction::with2(Code::Mov_r32_rm32, g.full_register32(), gs(BUF + 160)))?; self.i(Instruction::with2(Code::Mov_rm32_r32, gs(BUF + 164), g.full_register32()))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with2(Code::And_rm8_imm8, gs(BUF + 165), 0x9fu32))?; if rc != 0 { self.i(Instruction::with2(Code::Or_rm8_imm8, gs(BUF + 165), rc))? } self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; } self.i(Instruction::with1(Code::VEX_Vldmxcsr_m32, gs(BUF + 164)))? }
+                self.i(ins)?; if rc.is_some() { self.i(Instruction::with1(Code::VEX_Vldmxcsr_m32, gs(BUF + 160)))? } self.hold(i, h, d, es, t[3])?;
             }
             return self.commit(i, halves);
         }
@@ -291,7 +293,7 @@ impl Gen<'_> {
                 self.commit(i, halves)
             }
             Vpbroadcastb | Vpbroadcastw | Vpbroadcastd | Vpbroadcastq | Vbroadcastss | Vbroadcastsd => {
-                let es = match m { Vpbroadcastb => 1, Vpbroadcastw => 2, Vpbroadcastd | Vbroadcastss => 4, _ => 8 }; if masked && i.op1_kind() == OpKind::Memory { return Ok(false) }
+                let es = match m { Vpbroadcastb => 1, Vpbroadcastw => 2, Vpbroadcastd | Vbroadcastss => 4, _ => 8 };
                 let t = self.take(i, 3)?; let c = match es { 1 => Code::VEX_Vpbroadcastb_ymm_xmmm8, 2 => Code::VEX_Vpbroadcastw_ymm_xmmm16, 4 => Code::VEX_Vpbroadcastd_ymm_xmmm32, _ => Code::VEX_Vpbroadcastq_ymm_xmmm64 };
                 if i.op1_kind() == OpKind::Memory { self.i(Instruction::with2(c, t[0], mem(i, 0).unwrap()))? } else { let r = i.op1_register();
                     if r.is_gpr() { let g = r.full_register(); if es == 8 { self.i(Instruction::with2(Code::VEX_Vmovq_xmm_rm64, x(t[0].number()), g))? } else { self.i(Instruction::with2(Code::VEX_Vmovd_xmm_rm32, x(t[0].number()), r.full_register32()))? } self.i(Instruction::with2(c, t[0], x(t[0].number())))? }
@@ -312,7 +314,7 @@ impl Gen<'_> {
                 for h in 0..halves { let a = self.reg(i, 0, h, t[0])?; let b = self.reg(i, 1, h, t[1])?; let c = self.reg(i, 2, h, t[2])?; self.logic3(f, a, b, c, t[3], t[4])?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[3].number()), x(t[3].number())))? } self.hold(i, h, t[3], es, t[4])? } self.commit(i, halves)
             }
             Vbroadcastf32x2 | Vbroadcastf32x4 | Vbroadcastf32x8 | Vbroadcastf64x2 | Vbroadcastf64x4 | Vbroadcasti32x2 | Vbroadcasti32x4 | Vbroadcasti32x8 | Vbroadcasti64x2 | Vbroadcasti64x4 => {
-                let es = if nm.contains("64x") { 8 } else { 4 }; let t = self.take(i, 3)?; if masked && i.op1_kind() == OpKind::Memory { return Ok(false) } let Some(s) = self.src(i, 1, 0) else { return Ok(false) };
+                let es = if nm.contains("64x") { 8 } else { 4 }; let t = self.take(i, 3)?; let Some(s) = self.src(i, 1, 0) else { return Ok(false) };
                 match &nm[nm.len() - 4..] { "32x2" => { if vl == 16 { return Ok(false) } self.i(match s { Src::R(r) => Instruction::with2(Code::VEX_Vpbroadcastq_ymm_xmmm64, t[0], x(r.number())), Src::M(q) => Instruction::with2(Code::VEX_Vpbroadcastq_ymm_xmmm64, t[0], q) })? } "32x4" | "64x2" => match s { Src::M(q) => self.i(Instruction::with2(Code::VEX_Vbroadcastf128_ymm_m128, t[0], q))?, _ => return Ok(false) }, _ => self.ld(t[0], s)? }
                 for h in 0..halves { self.ld(t[1], t[0])?; self.hold(i, h, t[1], es, t[2])? } Ok(true)
             }
@@ -346,8 +348,9 @@ impl Gen<'_> {
                 for h in 0..halves { if h == hh { if wide { self.ld(t[1], t[0])? } else { let a = self.reg(i, 1, h, t[1])?; self.i(Instruction::with4(Code::VEX_Vinserti128_ymm_ymm_xmmm128_imm8, t[1], a, x(t[0].number()), lane as u32))? } } else { let a = self.src(i, 1, h).unwrap(); self.ld(t[1], a)? } self.hold(i, h, t[1], es, t[2])? } Ok(true)
             }
             Vblendmps | Vblendmpd | Vpblendmd | Vpblendmq | Vpblendmb | Vpblendmw => {
-                let es = match m { Vblendmps | Vpblendmd => 4, Vblendmpd | Vpblendmq => 8, Vpblendmb => 1, _ => 2 }; if masked && i.op_kind(2) == OpKind::Memory && !i.is_broadcast() { return Ok(false) } if i.is_broadcast() { return Ok(false) } let t = self.take(i, 4)?;
-                for h in 0..halves { let b = self.src(i, 2, h).unwrap(); self.ld(t[0], b)?; if masked { self.mask(i.op_mask().number(), es, h, t[1])?; if i.zeroing_masking() { self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t[0], t[0], t[1])? } else { let a = self.reg(i, 1, h, t[2])?; self.i(Instruction::with4(Code::VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, t[0], a, t[0], t[1]))? } }
+                // a fault on an element that is masked off is undone by the supervisor, see `Back`
+                let es = match m { Vblendmps | Vpblendmd => 4, Vblendmpd | Vpblendmq => 8, Vpblendmb => 1, _ => 2 }; let t = self.take(i, 4)?;
+                for h in 0..halves { let b = self.reg(i, 2, h, t[0])?; self.ld(t[0], b)?; if masked { self.mask(i.op_mask().number(), es, h, t[1])?; if i.zeroing_masking() { self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t[0], t[0], t[1])? } else { let a = self.reg(i, 1, h, t[2])?; self.i(Instruction::with4(Code::VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, t[0], a, t[0], t[1]))? } }
                     if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } let d = i.op0_register().number(); if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } Ok(true)
             }
             Vcvtps2pd | Vcvtdq2pd | Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq | Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => {
@@ -358,6 +361,29 @@ impl Gen<'_> {
                 for h in 0..halves { let q: Src = if i.op1_kind() == OpKind::Memory { let Some(q) = mem(i, (part * h) as i64) else { return Ok(false) }; q.into() } else { let r = i.op1_register().number(); if halves == 2 { gs(BUF + (part * h) as i64).into() } else if r >= 16 { gs(half(r, 0)).into() } else { x(r).into() } };
                     let d = if vl == 16 { x(t[0].number()) } else { t[0] }; self.i(match q { Src::R(r) => Instruction::with2(c, d, r), Src::M(q) => Instruction::with2(c, d, q) })?; self.hold(i, h, t[0], to, t[1])? } Ok(true)
             }
+            Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw if i.op_kind(2) == OpKind::Immediate8 => {
+                // the VEX forms take only a register source
+                let es = mask_size(i); if i.is_broadcast() && masked { return Ok(false) } let t = self.take(i, 3)?; let c = { use Code::*; match m { Vpslld => VEX_Vpslld_ymm_ymm_imm8, Vpsllq => VEX_Vpsllq_ymm_ymm_imm8, Vpsllw => VEX_Vpsllw_ymm_ymm_imm8, Vpsrld => VEX_Vpsrld_ymm_ymm_imm8, Vpsrlq => VEX_Vpsrlq_ymm_ymm_imm8, Vpsrlw => VEX_Vpsrlw_ymm_ymm_imm8, Vpsrad => VEX_Vpsrad_ymm_ymm_imm8, _ => VEX_Vpsraw_ymm_ymm_imm8 } };
+                if masked && i.op1_kind() == OpKind::Memory { return Ok(false) }
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i(Instruction::with3(c, t[1], a, i.immediate8() as u32))?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[1].number()), x(t[1].number())))? } self.hold(i, h, t[1], es, t[2])? } Ok(true)
+            }
+            Vpmovm2b | Vpmovm2w | Vpmovm2d | Vpmovm2q => {
+                let es = match m { Vpmovm2b => 1, Vpmovm2w => 2, Vpmovm2d => 4, _ => 8 }; let t = self.take(i, 1)?; let k = i.op1_register().number(); let d = i.op0_register().number();
+                for h in 0..halves { self.mask(k, es, h, t[0])?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } Ok(true)
+            }
+            Vpmullq => {
+                if masked && i.op_kind(2) == OpKind::Memory { return Ok(false) } let t = self.take(i, 5)?; use Code::*;
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; let b = self.reg(i, 2, h, t[1])?; // lo*lo + ((hi*lo + lo*hi) << 32)
+                    self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[2], a, 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[2], t[2], b)?; self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[3], b, 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[3], t[3], a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, t[2], t[2], t[3])?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[2], t[2], 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[3], a, b)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, t[2], t[2], t[3])?;
+                    if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 8, t[4])? } Ok(true)
+            }
+            Vpsraq if i.op_kind(2) == OpKind::Immediate8 => {
+                if masked && i.op1_kind() == OpKind::Memory { return Ok(false) } let t = self.take(i, 4)?; let n = (i.immediate8() as u32).min(63); use Code::*;
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], t[1], t[1])?; self.i3(VEX_Vpcmpgtq_ymm_ymm_ymmm256, t[1], t[1], a)?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[1], t[1], 64 - n))?; self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[2], a, n))?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, t[2], t[2], t[1])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 8, t[3])? } Ok(true)
+            }
+            Vpcompressd | Vpcompressq | Vcompressps | Vcompresspd | Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd => self.compress(i, vl, halves),
+            Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd | Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq => self.gather(i, vl),
+            Vfpclassps | Vfpclasspd => self.fpclass(i, vl, halves),
             Vpermd | Vpermps | Vpermq | Vpermpd | Vpermt2d | Vpermt2ps | Vpermt2q | Vpermt2pd | Vpermi2d | Vpermi2ps | Vpermi2q | Vpermi2pd => self.permute(i, vl, halves),
             Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq | Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq | Vpcmpb | Vpcmpw | Vpcmpd | Vpcmpq | Vpcmpub | Vpcmpuw | Vpcmpud | Vpcmpuq | Vptestmb | Vptestmw | Vptestmd | Vptestmq | Vptestnmb | Vptestnmw | Vptestnmd | Vptestnmq | Vcmpps | Vcmppd => self.compare(i, vl, halves),
             _ => self.opmask(i),
@@ -404,6 +430,60 @@ impl Gen<'_> {
             self.pick32(ix, &tab, t[1], t[2], t[3])?; if h + 1 < halves { self.st(gs(BUF + 64), t[1])?; done.push(h) } else { self.hold(i, h, t[1], es, t[2])? }
         }
         for h in done { self.ld(t[1], gs(BUF + 64))?; self.hold(i, h, t[1], es, t[2])? } Ok(true)
+    }
+
+    /// Compress or expand dwords/qwords through a small table in memory: the elements' positions are computed from the mask with vector
+    /// compares, the moves are done one element at a time in the scratch buffer. Not fast, but far faster than a trap.
+    fn compress(&mut self, i: &Instruction, vl: usize, halves: usize) -> Result<bool, IcedError> {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let es: usize = if matches!(m, Vpcompressd | Vcompressps | Vpexpandd | Vexpandps) { 4 } else { 8 }; let expand = matches!(m, Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd); if i.op_mask() == Register::None || (expand && i.op1_kind() == OpKind::Memory) { return Ok(false) }
+        let tomem = i.op0_kind() == OpKind::Memory; let (k, src) = (i.op_mask().number() as i64, i.op1_register().number()); let t = self.take(i, 2)?; let a = self.gpr(i)?; let g = self.gpr(i)?; let c = self.gpr(i)?; let v = self.gpr(i)?; let r32 = |r: Register| r.full_register32(); let n = (vl / es) as u32;
+        if tomem { self.i(Instruction::with2(Lea_r64_m, a, mem(i, 0).unwrap()))? }
+        for h in 0..halves { if src < 16 && h == 0 { self.st(gs(BUF), y(src))? } else { self.ld(t[0], gs(half(src, h)))?; self.st(gs(BUF + 32 * h as i64), t[0])? } }
+        // the other buffer starts as what is kept: zero, or the old destination
+        if !tomem { let d = i.op0_register().number(); for h in 0..halves { if i.zeroing_masking() { self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[0], t[0], t[0])? } else { let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t[0], s)? } self.st(gs(BUF + 64 + 32 * h as i64), t[0])? } }
+        self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with2(Mov_r32_rm32, r32(g), gs(K + 8 * k)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, r32(g), (1u32 << n) - 1))? } self.i(Instruction::with2(Xor_r32_rm32, r32(c), r32(c)))?; self.i(Instruction::with2(Test_rm32_r32, r32(g), r32(g)))?;
+        let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.a.je(end)?; self.a.set_label(&mut top)?; let s = es as u32; let b = |r: Register, o: i64| MemoryOperand::new(Register::None, r, s, o, 8, false, Register::GS); let load = |v: Register, q| if es == 4 { Instruction::with2(Mov_r32_rm32, v.full_register32(), q) } else { Instruction::with2(Mov_r64_rm64, v, q) }; let store = |q, v: Register| if es == 4 { Instruction::with2(Mov_rm32_r32, q, v.full_register32()) } else { Instruction::with2(Mov_rm64_r64, q, v) };
+        // v = index of the lowest set bit; c counts the elements done
+        self.i(Instruction::with2(Tzcnt_r32_rm32, r32(v), r32(g)))?;
+        if expand { self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 128), v))?; self.i(load(v, b(c, BUF)))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 136), v))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 144), a))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 128)))?; self.i(Instruction::with2(Mov_r64_rm64, v, gs(BUF + 136)))?; self.i(store(b(a, BUF + 64), v))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 144)))? }
+        else { self.i(load(v, b(v, BUF)))?; if tomem { self.i(store(MemoryOperand::with_base_index_scale(a, c, s), v))? } else { self.i(store(b(c, BUF + 64), v))? } }
+        self.i(Instruction::with1(Inc_rm32, r32(c)))?; self.i(Instruction::with2(VEX_Blsr_r32_rm32, r32(g), r32(g)))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+        if !tomem { let d = i.op0_register().number();
+            if !expand && i.zeroing_masking() { /* elements past the count are already zero */ }
+            for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } }
+        self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; Ok(true)
+    }
+
+    /// Gathers have VEX forms that take the mask as a vector. The opmask ends up clear.
+    fn gather(&mut self, i: &Instruction, vl: usize) -> Result<bool, IcedError> {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let qi = nm.contains("gatherq"); let es: usize = if matches!(m, Vgatherdps | Vgatherqps | Vpgatherdd | Vpgatherqd) { 4 } else { 8 }; let fp = nm.starts_with("Vg"); let (k, d, ix) = (i.op_mask().number(), i.op0_register().number(), i.memory_index().number()); if mem(i, 0).is_none() { return Ok(false) }
+        // number of elements, and how many each AVX2 step can do
+        let n = vl / es.max(if qi { 8 } else { es }); let n = if qi { vl / 8 } else { n }; let step = 4usize.max(if es == 4 && !qi { 8 } else { 4 }).min(n); let t = self.take(i, 4)?; let base = |q: Register| MemoryOperand::new(i.memory_base(), q, i.memory_index_scale(), if i.memory_base().is_gpr32() { i.memory_displacement32() as i32 as i64 } else { i.memory_displacement64() as i64 }, 8, false, i.segment_prefix());
+        if n < 4 { return Ok(false) }
+        for h in 0..2 { let s: Src = if ix < 16 && h == 0 { y(ix).into() } else { gs(half(ix, h)).into() }; self.ld(t[0], s)?; self.st(gs(BUF + 32 * h as i64), t[0])?; let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t[0], s)?; self.st(gs(BUF + 64 + 32 * h as i64), t[0])? }
+        let (is, w) = (if qi { 8 } else { 4 }, step * es); for (z, first) in (0..n).step_by(step).enumerate() {
+            let iw = step * is; self.ld(t[0], gs(BUF + (first * is) as i64))?; self.ld(t[1], gs(BUF + 64 + (first * es) as i64))?;
+            // vector mask for elements first..first+step
+            { let c = if es == 4 { self.pool.at(c32(|j| 1 << (j + first))) } else { self.pool.at(c64(|j| 1 << (j + first))) }; let (bc, eq) = if es == 4 { (VEX_Vpbroadcastd_ymm_xmmm32, VEX_Vpcmpeqd_ymm_ymm_ymmm256) } else { (VEX_Vpbroadcastq_ymm_xmmm64, VEX_Vpcmpeqq_ymm_ymm_ymmm256) }; self.i(Instruction::with2(bc, t[2], gs(K + 8 * k as i64)))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], t[2], rip(c))?; self.i3(eq, t[2], t[2], rip(c))? }
+            let _ = z; let sz = |r: Register, bytes: usize| if bytes <= 16 { x(r.number()) } else { r }; let q = base(sz(t[0], iw)); let (dr, mr) = (sz(t[1], w), sz(t[2], w));
+            let c = match (es, qi, w <= 16, iw <= 16) { (4, false, true, _) => VEX_Vpgatherdd_xmm_vm32x_xmm, (4, false, ..) => VEX_Vpgatherdd_ymm_vm32y_ymm, (4, true, _, true) => VEX_Vpgatherqd_xmm_vm64x_xmm, (4, true, ..) => VEX_Vpgatherqd_xmm_vm64y_xmm, (8, false, true, _) => VEX_Vpgatherdq_xmm_vm32x_xmm, (8, false, ..) => VEX_Vpgatherdq_ymm_vm32x_ymm, (_, true, true, _) => VEX_Vpgatherqq_xmm_vm64x_xmm, _ => VEX_Vpgatherqq_ymm_vm64y_ymm };
+            let _ = fp; self.i(Instruction::with3(c, dr, q, mr))?; if w <= 16 { self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, gs(BUF + 64 + (first * es) as i64), x(t[1].number())))? } else { self.st(gs(BUF + 64 + (first * es) as i64), t[1])? } }
+        let bytes = n * es; for h in 0..if bytes == 64 { 2 } else { 1 } { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if bytes == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } }
+        self.i(Instruction::with2(Mov_rm64_imm32, gs(K + 8 * k as i64), 0)).map(|_| true)
+    }
+
+    /// Classify floats with integer compares on their bits.
+    fn fpclass(&mut self, i: &Instruction, vl: usize, halves: usize) -> Result<bool, IcedError> {
+        use Code::*; let d = i.mnemonic() == Mnemonic::Vfpclasspd; let f = i.immediate8(); let t = self.take(i, 5)?; let g0 = self.gpr(i)?; let g1 = self.gpr(i)?; let c = |a: u32, b: u64| if d { c64(|_| b) } else { c32(|_| a) }; let (eq, gt) = if d { (VEX_Vpcmpeqq_ymm_ymm_ymmm256, VEX_Vpcmpgtq_ymm_ymm_ymmm256) } else { (VEX_Vpcmpeqd_ymm_ymm_ymmm256, VEX_Vpcmpgtd_ymm_ymm_ymmm256) };
+        if f & 0x22 != 0 || f & 0x40 != 0 { return Ok(false) } // zeros and denormals also depend on MXCSR.DAZ; negative finite too
+        let _ = &c; let (inf, ninf, qb) = (self.pool.at(c(0x7f80_0000, 0x7ff0_0000_0000_0000)), self.pool.at(c(0xff80_0000, 0xfff0_0000_0000_0000)), self.pool.at(c(0x0040_0000, 0x0008_0000_0000_0000))); let (abs, zero) = (self.pool.at(c(0x7fff_ffff, 0x7fff_ffff_ffff_ffff)), self.pool.at([0; 32])); let neg0 = self.pool.at(c(0x8000_0000, 1 << 63));
+        for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], t[1], t[1])?; let or = |s: &mut Self| s.i3(VEX_Vpor_ymm_ymm_ymmm256, t[1], t[1], t[2]);
+            if f & 0x81 != 0 { self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], a, rip(abs))?; self.i3(gt, t[2], t[2], rip(inf))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[3], a, rip(qb))?; self.i3(eq, t[3], t[3], rip(zero))?; // t2 = NaN, t3 = quiet bit clear
+                if f & 0x81 == 0x81 { or(self)? } else if f & 1 != 0 { self.i3(VEX_Vpandn_ymm_ymm_ymmm256, t[2], t[3], t[2])?; or(self)? } else { self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], t[3], t[2])?; or(self)? } }
+            for (b, v) in [(4u8, neg0), (8, inf), (16, ninf)] { if f & b != 0 { self.i3(eq, t[2], a, rip(v))?; or(self)? } }
+            self.i(Instruction::with2(if d { VEX_Vmovmskpd_r32_ymm } else { VEX_Vmovmskps_r32_ymm }, if h == 0 { g0 } else { g1 }.full_register32(), t[1]))? }
+        let hb = if d { 4u32 } else { 8 }; if halves == 2 { self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g1, g1, 64 - hb))?; self.i(Instruction::with2(Lea_r64_m, g0, MemoryOperand::with_base_index(g0, g1)))? }
+        let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_rm64, w, g0))?; let bits = vl / if d { 8 } else { 4 }; let kc = self.pool.at(c64(|j| if j == 0 { (1 << bits) - 1 } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; if i.op_mask() != Register::None { self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, gs(K + 8 * i.op_mask().number() as i64))? } self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(K + 8 * i.op0_register().number() as i64), w))?; Ok(true)
     }
 
     /// Undo bookkeeping when a lowering gives up before emitting anything that matters: borrowed registers are simply put back.
