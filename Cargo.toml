@@ -1,0 +1,15 @@
+[package]
+name = "transplant"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Wake a frozen process on a CPU it was never meant to run on"
+repository = "https://github.com/yafi-s/transplant"
+
+[dependencies]
+iced-x86 = { version = "1.21", features = ["std", "decoder", "encoder", "block_encoder", "code_asm", "instr_info", "gas", "op_code_info"], default-features = false }
+libc = "0.2"
+
+[profile.release]
+debug = 1
+opt-level = 2

@@ -1,0 +1,22 @@
+name: hwtest
+# Compare the software model with real AVX-512 hardware. The runner's CPU cannot be chosen, so several start and those without AVX-512 stop early.
+on: { workflow_dispatch: {}, push: { paths: ['src/**', 'Cargo.toml', '.github/workflows/hwtest.yml'] } }
+concurrency: { group: 'hwtest-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  hw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: cpu
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "ok=1" >> $GITHUB_OUTPUT; fi
+      - if: steps.cpu.outputs.ok
+        run: |
+          cargo build --release --bin hwtest 2>&1 | tail -3
+          CPU=$(grep -m1 'model name' /proc/cpuinfo | sed 's/.*: //; s/[^A-Za-z0-9]\+/-/g'); mkdir -p res; echo "$CPU" > res/cpu.txt
+          ./target/release/hwtest 2000 > res/hwtest.jsonl; python3 tools/hwsummary.py res/hwtest.jsonl | tee -a $GITHUB_STEP_SUMMARY
+      - if: steps.cpu.outputs.ok
+        uses: actions/upload-artifact@v4
+        with: { name: 'hw-${{ matrix.i }}', path: res, retention-days: 30 }
