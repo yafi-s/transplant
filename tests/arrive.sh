@@ -6,7 +6,7 @@ T=$(realpath "$1"); shift; S=$(cd "$(dirname "$0")/c/arrive" && pwd); D=$(mktemp
 grep -q avx512f /proc/cpuinfo && { echo "this CPU has AVX-512: nothing to see here"; exit 0; }
 grep -q GenuineIntel /proc/cpuinfo && other=amd || other=intel
 gcc -O2 -mavx512f -shared -fPIC -DC=3 -o liba.so "$S/lib.c" && gcc -O2 -mavx512f -shared -fPIC -DC=7 -o libb.so "$S/lib.c" && gcc -shared -fPIC -o libc1.so "$S/lib1.c" && gcc -shared -fPIC -DLAST -o libd1.so "$S/lib1.c" || exit 2
-bad=0; for n in ${@:-approx_fault cold_part handler_moves_rip vfork_child code_changed constant_covered dlclose_dlopen other_library no_exec_memory many_threads queued_signals}; do
+bad=0; for n in ${@:-approx_fault cold_part handler_moves_rip vfork_child code_changed constant_covered dlclose_dlopen other_library no_exec_memory many_threads queued_signals first_in_handler}; do
     for512=-mavx512f; [ "$n" = queued_signals ] && for512= # that one is to spend all its time in one instruction
     gcc -O2 $for512 -o "$n" "$S/$n.c" -ldl -lpthread || exit 2; unset TRANSPLANT_SOURCE; [ "$n" = approx_fault ] && export TRANSPLANT_SOURCE=$other
     # libraries at the same address in both runs, so that the outputs can be compared
