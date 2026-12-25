@@ -1,36 +1,25 @@
-# Where this stands (2026-12-25, about 04:15)
+# Where this stands (2026-12-25, about 11:15 CST)
 
-`main` on GitHub is f622d90, the last version whose results are in README. Newer work, newest first: `dev/next` (the candidate), `dev/rc` (3a82c9e, pinned for an evaluation run),
-`dev/lower` (tests), `dev/forms` (more instructions), `dev/eval` (evaluation).
+**Published on `main`:** version 18f6a0c and its registered evaluation (runs 51795011144, 51797554668, 51800569157, 51806956217): 156 of 156 snapshots of 26 real programs right,
+24 of 24 of constructed ones, second wakes the same, CRIU alone 0; 0.50 of the speed of a fresh start. Details: `eval/RESULTS.md`.
 
-**New since f622d90, all on dev/next**
-- Two reviews (13 and 14 confirmed faults, nearly all in the supervisor) are fixed: hangs when a process ends or calls execve during a translation, two threads on one breakpoint, dying
-  children, stale cache, libraries that replace each other, extensions of AVX-512 a CPU lacks, zombies in a snapshot, division errors and `ud2`, frames left by longjmp, ...
-- Signal handlers see the program's own address and registers: `come_out`, `go_in`, `boundary` in src/trace.rs, the records `ones`, `zeros`, `vague` in src/xlate.rs.
-- Signal frames written on another CPU (even two Intel models differ), and signals that CRIU lets through before we are attached: `old_frame`, `own_frame`, `interrupted`.
-- A crash of real PyTorch snapshots: the thread through which work was done after the restore had an area but gs = 0 (`equip`).
+**Frozen for a second registered evaluation:** de3feb8 (`dev/next`). About 0.75 to 0.8 of a fresh start on a Ryzen 7 5800X. New in it:
+- `src/redispatch.rs`: glibc's choosers are asked again with the CPU features of this machine. `memcmp` is left out on purpose, `strstr` may be another version than a fresh start uses.
+- Generated code is compared only as far as it can run before the next comparison (`comparisons` in src/xlate.rs); entry and comparison no longer touch the flags.
+- Borrowed registers stay borrowed over neighbouring instructions (src/opt.rs); translations for vgf2p8affineqb, vpshufbitqmb, vrcp14, vrsqrt14, vpcompress and others.
+- The search for approximate instructions works in blocks on several threads (4 to 5 times faster); short waits do not sleep.
 
-**Proof so far**
-- Random test with the walk through all instruction boundaries: run 51767142646, 1,055,274 programs, 6.3 million boundaries, 0 failures (code of 3a82c9e without its last two fixes).
-- torch_tf from AMD to Intel, told nothing: 30 of 30, plain CRIU 0 of 30 (run 51752251449, f622d90).
-- Locally: 3 torch_tf and 3 in_handler snapshots of run 51749962414 go on like the original.
+Its suites, all green: seqtest 51816269048 (1,056,485 programs), hwtest 51816272041, approx 51816432877, native 51816429926, arrive and vendor 51816947499 (really run on two machines
+without AVX-512), frozen 51816427405 (all right; `strstr` see above). Careful: a green arrive or frozen run shows nothing if every machine it got had AVX-512.
 
-- dev/next (7fe8fa6 and older) on GitHub: `arrive` 51767985558, `vendor` 51767985688 green. `bench` 51768067536 on two EPYC 7763: 1.02 times the AVX2 build, 1.16 to 1.17 times an unrolled one.
-
-**Stopped by the usage limit at this point.** The local branch dev/rc (pushed as `dev/merged`) is dev/next plus the tests of dev/lower. Look at first, in this order:
-- eval runs 51766654791 (in_handler, regs_vex, java) and 51767913151 (all snapshots of 51749962414), both with 3a82c9e: counts per direction.
-- dev/lower: seqtest 51768256547 (walk with the new rule for `vague`; was 14.1 percent), arrive 51768490452 (red: find out which test and which commit it built), arrive 51768314914
-  (`pending_signal`, frozen with AVX-512 and woken without), mutants 51768378258 (five mutants for `begin` and `dress`).
-- dev/forms: 51768500078. Merge it only if green.
-- The review of the new signal, record and wake code was cut off before any report: run wf_3fc56e09-b41, script transplant-rc-review. Nothing it found is known yet.
-- Helpers can go on where they were: tests a19763d5733389f3f, evaluation abf450cd934256e12, instructions a8bd100cd5bfb6e70.
+**Running**
+- The second registered evaluation, plan in `eval/PLAN.md` on `dev/eval`. `eval/generate.py second` writes the tables; the paper then uses its numbers and names the first run beside them.
+- Intel SDE beside CRIU and transplant: run 51812932929 (owner agreed; none of SDE's files or text may get into the repository or the artifacts).
+- Mutants on the frozen code, 185 in three parts, for `tests/MUTANTS.md`.
 
 **Then**
-1. dev/next: `arrive`, `vendor`, `native`, seqtest with the walk green. Merge dev/lower (tests) and dev/forms if it is ready.
-2. Name a commit. Full registered run: `eval/full.py` on dev/eval, about 3 hours, nothing else in the queue. It needs .github/workflows/eval.yml on main for the SDE step.
-3. Intel SDE: the owner has agreed (2026-12-25). Start it by hand: `gh workflow run eval.yml --ref dev/eval -f sde=true -f request=sde`, after the number of the full run is in eval/requests/sde.json.
-4. `eval/generate.py` writes RESULTS.md and paper/eval-numbers.tex. The paper's text is corrected; red values are missing or old. Then README.
-5. Mutants (workflow `mutants`, by hand) when the queue is free; tests/MUTANTS.md.
+1. `dev/speed` (documents newer than the code) and `dev/lower` (tests) into `main`; README and paper with the second run; `bench` on de3feb8 for the loop numbers.
+2. Ideas not done: `memcmp` with exact values for the new CPU (costs xz 13 percent, node 8); AVX512-FP16; a machine without AVX-512 from Intel, which GitHub has not given us once.
 
-**Not proven, or known to be weak:** upper halves changed by code outside translated functions are followed by evidence only; every machine without AVX-512 so far was an EPYC 7763; whole programs
-run between 0.3 and 99 percent of native speed; do not quote Dr.avx runs before the one with the freezer.
+**Known limits:** upper halves changed by code outside translated functions are followed by evidence only; a signal with a handler costs about 0.3 to 0.5 ms in a virtual machine; programs that use
+`gs`, AMX; see README.
