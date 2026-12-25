@@ -27,6 +27,21 @@ impl Functions {
     pub fn len(&self) -> usize { self.sorted.len() }
     pub fn is_empty(&self) -> bool { self.sorted.is_empty() }
 
+    /// Places inside functions that direct jumps in other functions lead to: the way back from a cold part that the compiler has put elsewhere, or
+    /// hand-written code with several beginnings. Found by looking at every byte, so some of them may not be real. `read` is used by several threads.
+    pub fn crossings(&self, start: u64, end: u64, read: impl Fn(u64, &mut [u8]) -> bool + Sync) -> Vec<u64> {
+        use std::arch::x86_64::*; const STEP: u64 = 1 << 20; let f: Vec<(u64, u64)> = self.sorted.iter().map(|(a, b)| (*a, *b)).collect(); let next = std::sync::atomic::AtomicU64::new(start); if f.is_empty() { return vec![] }
+        let work = || { let mut v = vec![]; let mut b = vec![0u8; STEP as usize + 32]; loop {
+            let at = next.fetch_add(STEP, std::sync::atomic::Ordering::Relaxed); if at >= end { return v } let n = (end - at).min(STEP + 5) as usize; b[n..].fill(0); if !read(at, &mut b[..n]) { continue } let mut own = f.partition_point(|x| x.1 <= at);
+            // Both kinds of jump begin with a byte that is easy to look for: e9, or 0f and then 80 to 8f.
+            for base in (0..n.min(STEP as usize)).step_by(16) {
+                let mut hits = unsafe { let x = _mm_loadu_si128(b.as_ptr().add(base) as _); let y = _mm_loadu_si128(b.as_ptr().add(base + 1) as _); let two = _mm_and_si128(_mm_cmpeq_epi8(x, _mm_set1_epi8(0x0f)), _mm_cmpeq_epi8(_mm_and_si128(y, _mm_set1_epi8(0xf0u8 as i8)), _mm_set1_epi8(0x80u8 as i8))); _mm_movemask_epi8(_mm_or_si128(two, _mm_cmpeq_epi8(x, _mm_set1_epi8(0xe9u8 as i8)))) as u32 };
+                while hits != 0 { let i = base + hits.trailing_zeros() as usize; hits &= hits - 1; let len = if b[i] == 0xe9 { 5 } else { 6 }; if i + len > n { continue } let from = at + i as u64;
+                    let to = (from + len as u64).wrapping_add_signed(i32::from_le_bytes(b[i + len - 4..i + len].try_into().unwrap()) as i64); if to < start || to >= end { continue } while own < f.len() && f[own].1 <= from { own += 1 } let mine = own < f.len() && f[own].0 <= from; if mine && f[own].0 <= to && to < f[own].1 { continue }
+                    let k = f.partition_point(|x| x.0 <= to); if k > 0 && to != f[k - 1].0 && to < f[k - 1].1 { v.push(to) } } } } };
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(1 + ((end - start) / STEP) as usize); let mut v: Vec<u64> = std::thread::scope(|s| (0..n).map(|_| s.spawn(work)).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()); v.sort(); v.dedup(); v
+    }
+
     /// Bounds from the unwind table in memory, and from the symbol tables of the file: hand-written code often has only those.
     pub fn of(m: &mut dyn Mem, base: u64, file: &str) -> Functions {
         let mut f = Functions::load(m, base).unwrap_or_default(); if let Some(v) = Functions::symbols(m, base, file) { for (a, b) in v { let free = f.sorted.range(..b).next_back().is_none_or(|x| *x.1 <= a); if free { f.sorted.insert(a, b); } } } f

@@ -18,6 +18,8 @@ static SOURCE: AtomicU8 = AtomicU8::new(0);
 pub fn source() -> u8 { SOURCE.load(Relaxed) }
 /// The program comes from a CPU of this vendor.
 pub fn expect(vendor: u8) { SOURCE.store(if vendor == here() { 0 } else { vendor }, Relaxed) }
+/// Use this vendor's tables even on a CPU of that vendor, and 0 for none: for tests that are to give the same everywhere.
+pub fn force(vendor: u8) { SOURCE.store(vendor, Relaxed) }
 /// The vendor of this CPU.
 pub fn here() -> u8 { match &std::arch::x86_64::__cpuid(0).ebx.to_le_bytes() { b"Genu" => INTEL, b"Auth" => AMD, _ => 0 } }
 pub fn is(c: Code) -> bool { matches!(c.mnemonic(), Mnemonic::Rcpps | Mnemonic::Rcpss | Mnemonic::Rsqrtps | Mnemonic::Rsqrtss | Mnemonic::Vrcpps | Mnemonic::Vrcpss | Mnemonic::Vrsqrtps | Mnemonic::Vrsqrtss) }
