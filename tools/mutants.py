@@ -49,8 +49,8 @@ M = [
  ("rewind: general registers not recovered", X, "for (n, g) in self.gpr.iter().enumerate() { c.gpr", "for (n, g) in self.gpr.iter().enumerate().skip(9) { c.gpr", 1),
  ("rewind: borrowed vector registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.free.iter() {", 1),
  ("rewind: scratch registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.vec.iter() {", 1),
- ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("fn restore_flags(&mut self) -> E { if self.dead { return Ok(()) } self.a.lea(rsp, rsp - 128)?;", "fn restore_flags(&mut self) -> E { if self.dead { return Ok(()) }")),
- ("red zone overwritten when flags are saved", X, "self.log.1 = true; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.log.1 = true; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
+ ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;", "self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;")),
+ ("red zone overwritten when flags are saved", X, "self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
  # generated code is compared with a copy
  ("comparison: red zone overwritten", X, "self.a.lea(rsp, rsp - 128)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 128)?;", "self.a.call(same)?; self.a.set_label(&mut l)?;", 1, ("self.a.lea(rsp, rsp + 136)?; self.a.set_label(stale)?", "self.a.lea(rsp, rsp + 8)?; self.a.set_label(stale)?")),
  ("comparison: changes the flags", X, "self.i(Instruction::with1(Not_rm32, Register::ECX))?; self.a.jrcxz(fine)?;", "self.i(Instruction::with2(Xor_rm32_imm8, Register::ECX, -1i32))?; self.a.jrcxz(fine)?;", 1),
@@ -191,6 +191,15 @@ M = [
  ("flags: thought dead although a memory access may fault", X, "|| i.mnemonic() != Lea && touches_memory(i)", "", 1),
  ("flags: thought dead in front of an instruction for the model", X, "if slow.contains_key(&k) || i.ip() != at", "if i.ip() != at", 1),
  ("dress: registers not filled", X, "c.z[h.reg as usize][..32].copy_from_slice(&old[n][32 * k..][..32]) } }", "let _ = (&old, n, k); } }", 1),
+ # flags brought back with sahf, and compress by a table
+ ("sahf: the overflow flag is lost", X, "self.i(Instruction::with2(Add_r8_rm8, al, al))?;", "", 1),
+ ("sahf: rax not brought back", X, "return self.i(Instruction::with2(Mov_r64_rm64, Register::RAX, keep));", "return Ok(());", 1),
+ ("sahf: flags as the lowering has left them", X, "self.i(Ok(Instruction::with(Sahf)))?; return", "return", 1),
+ ("sahf: rax borrowed without a note for the rewind", X, "self.gp.push(Register::RAX); self.log.0.push(0);", "self.gp.push(Register::RAX);", 1),
+ ("compress: wrong order for one mask", B, "= at as u8 } table.resize(", "= at as u8 } table[5 * 8 + 1] ^= 1; table.resize(", 1),
+ ("compress: wrong count for one mask", B, "= at as u8 } table.resize(", "= at as u8 } table[entries * 8 + 5] += 1; table.resize(", 1),
+ ("compress: one dword too many stored", B, "let from = |index: Register, back: i64| MemoryOperand", "self.i(Instruction::with2(Add_rm64_imm8, lo, 1i32))?; let from = |index: Register, back: i64| MemoryOperand", 1),
+ ("compress: the ends of the operand not probed first", B, "let mut p = Instruction::with2(Or_rm8_imm8, at(probe), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))?", "let _ = at(probe);", 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
