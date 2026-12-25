@@ -1,26 +1,20 @@
-# Where this stands (2026-12-25, about 11:15 CST)
+# Where this stands (2026-12-25, 13:40 CST)
 
-**Published on `main`:** version 18f6a0c and its registered evaluation (runs 51795011144, 51797554668, 51800569157, 51806956217): 156 of 156 snapshots of 26 real programs right,
-24 of 24 of constructed ones, second wakes the same, CRIU alone 0; 0.50 of the speed of a fresh start. Details: `eval/RESULTS.md`.
+**`main`:** tool code of de3feb8, with both registered evaluations (`eval/RESULTS.md`), README, paper (`paper/paper.tex`, 7 pages) and the picture of a recorded wake (`demo/`).
+- First run, 18f6a0c: 156 of 156 snapshots of 26 real programs right, 0.50 of the speed of a fresh start. Beside it Intel SDE 132 of 156, Dr.avx 5 of 156, CRIU alone 0.
+- Second run, de3feb8: 153 of 154, 0.71. The failure is a snapshot that CRIU had damaged (AMX).
+- Tests: 1,058,437 random programs without a difference, 185 deliberate bugs (167 caught, 18 without effect), 75 programs for the supervisor (70 seen to fail before a fix).
 
-**Frozen for a second registered evaluation:** de3feb8 (`dev/next`). About 0.75 to 0.8 of a fresh start on a Ryzen 7 5800X. New in it:
-- `src/redispatch.rs`: glibc's choosers are asked again with the CPU features of this machine. `memcmp` is left out on purpose, `strstr` may be another version than a fresh start uses.
-- Generated code is compared only as far as it can run before the next comparison (`comparisons` in src/xlate.rs); entry and comparison no longer touch the flags.
-- Borrowed registers stay borrowed over neighbouring instructions (src/opt.rs); translations for vgf2p8affineqb, vpshufbitqmb, vrcp14, vrsqrt14, vpcompress and others.
-- The search for approximate instructions works in blocks on several threads (4 to 5 times faster); short waits do not sleep.
+**`dev/start` (53e9028):** wakes start faster, translation unchanged. Repeated wake of PyTorch training a transformer 667 -> about 310 ms on a Ryzen 7 5800X (144 of them CRIU), bash 74 -> 40.
+Its suites run on `dev/lower` (aee7666 and later). When they are green: a third registered run, prepared in `eval/PLAN.md` on `dev/eval`, on the snapshots of the second, with de3feb8 beside it in the same jobs.
+Then merge into `main`, start-up numbers into README and paper (`eval/generate.py second` writes \EvalThird... and \EvalStartTable).
 
-Its suites. Green: seqtest 51816269048 (1,056,485 programs), hwtest 51816272041, approx 51816432877, native 51816429926, arrive and vendor 51816947499 (really run on two machines
-without AVX-512; the job is called `older` but tested the branch itself). Red: frozen 51816427405, only because `strstr` is not the version a fresh start uses; every result was right.
-All ran on `dev/lower`, whose src/ differs from de3feb8 only in src/bin/seqtest.rs. Careful: a green arrive or frozen run shows nothing if every machine it got had AVX-512.
+**Careful**
+- A green arrive or frozen run shows nothing if every machine it got had AVX-512. Look for one without.
+- None of Intel SDE's files or text may get into the repository or the artifacts. The owner has agreed to its use (2026-12-25).
+- `memcmp` is left out of the library exchange on purpose (its AVX2 version returns other numbers near the end of a page); `strstr` may differ from a fresh program's choice.
 
-**Running**
-- The second registered evaluation, plan in `eval/PLAN.md` on `dev/eval`. `eval/generate.py second` writes the tables; the paper then uses its numbers and names the first run beside them.
-- Intel SDE beside CRIU and transplant: run 51812932929 (owner agreed; none of SDE's files or text may get into the repository or the artifacts).
-- Mutants on the frozen code, 185 in three parts, for `tests/MUTANTS.md`.
+**Ideas not done:** exact `memcmp` for this CPU (costs xz 13 percent, node 8); translating the functions of a first wake on several CPUs (34 functions, 16 ms each, for PyTorch); AVX512-FP16; a CPU without
+AVX-512 from Intel, which GitHub has not given us once. Tried without gain: aligning small loops; FMA for vpmadd52.
 
-**Then**
-1. `dev/speed` (documents newer than the code) and `dev/lower` (tests) into `main`; README and paper with the second run; `bench` on de3feb8 for the loop numbers.
-2. Ideas not done: `memcmp` with exact values for the new CPU (costs xz 13 percent, node 8); AVX512-FP16; a machine without AVX-512 from Intel, which GitHub has not given us once.
-
-**Known limits:** upper halves changed by code outside translated functions are followed by evidence only; a signal with a handler costs about 0.3 to 0.5 ms in a virtual machine; programs that use
-`gs`, AMX; see README.
+**Known limits:** see README. Upper halves changed by code outside translated functions are followed by evidence only; programs that use `gs`, AMX.
