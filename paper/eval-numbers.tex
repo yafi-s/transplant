@@ -1,4 +1,36 @@
 % Written by eval/generate.py. Do not edit.
+\newcommand{\EvalCompareTable}{%
+\begin{tabular}{lrr}\toprule
+Program & First run & Second run \\ \midrule
+bash\_loop & 0.64 & 0.97 \\
+perl\_text & 0.62 & 0.99 \\
+py\_idle & 1.00 & 1.00 \\
+py\_json & 0.53 & 0.96 \\
+py\_sqlite & 0.42 & 0.69 \\
+np\_blas & 0.40 & 0.79 \\
+np\_blas\_mt & 0.23 & 0.46 \\
+np\_sort & 0.16 & 0.25 \\
+np\_ufunc & 0.19 & 0.35 \\
+torch\_mlp & 0.88 & 0.65 \\
+torch\_tf & 0.62 & 0.77 \\
+torch\_conv & 0.26 & 0.48 \\
+node\_json & 0.61 & 0.78 \\
+java & 0.47 & 0.81 \\
+redis & 0.68 & 0.96 \\
+sqlite\_cli & 0.66 & 0.95 \\
+gzip & 0.99 & 1.00 \\
+zstd & 1.00 & 1.00 \\
+xz & 0.79 & 0.79 \\
+openssl & 0.47 & 0.54 \\
+x264 & 0.54 & 0.55 \\
+x265 & 0.40 & 0.46 \\
+ffmpeg\_av1 & 0.23 & 0.86 \\
+llama & 0.43 & 0.74 \\
+llama\_avx512 & 0.43 & 0.71 \\
+go\_hash & 0.98 & 0.97 \\
+\midrule
+Geometric mean & 0.50 & 0.71 \\
+\bottomrule\end{tabular}}
 % runs 51795011144, 51797554668, 51800569157, 51812932929, 51806956217
 \newcommand{\EvalFirstTool}{18f6a0c}  % commit of the tool
 \newcommand{\EvalFirstPrograms}{26}  % real programs
@@ -94,38 +126,6 @@ regs & 0/6 & 6/6 & 30,272 & -- \\
 regs\_vex & 0/6 & 6/6 & 26,737 & -- \\
 in\_handler & 0/6 & 6/6 & 36,863 & -- \\
 throw & 0/6 & 6/6 & 69,553 & 0.40 \\
-\bottomrule\end{tabular}}
-\newcommand{\EvalCompareTable}{%
-\begin{tabular}{lrr}\toprule
-Program & First run & Second run \\ \midrule
-bash\_loop & 0.64 & 0.97 \\
-perl\_text & 0.62 & 0.99 \\
-py\_idle & 1.00 & 1.00 \\
-py\_json & 0.53 & 0.96 \\
-py\_sqlite & 0.42 & 0.69 \\
-np\_blas & 0.40 & 0.79 \\
-np\_blas\_mt & 0.23 & 0.46 \\
-np\_sort & 0.16 & 0.25 \\
-np\_ufunc & 0.19 & 0.35 \\
-torch\_mlp & 0.88 & 0.65 \\
-torch\_tf & 0.62 & 0.77 \\
-torch\_conv & 0.26 & 0.48 \\
-node\_json & 0.61 & 0.78 \\
-java & 0.47 & 0.81 \\
-redis & 0.68 & 0.96 \\
-sqlite\_cli & 0.66 & 0.95 \\
-gzip & 0.99 & 1.00 \\
-zstd & 1.00 & 1.00 \\
-xz & 0.79 & 0.79 \\
-openssl & 0.47 & 0.54 \\
-x264 & 0.54 & 0.55 \\
-x265 & 0.40 & 0.46 \\
-ffmpeg\_av1 & 0.23 & 0.86 \\
-llama & 0.43 & 0.74 \\
-llama\_avx512 & 0.43 & 0.71 \\
-go\_hash & 0.98 & 0.97 \\
-\midrule
-Geometric mean & 0.50 & 0.71 \\
 \bottomrule\end{tabular}}
 % runs 51818996226, 51822256628, 51824336280
 \newcommand{\EvalTool}{de3feb8}  % commit of the tool

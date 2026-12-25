@@ -33,7 +33,7 @@ def out(d, name, **k): print(json.dumps(k), flush=True); open(f"{d}/{name}.jsonl
 def launch(p, live, cmd=None, pid=None):
     shutil.rmtree(live, ignore_errors=True); os.makedirs(live)
     if pid: open("/proc/sys/kernel/pid_max", "w").write("4194304"); open("/proc/sys/kernel/ns_last_pid", "w").write(str(pid))  # numbers that are free on the other machine
-    return subprocess.Popen(cmd or p["cmd"], cwd=live, stdin=subprocess.DEVNULL, stdout=open(f"{live}/log", "wb"), stderr=open(f"{live}/err", "wb"), env={**ENV, **p["env"]}, start_new_session=True)
+    t0 = time.time(); c = subprocess.Popen(cmd or p["cmd"], cwd=live, stdin=subprocess.DEVNULL, stdout=open(f"{live}/log", "wb"), stderr=open(f"{live}/err", "wb"), env={**ENV, **p["env"]}, start_new_session=True); c.t0 = t0; return c
 
 # ---- capture ----
 def fields(b):
@@ -126,15 +126,15 @@ def compare(truth, got, off, streams=None):
         if x != y: return dict(r, good_lines=i, first_bad=dict(line=i, got=x[:200].decode(errors="replace"), want=y[:200].decode(errors="replace")))
     return dict(r, good_lines=min(len(g), len(t)), first_bad=None)
 SDE, DRAVX = "/opt/rivals/sde/sde64", "/opt/rivals/dravx/bin64/dravx"
-def watch(path, seconds, up, off=0, before=0.0):
+def watch(path, seconds, up, off=0, before=0.0, seen=None):
     """Follow a log for `seconds`. Returns the outcome of `up`, and how the program got going. Times count from the start of the restore or of the program;
-    `before` is what had already passed when watching began."""
-    t0 = time.time(); seen = [(before, os.path.getsize(path))]; dead = None
+    `before` is what had already passed when watching began, `seen` how long the log was at moments before that."""
+    t0 = time.time(); seen = (seen or []) + [(before, os.path.getsize(path))]; dead = None
     while (t := time.time() - t0) < seconds:
         n = os.path.getsize(path)
         if n != seen[-1][1]: seen.append((before + t, n))
         if not up(): dead = round(t, 2); break
-        time.sleep(0.005)
+        time.sleep(0.002 if t < 5 else 0.005)
     end = before + time.time() - t0; got = read(path); return dead, time.time() - t0, got, start_up(seen, got, off, before, end)
 def start_up(seen, got, off, before, end):
     """first_line: first whole new line. to_90: from when on the program runs at 90 % of its steady speed, which is that of the last third of the time.
@@ -187,25 +187,28 @@ def tail(s, n=1200): return s[-n:].decode(errors="replace")
 QUIET = "(output of Intel SDE is not published)"
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
-    if method.startswith("transplant") and "+cached" not in method:   # the first wake of a snapshot; "+cached" is a later one, with the translations kept beside it
+    if method.startswith("transplant") and "+cached" not in method and "+third" not in method:   # the first wake of a snapshot; the others are later ones, with what the first kept beside it
         for f in glob.glob(f"{img}/transplant*.cache"): os.unlink(f)
-    log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
+    log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []; early = []; window = 10 if "@" in method else WINDOW   # an older version is only there to compare its start
     if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program, +soft translates nothing
-        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x not in ("cached", "source")}, **({"TRANSPLANT_SOURCE": "intel" if "intel" in m["src"].lower() else "amd"} if "+source" in method else {})}, start_new_session=True)
-        while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
+        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x not in ("cached", "third", "source")}, **({"TRANSPLANT_SOURCE": "intel" if "intel" in m["src"].lower() else "amd"} if "+source" in method else {})}, start_new_session=True)
+        while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name):   # the program may print before we notice that it runs
+            n = os.path.getsize(f"{live}/log")
+            if not early or n != early[-1][1]: early.append((time.time() - t0, n))
+            time.sleep(0.002)
         restored = b"transplant: woke" in read(log.name)
     else:
         c = subprocess.run(["criu", "restore", "-D", img, "-o", "restore.log", "--cpu-cap=none", "-d"] + CRIU + ([] if method == "criu" else ["--leave-stopped"]), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120); restored = c.returncode == 0
         if restored and method != "criu": ps, a = attach(method, members(pid), log, "frozen" if method == "dravx" else "stopped"); r.update(a); extra = ps
-    r["restore_seconds"] = round(time.time() - t0, 2)
+    r["restore_seconds"] = round(time.time() - t0, 3)
     if not restored:
         e = [l for f in ("restore.log", "wake.log") for l in read(f"{img}/{f}").decode(errors="replace").splitlines() if "Error" in l][:4]; kill(pid); r.update(result="restore_failed", error=e, tool=tail(read(log.name))); return r
-    code = lambda: {l.split(None, 5)[5] for q in members(pid) for l in read(f"/proc/{q}/maps").decode(errors="replace").splitlines() if "x" in l.split()[1] and "/" in l}; before = code(); after = set(); near_end = time.time() + WINDOW - 1
+    code = lambda: {l.split(None, 5)[5] for q in members(pid) for l in read(f"/proc/{q}/maps").decode(errors="replace").splitlines() if "x" in l.split()[1] and "/" in l}; before = code(); after = set(); near_end = time.time() + window - 1
     def up():
         if not alive(pid): return False
         if time.time() > near_end and not after: after.update(code())   # once, near the end
         return True
-    dead, end, got, r["start_up"] = watch(f"{live}/log", WINDOW, up, m["offset"], time.time() - t0); r["code_loaded_later"] = sorted(after - before)[:20]
+    dead, end, got, r["start_up"] = watch(f"{live}/log", window, up, m["offset"], time.time() - t0, early); r["code_loaded_later"] = sorted(after - before)[:20]
     if dead is None and got.count(b"\n", m["offset"]) < MIN_LINES: r["hang"] = states(pid, tool)
     kill(pid)
     for q in extra:
@@ -222,6 +225,7 @@ def wake1(p, m, s, truth, method):
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
     if tool:
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
+        e = re.search(r"^transplant: ms after the start: (.*)$", tl, re.M); r["steps"] = {k: int(v) for k, v in re.findall(r"([^,]+?) (\d+)(?:, |$)", e[1])} if e else None
         e = re.search(r"^transplant: events (\[.*\])$", tl, re.M); r["events"] = e[1] if e else None   # where the time of a wake goes
         r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
         r["cache"] = sorted((os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f"{img}/transplant*.cache")); x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
@@ -233,7 +237,7 @@ def wake1(p, m, s, truth, method):
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
-    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(15, p["warm"] + 12), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
+    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(15, p["warm"] + 12), lambda: c.poll() is None, 0, time.time() - c.t0); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
     x = compare(truth, g, 0, p.get("streams")) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def scratch(o, p, truth, src, cpu, method):
     """The program started from scratch by a rival, which makes it take the AVX-512 path: SDE says that the CPU has everything. Dr.avx does not pretend, so most
@@ -256,7 +260,8 @@ def wake(snaps, o, methods, names):
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
-                for method in [x for x in group if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0 and (not CONTROLS or name in CONTROLS)] * int(os.environ.get("EVAL_REPEAT", 1)):
+                turn = sorted(group, key=lambda x: "@" not in x) if m["snap"] % 2 else group   # at odd snapshots the older version goes first
+                for method in [x for x in turn if x != "transplant+third" or m["snap"] == 0 if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0 and (not CONTROLS or name in CONTROLS)] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"], result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)

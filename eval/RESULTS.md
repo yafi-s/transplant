@@ -119,6 +119,8 @@ Written by hand; the runs are those named above and here.
 - **Start-up.** Most of these programs start in under 0.1 s, and for them a wake is slower than a fresh start: over all 26, the median time to the first new line is 0.08 s fresh, 0.20 s for a first wake and 0.11 s for a second.
   The programs that take long to start gain: `torch_tf` 4.35 s fresh, 1.02 s first wake, 0.31 s second; `torch_mlp` 1.12, 0.33 and 0.17 s; `torch_conv` 1.13, 1.04 and 0.22 s. The 1.02 s of `torch_tf` stand for two
   cases: 0.52 to 0.55 s for snapshots from an EPYC, 1.49 to 1.70 s for those from a Xeon, where 0.65 s go into searching for instructions whose results differ between the vendors. Files are in the page cache in all cases.
+- **The times to the first new line can be up to 50 ms too long** for wakes, not for fresh starts: our script noticed only every 50 ms that a program was awake, and dated lines printed before that too late. It shows in 5 of 180
+  first and 32 of 180 second wakes, whose first line was there when the script began to look. The third run uses a finer clock.
 - **`llama`** passes because no CPU with AMX happened to freeze it. On one that has AMX it is expected to fail (run 51735888117).
 - **Software only** (`transplant+soft`, a control and not the normal mode): 36 of 60 snapshots pass (32 of 52 real, 4 of 8 constructed). Four go on with wrong numbers, `np_ufunc` and `regs_vex` twice each; probably because VEX instructions between two traps clear upper
   halves unseen, which is not proven. 20 stall, which means fewer than three lines in 30 s. In 18 of these our own script failed and recorded "harness error"; repeated in run
@@ -253,7 +255,7 @@ Watched for 15 s after each wake, not 30 s as in the main runs.
 | [51824336280](records/51824336280/table.md) | torch_tf | Intel to AMD | 33 of 33 | 33 of 33 |
 | [51824336280](records/51824336280/table.md) | torch_tf | Intel to Intel | 15 of 15 | 15 of 15 |
 
-### Speed of each program in the two registered runs
+### Speed of each program in the first and the second registered run
 
 Both against a fresh start on the same machine. The snapshots and the machines are different ones. A program frozen on Intel can run other code than the same program frozen on AMD; in the first run chance decided where, so the columns by vendor are the fairer comparison. They were added after the results of the first half were seen.
 
@@ -298,6 +300,8 @@ Written by hand.
 - **Where.** All 8 machines without AVX-512 in the two halves were AMD EPYC 7763. The 178 snapshots come from 60 starts of 30 programs. Dr.avx and Intel SDE were not run again; their results belong to the first run.
 - **The moves between machines with AVX-512** (run 51824336280) were made on 17 machines instead of 18. The last one spent 39 minutes on its first download, hung in the second and never woke a program; we cancelled it, so GitHub shows the
   run as cancelled. Every machine wakes every snapshot in this step, so no snapshot is missing.
+- **The times to the first new line can be up to 50 ms too long** for wakes, not for fresh starts: our script noticed only every 50 ms that a program was awake, and dated lines printed before that too late. It shows in 2 of 177
+  first and 4 of 177 second wakes, whose first line was there when the script began to look. The third run uses a finer clock.
 - **Second wakes are slower than in the first run**: 0.15 s to the first new line instead of 0.11 s, median over the 26 real programs. The extra 0.03 to 0.05 s show in pipelines of several processes (`gzip`, `zstd`, `xz`, `sqlite_cli`,
   `x264`); others, such as `np_sort`, `torch_conv` and `x265`, take as long as before. In those pipelines the largest item in the tool's own account is finding out where every thread stands, 0.08 s of the 0.15 s of `gzip`. Whether
   that is what grew we cannot say: the first run did not record it. First wakes are faster at the median (0.17 s instead of 0.20 s), but not everywhere: `np_sort` 0.47 instead of 0.36 s, most of it translation; `torch_mlp` 0.42 instead of 0.33 s, where the
@@ -306,6 +310,12 @@ Written by hand.
 - **`llama`** has 4 snapshots instead of 6. Frozen on a Xeon 6975P-C, which has AMX, the original died while CRIU took its second snapshot. The one snapshot from there fails with transplant and is counted as a failure. The snapshot
   itself is broken: with plain CRIU on an EPYC 9V45 with AVX-512 it dies at the same address (run 51818996226).
 
+
+## The third registered run
+
+<!-- third registered run: begin -->
+Not made yet. Its plan is in [`PLAN.md`](PLAN.md).
+<!-- third registered run: end -->
 
 # The runs before them
 

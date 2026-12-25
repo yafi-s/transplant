@@ -149,6 +149,27 @@ comes out: if the newer version fails where the older one passed, that stands in
   where 0.5 s from AMD and 1.6 s from Intel gave 1.0 s; where the two differ much, both are given.
 - **Expected failure:** `llama` frozen on a CPU with AMX.
 
+## Third registered run
+
+Written before it started, and after the results of the first two were known. The version after de3feb8 is meant to wake programs faster. The question is how long a wake takes to the first new line. Its results are not added to those of
+the other runs, and they are reported whatever comes out.
+
+- **The tool:** commit *(filled in before the run starts)*. Every step uses it, and it does not change.
+- **Snapshots:** the 178 of the second run (51818996226). Nothing is frozen. One of them, `llama` from a CPU with AMX, is known to be broken, fails with plain CRIU too, and is expected to fail again; it counts.
+- **Wakes,** all on machines without AVX-512, 30 s each, with the definition of success of the other runs: `criu`, `transplant` (first wake: everything the tool keeps beside the snapshot is deleted before), one fresh start on the same
+  machine after it, `transplant+cached` (second wake), and for the first of the three snapshots of each start `transplant+third`, a third wake. No repeat replaces a first wake.
+- **The older version in the same jobs.** The version of the second run, de3feb8, wakes the same snapshots on the same machines, first and second wake. These wakes are watched for 10 s, serve only to compare the start, and are in no total.
+  At every second snapshot the older version goes first, so that neither always finds the files in memory.
+- **Why that is needed: our clock was too coarse.** In the first two runs the script looked every 50 ms whether the tool had woken the program, and watched the output only from then on. A line printed earlier was dated too late, by up to
+  50 ms. Now it looks every 2 ms and watches the output from the start. A fresh start is now timed from before the program is launched, 1 to 3 ms more. So the times of the second run and of the third must not be compared
+  directly; both are shown, and the comparison that counts is the one within the jobs of the third run.
+- **Main numbers:** for each program the median time from the start of a wake to its first whole new line, first and second wakes, for both versions; the median of older / newer over the pairs from the same snapshot; and the geometric
+  mean of that over the 26 real programs. All programs are listed, slower ones too.
+- **As always:** passes of first and second wakes, every failure, speed against a fresh start.
+- **Also recorded:** the tool's own account of a wake (`ms after the start: restored by CRIU, attached, cache read, approximations, running`).
+- **Not repeated:** freezing, `transplant+trap`, `transplant+soft`, moves between machines with AVX-512, Dr.avx, Intel SDE.
+- **The steps:** two halves of the wakes. `full.py --third` writes their requests.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.
