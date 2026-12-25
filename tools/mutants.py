@@ -2,7 +2,7 @@
 """Does seqtest have teeth? Put one deliberate bug at a time into a copy of the translator and count the random programs until it is caught.
 usage: mutants.py REPO WORKDIR [NAME-PART] [MAX-PROGRAMS] [SHARD/SHARDS]      (WORKDIR gets a copy of the sources and its own target directory)"""
 import os, re, shutil, subprocess, sys, time
-X, S, O, A = "src/xlate.rs", "src/soft.rs", "src/opt.rs", "src/xlate/approx.rs"
+X, S, O, A, B = "src/xlate.rs", "src/soft.rs", "src/opt.rs", "src/xlate/approx.rs", "src/xlate/more.rs"
 M = [
  # name, file, text, replacement, occurrences
  ("pack: validity byte only for non-zero upper halves (2f869dd)", X, "b[V as usize..][..32].fill(1); for n in 0..8 {", "for n in 0..32 { b[V as usize + n] = (z[n][32..] != [0; 32]) as u8 } for n in 0..8 {", 1),
@@ -78,7 +78,7 @@ M = [
  ("uncover: jumps four bytes before are missed", X, "jumps.range(ip.saturating_sub(4)..ip)", "jumps.range(ip.saturating_sub(3)..ip)", 1),
  ("128-bit result keeps bits 128..255", X, "let narrow = i.op0_register().is_xmm();", "let narrow = false;", 1),
  ("masked 128-bit merge keeps bits 128..255", X, "return if narrow {", "return if false {", 1),
- ("gather leaves its mask set", X, "self.i(Instruction::with2(Mov_rm64_imm32, gs(K + 8 * k as i64), 0)).map(|_| true)", "Ok(true)", 1),
+ ("gather leaves its mask set", B, "fn clear_mask(&mut self, i: &Instruction) -> E { self.i(Instruction::with2(Code::Mov_rm64_imm32, kslot(i), 0)) }", "fn clear_mask(&mut self, i: &Instruction) -> E { let _ = i; Ok(()) }", 1),
  ("slow path of a lowering forgets the general registers it borrowed", X, "self.reborrow(&keep)?;", "let _ = &keep;", 1),
  ("model: slots not marked valid", S, "b[V as usize..][..32].fill(1);", "", 1),
  ("model: masks not written back", S, "for n in 0..8 { w(K + 8 * n as i64, c.k[n]) }", "", 1),
@@ -162,6 +162,12 @@ M = [
  ("bounded: survives a call", X, "a &= if is_call(*p) { 0 } else { after(*p, known[*p]) }", "a &= after(*p, known[*p])", 1),
  ("bounded: known at the function's entry", X, "let mut a = if j == ei || pred[j].is_empty() { 0 } else { !0 };", "let mut a = !0;", 1),
  ("bounded: one way to a place is enough", X, "for p in &pred[j] { a &= if is_call(*p) { 0 }", "for p in pred[j].iter().take(1) { a &= if is_call(*p) { 0 }", 1),
+ # what a signal handler gets to see
+ ("begin: bytes that should be 1 left alone", X, "if self.ones >> n & 1 != 0 { *x = 1 }", "", 1),
+ ("begin: bytes that should be 0 left alone", X, "if self.zeros >> n & 1 != 0 { *x = 0 }", "let _ = &x;", 1),
+ ("begin: said to be known where it depends on the way", X, "if self.clean || self.vague { return None }", "if self.clean { return None }", 1),
+ ("begin: borrowed registers taken back before they are borrowed", X, "Some(Back { vec: vec![], gpr: vec![], flags: false, mx: false, ..self.clone() })", "Some(self.clone())", 1),
+ ("dress: registers not filled", X, "c.z[h.reg as usize][..32].copy_from_slice(&old[n][32 * k..][..32]) } }", "let _ = (&old, n, k); } }", 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
@@ -187,7 +193,7 @@ def main():
     # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
     for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
         if part not in name or at % n != k: continue
-        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
+        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A, B)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break
             t = t.replace(a, b)
