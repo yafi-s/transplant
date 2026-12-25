@@ -1,0 +1,3 @@
+# Programs that once failed, one per line, as printed by seqtest. Run with: seqtest regress
+# SSE write in translated code refreshed LOW and hid that untranslated code had cleared the upper half
+init=57d221128e68 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c4627d2094d6aafdffff f=11,0,0,0:f3450f5accc3
