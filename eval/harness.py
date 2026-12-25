@@ -144,9 +144,12 @@ def states(sid, tool):
 def tail(s, n=1200): return s[-n:].decode(errors="replace")
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
+    if method.startswith("transplant") and "+cached" not in method:   # the first wake of a snapshot; "+cached" is a later one, with the translations kept beside it
+        try: os.unlink(f"{img}/transplant.cache")
+        except OSError: pass
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
     if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program, +soft translates nothing
-        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:]}}, start_new_session=True)
+        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x != "cached"}}, start_new_session=True)
         while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
         restored = b"transplant: woke" in read(log.name)
     else:
@@ -197,7 +200,7 @@ def wake(snaps, o, methods, names):
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
-                for method in [x for x in group if "+" not in x or m["snap"] == 0] * int(os.environ.get("EVAL_REPEAT", 1)):
+                for method in [x for x in group if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)

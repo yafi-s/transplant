@@ -1,2 +1,3 @@
-{ "note": "the wakes between two machines with AVX-512 that plain CRIU got wrong (AMD to Intel, 0 of 20), now with transplant replacing rcpps and rsqrtps; every direction, on the same snapshots",
-  "reuse_run": "51724877483", "programs": ["torch_tf"], "diagnostic": ["torch_ops"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }
+{ "note": "second pilot: the 15 programs that have not been frozen and woken yet, with every method once, to find problems of the programs and the scripts before the full run",
+  "programs": ["node_json", "java", "redis", "sqlite_cli", "gzip", "zstd", "xz", "openssl", "x264", "x265", "ffmpeg_av1", "llama", "go_hash", "regs", "regs_vex"],
+  "snapshots": 2, "machines_per_program": 1, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft,dravx" }

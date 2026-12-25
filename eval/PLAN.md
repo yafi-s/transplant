@@ -68,7 +68,8 @@ If fewer than two machines with AVX-512 turn up, there are fewer snapshots, and 
 1. **Freeze** on a machine with AVX-512, leaving the original running. For every thread we record whether the next instruction is AVX-512 ("at") or
    one of the next 16 in a straight line is ("near").
 2. **Wake** on a machine without AVX-512, with each method: `criu` (CRIU with its CPU check off), `transplant`, `transplant+trap` (the software
-   model stays outside the program), `transplant+soft` (nothing is translated), `dravx` (CRIU leaves the process stopped, Dr.avx is attached to every process of
+   model stays outside the program), `transplant+soft` (nothing is translated), `transplant+cached` (a second wake, with
+   the translations that the first one left beside the snapshot; the first one always starts without them), `dravx` (CRIU leaves the process stopped, Dr.avx is attached to every process of
    the tree). A self-test shows whether Dr.avx can start an AVX-512 program and attach to an ordinary process on that machine.
 3. **Control:** machines of the second stage that have AVX-512 wake the same snapshots with plain CRIU. If a control is not a pass, the cause lies in
    our procedure, in CRIU, or in a difference between the two AVX-512 CPUs, not in missing instructions.
@@ -118,6 +119,8 @@ first result.
 | 51724751815 | the one snapshot that hung in 51722178407, woken many times with two builds | reported separately |
 | 51724877483 | fresh starts and controls of `torch_tf` on every machine, and `torch_ops` | to find a cause; in no total |
 | 51726200319 | pilot: the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds from second 5 on against 10 s of a fresh start | reported separately |
+| second pilot | the 15 programs not in the first pilot, 2 snapshots each, every method | reported separately |
+| 51733020734 | `torch_tf` and `torch_ops` between machines that both have AVX-512, plain CRIU and transplant | reported separately |
 | 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
 
 ## Changes
@@ -134,3 +137,4 @@ first result.
   as in the last third of the time watched. Snapshots and programs are in the page cache in both cases.
 - Freezing: the program's output is copied by CRIU's `post-dump` hook while all its processes are still stopped, so the copy always fits the snapshot. In the 734 wakes before
   this entry CRIU never refused a restore.
+- Two programs were repaired before they had ever been frozen: `node_json` stopped with an error in its first step, and `llama` did not find its own libraries.

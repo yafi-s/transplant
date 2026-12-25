@@ -15,7 +15,7 @@ def wilson(k, n):
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
 def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
 med = lambda l: S.median(l) if l else None
-T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"] and r["method"] == "criu"]; methods = [m for m in ("criu", "transplant", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
+T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"] and r["method"] == "criu"]; methods = [m for m in ("criu", "transplant", "transplant+cached", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
 print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
 print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
 real = {p["name"] for p in ALL if not p["constructed"]}
@@ -41,12 +41,13 @@ for p in ALL:
         if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
     print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
-cs = [(r["prog"], r["start_up"], f["start_up"]) for r in T if r["method"] == "transplant" and r["result"] == "identical" and r.get("start_up") for f in fresh if f.get("start_up") and f["alive"] and (f["res"], f.get("artifact"), f["prog"], f.get("pair")) == (r["res"], r["artifact"], r["prog"], r["snap"])]
+fs = {(f["res"], f.get("artifact"), f["prog"], f.get("pair")): f["start_up"] for f in fresh if f.get("start_up") and f["alive"]}; wc = {(r["res"], r["artifact"], r["prog"], r["snap"]): r["start_up"] for r in T if r["method"] == "transplant+cached" and r["result"] == "identical"}
+cs = [(r["prog"], r["start_up"], fs[k], wc.get(k)) for r in T if (k := (r["res"], r["artifact"], r["prog"], r["snap"])) in fs and r["method"] == "transplant" and r["result"] == "identical" and r.get("start_up")]
 if cs:
-    print("\n### Cold start\n\nSeconds from starting the wake (CRIU's restore included) or the program, to the first whole new line and to 90 % of steady speed. Median (lowest to highest).\n\n| Program | Pairs | First line: woken | First line: from scratch | 90 % speed: woken | 90 % speed: from scratch |\n|---|---:|---:|---:|---:|---:|")
+    print("\n### Cold start\n\nSeconds from starting the wake (CRIU's restore included) or the program, to the first whole new line and to 90 % of steady speed. \"Woken again\": the translations of an earlier wake lie beside the snapshot. Median (lowest to highest).\n\n| Program | Pairs | First line: woken | woken again | from scratch | 90 % speed: woken | woken again | from scratch |\n|---|---:|---:|---:|---:|---:|---:|---:|")
     for p in ALL:
-        c = [x for x in cs if x[0] == p["name"]]; col = lambda i, k: span([x[i][k] for x in c if x[i][k] is not None]) + (f", never in {sum(x[i][k] is None for x in c)}" if any(x[i][k] is None for x in c) else "")
-        if c: print(f"| {p['name']} | {len(c)} | {col(1, 'first_line')} | {col(2, 'first_line')} | {col(1, 'to_90')} | {col(2, 'to_90')} |")
+        c = [x for x in cs if x[0] == p["name"]]; col = lambda i, k: span([x[i][k] for x in c if x[i] and x[i].get(k) is not None]) + (f", never in {sum(bool(x[i]) and x[i].get(k) is None for x in c)}" if any(x[i] and x[i].get(k) is None for x in c) else "")
+        if c: print(f"| {p['name']} | {len(c)} | " + " | ".join(col(i, k) for k in ("first_line", "to_90") for i in (1, 3, 2)) + " |")
 md = [m for m in ("transplant+trap", "transplant+soft") if any(r["method"] == m for r in T)]
 if md:
     print("\n### What translation and running the model inside the program contribute\n\nSpeed against the same fresh starts. trap: the software model stays outside the program. soft: nothing is translated.\n\n| Program | transplant | " + " | ".join(m.split("+")[1] for m in md) + " |\n|---|---:|" + "---:|" * len(md))
