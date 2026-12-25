@@ -1,4 +1,5 @@
 // signals with a value, many of them while the model is at work: each has to arrive with its value, and as what it was sent as
+// flags: -O2
 #include <signal.h>
 #include <stdio.h>
 #include <sys/wait.h>

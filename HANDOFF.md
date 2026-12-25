@@ -15,6 +15,16 @@
 - torch_tf from AMD to Intel, told nothing: 30 of 30, plain CRIU 0 of 30 (run 51752251449, f622d90).
 - Locally: 3 torch_tf and 3 in_handler snapshots of run 51749962414 go on like the original.
 
+- dev/next (7fe8fa6 and older) on GitHub: `arrive` 51767985558, `vendor` 51767985688 green. `bench` 51768067536 on two EPYC 7763: 1.02 times the AVX2 build, 1.16 to 1.17 times an unrolled one.
+
+**Stopped by the usage limit at this point.** The local branch dev/rc (pushed as `dev/merged`) is dev/next plus the tests of dev/lower. Look at first, in this order:
+- eval runs 51766654791 (in_handler, regs_vex, java) and 51767913151 (all snapshots of 51749962414), both with 3a82c9e: counts per direction.
+- dev/lower: seqtest 51768256547 (walk with the new rule for `vague`; was 14.1 percent), arrive 51768490452 (red: find out which test and which commit it built), arrive 51768314914
+  (`pending_signal`, frozen with AVX-512 and woken without), mutants 51768378258 (five mutants for `begin` and `dress`).
+- dev/forms: 51768500078. Merge it only if green.
+- The review of the new signal, record and wake code was cut off before any report: run wf_3fc56e09-b41, script transplant-rc-review. Nothing it found is known yet.
+- Helpers can go on where they were: tests a19763d5733389f3f, evaluation abf450cd934256e12, instructions a8bd100cd5bfb6e70.
+
 **Then**
 1. dev/next: `arrive`, `vendor`, `native`, seqtest with the walk green. Merge dev/lower (tests) and dev/forms if it is ready.
 2. Name a commit. Full registered run: `eval/full.py` on dev/eval, about 3 hours, nothing else in the queue. It needs .github/workflows/eval.yml on main for the SDE step.

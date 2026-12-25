@@ -1,5 +1,6 @@
 //! Nanoseconds per instruction of translated forms, each in a loop of its own. Then every form again, also masked, in a function that uses
 //! all 32 registers, so that the translator has none to spare: it must still translate, and the result is compared with the model.
+//! `formbench corners`: the arithmetic of the newest forms on every combination of values at the edges, against the model.
 //! `formbench every`: that second test for every form there is, with registers and with memory, plain and masked.
 use iced_x86::*;
 use std::arch::global_asm;
@@ -176,6 +177,48 @@ fn every(gs: *mut u8, buf: *mut u8) -> bool {
     failed
 }
 
+/// Every triple of edge values in the three operands, lane by lane, against the model.
+fn corners(gs: *mut u8, buf: *mut u8) -> bool {
+    const D: [u64; 13] = [0, 1, 0xffff_ffff, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0x7fff_fffe, 0x7fff_0000, 0x8001_0000, 0x4000_0000, 0xc000_0000, 0x7ffe_8001, 0x8001_7fff];
+    const AB: [u64; 13] = [0, 0x8000_8000, 0x7fff_7fff, 0xffff_ffff, 0x8080_8080, 0x7f7f_7f7f, 0x0001_0001, 0x8000_7fff, 0x0101_0101, 0x8000_0000, 0xff7f_ff80, 0x7fff_8000, 0x8000_0001];
+    const M: u64 = (1 << 52) - 1;
+    const Q: [u64; 13] = [0, 1, M, 1 << 51, !0, !M, (1 << 26) - 1, 1 << 26, 0xffff_ffff, 1 << 32, M - 1, 0x000f_ffff_0000_0000, 0x0008_0000_0000_0001];
+    let zmm = |c| Instruction::with3(c, Register::ZMM1, Register::ZMM2, Register::ZMM3).unwrap();
+    let sad = |n: u32| Instruction::with4(Code::EVEX_Vdbpsadbw_zmm_k1z_zmm_zmmm512_imm8, Register::ZMM1, Register::ZMM2, Register::ZMM3, n).unwrap();
+    // the form, the size of a lane, whether the operands are qwords, and the form that does the same without saturating
+    let list = [("vpdpbusds", zmm(Code::EVEX_Vpdpbusds_zmm_k1z_zmm_zmmm512b32), false, Some(Code::EVEX_Vpdpbusd_zmm_k1z_zmm_zmmm512b32)), ("vpdpwssds", zmm(Code::EVEX_Vpdpwssds_zmm_k1z_zmm_zmmm512b32), false, Some(Code::EVEX_Vpdpwssd_zmm_k1z_zmm_zmmm512b32)),
+        ("vpmadd52luq", zmm(Code::EVEX_Vpmadd52luq_zmm_k1z_zmm_zmmm512b64), true, None), ("vpmadd52huq", zmm(Code::EVEX_Vpmadd52huq_zmm_k1z_zmm_zmmm512b64), true, None),
+        ("vdbpsadbw 0x39", sad(0x39), false, None), ("vdbpsadbw 0x00", sad(0x00), false, None), ("vdbpsadbw 0xff", sad(0xff), false, None)];
+    let mut failed = false;
+    for (name, i, q, wrapping) in list {
+        for masked in [false, true] {
+            let mut i = i;
+            if masked { i.set_op_mask(Register::K1) }
+            let ins = program(&[i]);
+            let b = build(&ins).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(b.slow, 0, "{name} is left to the model");
+            let lanes = if q { 8 } else { 16 };
+            let (mut wrong, mut saturated) = (0u32, 0u32);
+            let triples = 13 * 13 * 13;
+            for first in (0..triples).step_by(lanes) {
+                let mut start = state();
+                for j in 0..lanes {
+                    let t = (first + j) % triples;
+                    let pick = [if q { Q } else { D }[t % 13], if q { Q } else { AB }[t / 13 % 13], if q { Q } else { AB }[t / 169]];
+                    for (r, v) in pick.iter().enumerate() { let w = 64 / lanes; start.0[r + 1][j * w..][..w].copy_from_slice(&v.to_le_bytes()[..w]) }
+                }
+                let (z, k, _) = run_from(&start, b.entry, gs, buf, 1);
+                let step = |i: &Instruction| { let mut c = Cpu::default(); for n in 0..32 { c.z[n] = start.0[n] } c.k = start.1; c.gpr[6] = buf as u64; assert!(matches!(interp::step(&mut c, i, &mut Local), Ok(true))); c };
+                let model = step(&ins[0]);
+                wrong += (0..32).filter(|n| model.z[*n] != z[*n]).count() as u32 + (model.k != k) as u32;
+                if let Some(code) = wrapping { let mut w = ins[0]; w.set_code(code); let w = step(&w); saturated += (0..16).filter(|j| w.z[1][4 * j..4 * j + 4] != model.z[1][4 * j..4 * j + 4]).count() as u32 }
+            }
+            println!("corners {name:16} {} {triples} triples, {saturated} lanes saturate: {}", if masked { "masked" } else { "plain " }, if wrong == 0 { "agrees".into() } else { failed = true; format!("WRONG {wrong}") });
+        }
+    }
+    failed
+}
+
 fn main() {
     let map = |a: u64, n: usize, p: i32| unsafe { let r = libc::mmap(a as _, n, p, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0); assert_eq!(r as u64, a, "address range is taken"); r as *mut u8 };
     map(CODE, SIZE, 7);
@@ -184,6 +227,7 @@ fn main() {
     unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1001, gs) }; // ARCH_SET_GS
     for n in 0..64 { unsafe { *buf.add(n) = (n * 37 + 11) as u8 } }
 
+    if std::env::args().nth(1).as_deref() == Some("corners") { std::process::exit(corners(gs, buf) as i32) }
     if std::env::args().nth(1).as_deref() == Some("every") { std::process::exit(every(gs, buf) as i32) }
     const COPIES: usize = 16;
     println!("ns per instruction, {COPIES} copies in a loop");

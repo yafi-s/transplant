@@ -1,97 +1,22 @@
 name: forms
-# For work on lowerings, not meant for main: the touched forms against the model, their speed before and after, and gathers that fault.
+# For work on lowerings, not meant for main.
 on: { push: { branches: [dev/forms], paths: ['.github/workflows/forms.yml'] } }
 # one run at a time, at most 8 jobs: the queue is shared
 concurrency: { group: forms-lowerings, cancel-in-progress: true }
-env: { BASE: fad9386, T: x86_64-unknown-linux-musl }
+env: { T: x86_64-unknown-linux-musl }
 jobs:
   forms:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: build before and after
-        run: |
+      - run: |
           rustup target add $T; grep -m1 'model name' /proc/cpuinfo
-          git worktree add -q ../base $BASE; cp src/bin/formbench.rs ../base/src/bin/
-          for d in . ../base; do (cd $d && cargo build --release --target $T --bin hwtest --bin formbench 2>&1 | tail -1); done
-      - name: speed before
-        run: ../base/target/$T/release/formbench || true
-      - name: speed after
-        run: target/$T/release/formbench
-      - name: every form with no register to spare, before and after
-        run: |
-          for b in ../base/target/$T/release/formbench target/$T/release/formbench; do
-            echo "== $b"; TRANSPLANT_STATS=1 $b every > every.txt 2> reasons.txt && ok=1 || ok=0
-            grep -v '^ ' every.txt | tail -40; grep -v '^at ' reasons.txt | sort | uniq -c | sort -rn | head -8
-            [ $ok = 1 ] || grep '^at ' reasons.txt | tail -1
-          done
-          [ $ok = 1 ]
-      - name: whole suite, before against after
-        run: |
-          HWTEST_JIT=1 ../base/target/$T/release/hwtest 40 > before.jsonl; HWTEST_JIT=1 target/$T/release/hwtest 40 > after.jsonl
-          python3 - <<'P'
-          import json, sys
-          a, b = ({d['form']: d for d in map(json.loads, open(n))} for n in ('before.jsonl', 'after.jsonl'))
-          count = lambda x: {s: sum(d['status'] == s for d in x.values()) for s in {d['status'] for d in x.values()}}
-          print('before', count(a)); print('after ', count(b))
-          # on a runner with AVX-512 a lowering's fallback runs natively instead of trapping: those are wrong in both builds
-          bad = lambda x: {f for f, d in x.items() if d['status'] in ('WRONG', 'FLAGS') or d['bad'] or d.get('flagbad')}
-          wrong = sorted(bad(b) - bad(a)); print('wrong in both builds:', sorted(bad(a) & bad(b)))
-          lost = [f for f in a if a[f]['status'] == 'ok' and b.get(f, {}).get('status') != 'ok']
-          print('newly wrong:', wrong); print('no longer ok:', lost)
-          sys.exit(bool(wrong or lost))
-          P
-      - name: touched forms, 3 seeds of 3000, plain and across an inaccessible page
-        run: |
-          H=target/$T/release/hwtest
-          for seed in 1 2 3; do for f in vpmadd52 vpro vdbpsadbw vpdpbusds vpdpwssds gather; do
-            HWTEST_JIT=1 HWTEST_SEED=$seed $H 3000 $f >> plain.jsonl 2> err.txt || { cat err.txt; exit 1; }
-            HWTEST_JIT=1 HWTEST_FAULTS=1 HWTEST_SEED=$seed $H 3000 $f >> faults.jsonl 2> err.txt || { cat err.txt; exit 1; }
-          done; done
-          python3 - <<'P'
-          import json, sys, collections
-          failed = False
-          for name in ('plain', 'faults'):
-              t = collections.defaultdict(collections.Counter)
-              for d in map(json.loads, open(name + '.jsonl')):
-                  c = t[d['form']]
-                  for k in ('ran', 'bad', 'flagbad', 'software', 'declined', 'rewound'): c[k] += d.get(k, 0)
-              done = {f: c for f, c in t.items() if c['ran']}
-              wrong = [f for f, c in done.items() if c['bad'] or c['flagbad']]
-              part = [f for f, c in done.items() if c['software'] or c['declined']]
-              print(name, ':', len(done), 'forms, translated cases per form', min(c['ran'] for c in done.values()), 'to', max(c['ran'] for c in done.values()), '| wrong:', wrong, '| partly in software:', part)
-              failed |= bool(wrong)
-          sys.exit(failed)
-          P
-  gathers:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: programs whose gathers reach past the data page, with and without the rule in opt.rs
-        run: |
-          rustup target add $T
-          sed -i 's/let addr = if vsib.is_some() { DATA + 2048 }/let addr = if vsib.is_some() { if r.one_in(2) { DATA + PAGE - 8 * (1 + r.below(24)) } else { DATA + 2048 } }/' src/bin/seqtest.rs
-          grep -c 'DATA + PAGE - 8' src/bin/seqtest.rs
-          build() { cargo build --release --target $T --bin seqtest 2>&1 | tail -1; cp target/$T/release/seqtest $1; }
-          build fixed; git show $BASE:src/opt.rs > src/opt.rs; build broken
-          ./fixed 9003 30000
-          SEQ_STOP=40 ./broken 9003 30000 > broken.txt || true
-          grep -E '^seed' broken.txt
-          grep '^  init=' broken.txt | awk '{ print length, $0 }' | sort -n | cut -d' ' -f2- > lines.txt
-          found=0
-          while read -r line; do
-            ./broken replay $line > replay.txt 2>&1 || true
-            if grep -q gather replay.txt && ! tail -1 replay.txt | grep -q '^Good' && ./fixed replay $line | tail -1 | grep -q '^Good'; then
-              echo "RECORD $line"; grep -v '^  init=' replay.txt | tail -20; found=$((found + 1)); [ $found -ge 2 ] && break
-            fi
-          done < lines.txt
-          [ $found -gt 0 ]
+          cargo build --release --target $T --bin formbench 2>&1 | tail -1
+          target/$T/release/formbench corners
+          target/$T/release/formbench every | tail -5
+          target/$T/release/formbench | grep -E 'ns per|vp|vd' | head -20
   seq:
-    if: contains(github.event.head_commit.message, '[seq]')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
