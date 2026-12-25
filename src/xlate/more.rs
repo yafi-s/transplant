@@ -15,8 +15,10 @@ fn kslot(i: &Instruction) -> MemoryOperand { gs(K + 8 * i.op_mask().number() as 
 fn first(n: usize) -> [u8; 32] { c8(|j| if j < n { 0xff } else { 0 }) }
 
 impl Gen<'_> {
-    /// Called when `lower1` declined. It may have borrowed registers on the way; they are back by now, so the log starts again.
-    pub(super) fn lower_more(&mut self, i: &Instruction) -> R { self.log = Default::default(); let r = self.lower2(i).unwrap_or(false); self.done()?; Ok(r) }
+    /// Called when `lower1` declined. What either attempt emitted before giving up is dropped.
+    pub(super) fn lower_more(&mut self, i: &Instruction) -> R {
+        let from = self.a.instructions().len(); let r = self.lower2(i).unwrap_or(false); self.done()?; if !r { self.log = Default::default(); let to = self.a.instructions().len(); if to > from { self.drop.push((from, to)) } } Ok(r)
+    }
 
     fn lower2(&mut self, i: &Instruction) -> R {
         use Mnemonic::*;
@@ -67,7 +69,7 @@ impl Gen<'_> {
     /// vpmov{,s,us}{wb,dw,db,qd,qw,qb}: saturate in place, gather the low bytes of each lane, then join lanes and halves.
     fn narrow(&mut self, i: &Instruction, from: usize, to: usize, sat: Sat) -> R {
         use Code::*; let (vl, halves) = shape(i); let src = i.op1_register().number(); let tomem = in_mem(i, 0); let bytes = vl / from * to; let masked = i.op_mask() != Register::None;
-        let t = self.take(i, 5)?; let g = if tomem && masked && to < 4 { Some([self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]) } else { None };
+        let t = self.take(i, 4)?; let g = if tomem && masked && to < 4 { Some([self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]) } else { None };
         // bytes of one source lane that are kept: the first `keep` of each result lane, placed behind the other lane's in the upper one
         let keep = 16 * to / from; let ctl = c8(|j| { let (lane, b) = (j / 16, j % 16); let b = b.wrapping_sub(lane * keep); if b < keep { (b / to * from + b % to) as u8 } else { 0x80 } });
         for h in 0..halves {
