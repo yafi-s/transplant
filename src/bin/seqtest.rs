@@ -186,18 +186,27 @@ fn branch(c: &mut Cpu, i: &Instruction) -> Option<Result<(), Fault>> {
 }
 fn is_branch(i: &Instruction) -> bool { i.flow_control() != FlowControl::Next }
 
+/// Does the instruction touch memory that belongs to the test itself (code, translations), where the two runs differ?
+fn strays(c: &Cpu, i: &Instruction) -> bool {
+    if !i.op_kinds().any(|k| k == OpKind::Memory) || i.code() == Code::Lea_r64_m || i.memory_index().is_vector_register() { return false }
+    let g = |r: Register| if r == Register::None || r == Register::RIP { 0 } else { c.gpr[r.number()] }; let mut a = if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else { g(i.memory_base()).wrapping_add(g(i.memory_index()).wrapping_mul(i.memory_index_scale() as u64)).wrapping_add(i.memory_displacement64()) }; if i.memory_base().is_gpr32() { a &= 0xffff_ffff }
+    (ORIG - 64..AREA + 2 * PAGE).contains(&a) && !(DATA - PAGE..STACK + 2 * PAGE).contains(&a)
+}
+
 /// Step the whole program. `None` if it is not a sensible one: endless, jumps into nowhere, or reads stack that holds nothing defined.
 fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16]) -> Option<Trace> {
     set_ram(m); let mut t = Trace { steps: vec![], rams: vec![Box::new(*m)], stop: Stop::End, skipped: 0 }; let mut known = vec![false; 4096]; let top = (c.gpr[4] - STACK) as usize; known[top..].fill(true);
-    let mut inside_tr = false; let mut before = false; let mut callers: Vec<bool> = vec![];
+    let mut unit: Option<usize> = None; let mut before = false; let mut callers: Vec<Option<usize>> = vec![]; // whose translation is running
     loop {
         let mut q = [0u64; 8]; for a in 0..512 { if known[a * 8..a * 8 + 8].iter().all(|k| *k) { q[a / 64] |= 1 << (a % 64) } } t.steps.push(Step { c: c.clone(), ram: t.rams.len() - 1, skip: false, known: q, tr: false, exits: false }); if c.rip == END { t.steps.last_mut().unwrap().exits = before; return if c.gpr[4] == STACK + top as u64 + 8 { Some(t) } else { None } } if t.steps.len() > 700 { return None }
         let (n, k) = p.at(c.rip)?; let x = &p.f[n].ins[k];
         // Which of the two runs it: translated code is entered at a patched first instruction or at any AVX-512 instruction.
-        let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry; if !listed { inside_tr = false } if !inside_tr { let e = before && !patched; inside_tr = patched || listed && needs_avx512(x.i.code()); t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = inside_tr; before = inside_tr;
-        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push(inside_tr); inside_tr = false } FlowControl::Return => { inside_tr = callers.pop().unwrap_or(false); before |= inside_tr } FlowControl::IndirectBranch => inside_tr = false, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
+        let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry; if !listed || unit != Some(n) { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && needs_avx512(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
+        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push(unit); unit = None } FlowControl::Return => { unit = callers.pop().flatten(); before |= unit.is_some() } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
         if i.memory_base() == Register::RSP && !x.writes { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
+        if strays(&c, i) { return None }
+        if i.mnemonic() == Mnemonic::Popfq && peek(sp).is_none_or(|v| v & !0x8d5 != 0x202) { return None } // no single-stepping, no alignment checks
         if needs_avx512(i.code()) {
             match interp::step(&mut c, i, &mut Checked) { Ok(true) => c.rip = i.next_ip(), Ok(false) => return None, Err(_) => { t.stop = Stop::Fault; return Some(t) } }
             if i.op0_kind() == OpKind::Register && i.op0_register().is_vector_register() && i.op0_register().number() < 16 { pend[i.op0_register().number()] = None }
@@ -254,7 +263,7 @@ impl Run<'_> {
             if !lockstep { // control has just left translated code: find the step where the reference does the same
                 let s = (self.floor..self.t.steps.len()).find(|s| self.t.steps[*s].exits).filter(|s| self.t.steps[*s].c.rip == ip);
                 let Some(s) = s else { return Verdict::Bad("control", format!("translated code went to {ip:x}, where the reference does not leave it")) }; self.cur = s; lockstep = true; let mut v = c.clone(); load(&mut v, true);
-                self.hit(match p.at(self.t.steps[s - 1].c.rip).map(|k| p.f[k.0].ins[k.1].i.flow_control()) { Some(FlowControl::Return) => "exit by return", Some(FlowControl::Call | FlowControl::IndirectCall) => "exit by call", Some(FlowControl::IndirectBranch) => "exit by indirect jump", _ => "exit by jump or fall-through" }); if let Some(d) = self.diff(&v, s, true) { return Verdict::Bad("state on leaving", format!("arriving at {ip:x} (step {s}): {d}")) }
+                self.hit(match p.at(self.t.steps[s - 1].c.rip).map(|k| p.f[k.0].ins[k.1].i.flow_control()) { Some(FlowControl::Return) => "exit by return", Some(FlowControl::Call | FlowControl::IndirectCall) => "exit by call", Some(FlowControl::IndirectBranch) => "exit by indirect jump", _ if p.at(ip).is_some_and(|q| q.1 == p.f[q.0].entry) => "exit by tail call", _ => "exit by jump or fall-through" }); if let Some(d) = self.diff(&v, s, true) { return Verdict::Bad("state on leaving", format!("arriving at {ip:x} (step {s}): {d}")) }
             }
             if self.t.steps[self.cur].c.rip != ip { return Verdict::Bad("test", format!("lost step at {ip:x}")) } if ip == END { return if matches!(self.t.stop, Stop::End) { Verdict::Good } else { Verdict::Bad("control", "ended without the expected fault".into()) } }
             let (n, k) = p.at(ip).unwrap(); let f = &p.f[n]; let x = &f.ins[k]; let last = self.cur + 1 == self.t.steps.len(); let mut to = None;
@@ -422,7 +431,7 @@ impl Maker<'_> {
             0..=2 if depth < 2 && budget > 4 => { // a counted loop; sometimes the counter's flags must survive a lowering
                 let c = if depth == 0 { Register::R15D } else { Register::R14D }; let n = 1 + self.r.below(4) as u32; o.push(self.mov(c, n)); let body = self.block((budget / 2).max(2), depth + 1, calls, w); let top = nop(self); let id = top.id; o.push(top); o.extend(body); let i = Instruction::with1(Dec_rm32, c).unwrap(); o.push(self.op(i, None)); if self.r.one_in(2) { let v = if self.r.one_in(2) { self.common() } else { self.any(0) }; if v.iter().all(|x| x.i.mnemonic() != Mnemonic::Kortestw && x.i.mnemonic() != Mnemonic::Kortestq && !format!("{:?}", x.i.mnemonic()).contains("comi") && !format!("{:?}", x.i.mnemonic()).starts_with("Ktest")) { o.extend(v) } } o.push(br(self, Jne_rel32_64, To::Op(id))) }
             3 | 4 => { let body = self.block(1 + self.r.clone().below(5) as i64, depth.max(1), calls, w); let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); o.extend(body); if self.r.one_in(3) { let other = self.block(2, 2, &[], w); let e2 = nop(self); o.push(br(self, Jmp_rel32_64, To::Op(e2.id))); o.push(end); o.extend(other); o.push(e2) } else { o.push(end) } }
-            5 => { let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); if self.r.one_in(3) { o.push(br(self, Jmp_rel32_64, To::End)) } else { let i = Instruction::with(Retnq); o.push(self.op(i, None)) } o.push(end) }
+            5 => { let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); if self.r.one_in(3) { let t = if !calls.is_empty() && self.r.one_in(2) { To::Func(self.r.pick(calls)) } else { To::End }; o.push(br(self, Jmp_rel32_64, t)) } else { let i = Instruction::with(Retnq); o.push(self.op(i, None)) } o.push(end) }
             6 | 7 if !calls.is_empty() => { let t = self.r.pick(calls); if self.r.one_in(4) { let i = Instruction::with2(Lea_r64_m, Register::RAX, MemoryOperand::with_displ(0, 8)).unwrap(); o.push(self.op(i, Some(To::Func(t)))); let i = Instruction::with1(Call_rm64, Register::RAX).unwrap(); o.push(self.op(i, None)) } else { o.push(br(self, Call_rel32_64, To::Func(t))) } }
             8 => { let i = Instruction::with(if self.r.one_in(8) { VEX_Vzeroall } else { VEX_Vzeroupper }); o.push(self.op(i, None)) }
             9 => { let (a, b) = (Register::RAX + self.r.pick(&GP), Register::RAX + self.r.pick(&GP)); let fl = self.r.one_in(3); let i = if fl { Instruction::with(Pushfq) } else { Instruction::with1(Push_r64, a).unwrap() }; o.push(self.op(i, None)); o.extend(self.block(2, 2, calls, w)); let i = if fl { Instruction::with(Popfq) } else { Instruction::with1(Pop_r64, b).unwrap() }; o.push(self.op(i, None)) }
@@ -484,6 +493,7 @@ fn main() {
     let menu = Menu::new(); eprintln!("forms: {} lowered, {} software, {} VEX, {} SSE, {} integer", menu.fast.len(), menu.slow.len(), menu.vex.len(), menu.sse.len(), menu.int.len()); let mut cov = Cover::default(); let (mut good, mut skip, mut funcs) = (0u64, 0u64, 0u64); let mut bad: BTreeMap<&str, u64> = BTreeMap::new(); let t0 = std::time::Instant::now();
     for n in first..first + count {
         unsafe { NOW = (seed, n) } let d = make(seed, n, &menu); let Some(p) = d.build() else { skip += 1; continue };
+        if std::env::var_os("SEQ_SHOW").is_some() { println!("index {n}\n{}  {}", p.show(), p.line()) }
         match run(&p, &mut cov) { Verdict::Good => { good += 1; funcs += p.f.iter().filter(|f| f.xlate).count() as u64 } Verdict::Skip => skip += 1, Verdict::Bad(k, s) => { *bad.entry(k).or_default() += 1; if bad.values().sum::<u64>() as usize <= stop { println!("FAIL seed {seed} index {n}: {k}: {s}"); let (_, p, s) = d.shrink(k); println!("shrunk: {k}: {s}\n{}  {}", p.show(), p.line()); } if std::env::var_os("SEQ_FIRST").is_some() { break } } }
     }
     println!("seed {seed}: {good} programs with {funcs} translated functions agree, {skip} not runnable, failures {bad:?}, {:.0} s", t0.elapsed().as_secs_f64()); for (k, n) in &cov.n { println!("  {n:>10} {k}") }
