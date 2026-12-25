@@ -18,9 +18,13 @@ def stat(pid):
 def members(sid): return [int(p) for p in os.listdir("/proc") if p.isdigit() and (s := stat(p)) and int(s[3]) == sid and s[0] not in "ZX"]
 def alive(pid): s = stat(pid); return bool(s) and s[0] not in "ZX"
 def kill(sid):
-    for _ in range(100):
+    """End every process of a session and wait until the last trace is gone: CRIU needs their numbers again."""
+    for _ in range(300):
         m = members(sid)
-        if not m: return
+        if not m:
+            try: os.waitpid(sid, os.WNOHANG)   # ours, if we started it
+            except OSError: pass
+            if not any(p.isdigit() and (s := stat(p)) and int(s[3]) == sid for p in os.listdir("/proc")) and not os.path.exists(f"/proc/{sid}"): return
         for p in m:
             try: os.kill(p, signal.SIGKILL)
             except OSError: pass
@@ -187,6 +191,7 @@ def fresh(o, p, truth, src, cpu, pair=None):
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(WINDOW, p["warm"] + 15), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
     x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
+    open("/proc/sys/kernel/core_pattern", "w").write("|/bin/true")   # no crash reports: they keep a dead process around for seconds
     if "sde" in methods and os.environ.get("SDE_ACCEPTED") != "1": sys.exit("Intel SDE needs SDE_ACCEPTED=1, see rivals.sh")
     os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
     for a in names: src, name = a.split("/"); items.append((src, name))
