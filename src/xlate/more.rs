@@ -55,6 +55,8 @@ impl Gen<'_> {
             Vpcompressb | Vpcompressw | Vpcompressd | Vpcompressq | Vcompressps | Vcompresspd | Vpexpandb | Vpexpandw | Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd => self.pack_elements(i),
             Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast | Vpclmulqdq => self.lanes128(i),
             Vpmadd52luq | Vpmadd52huq => self.madd52(i),
+            Vdbpsadbw => self.double_sad(i),
+            Vpdpbusds | Vpdpwssds => self.dot_saturating(i),
             Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => self.get_exponent(i),
             Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => self.get_mantissa(i),
             Vrangeps | Vrangepd | Vrangess | Vrangesd => self.range(i),
@@ -205,7 +207,10 @@ impl Gen<'_> {
         use Code::*; use Mnemonic::*; let m = i.mnemonic(); let q = matches!(m, Vprolq | Vprorq | Vprolvq | Vprorvq); let right = matches!(m, Vprord | Vprorq | Vprorvd | Vprorvq); let var = matches!(m, Vprolvd | Vprolvq | Vprorvd | Vprorvq); let w = if q { 64u32 } else { 32 };
         let (sl, sr, vl, vr, sub) = if q { (VEX_Vpsllq_ymm_ymm_imm8, VEX_Vpsrlq_ymm_ymm_imm8, VEX_Vpsllvq_ymm_ymm_ymmm256, VEX_Vpsrlvq_ymm_ymm_ymmm256, VEX_Vpsubq_ymm_ymm_ymmm256) } else { (VEX_Vpslld_ymm_ymm_imm8, VEX_Vpsrld_ymm_ymm_imm8, VEX_Vpsllvd_ymm_ymm_ymmm256, VEX_Vpsrlvd_ymm_ymm_ymmm256, VEX_Vpsubd_ymm_ymm_ymmm256) };
         let (top, width) = if q { (self.k64(63), self.k64(64)) } else { (self.k64(0x0000_001f_0000_001f), self.k64(0x0000_0020_0000_0020)) };
-        if !var { let n = i.immediate8() as u32 % w; let n = if right { (w - n) % w } else { n }; return self.each(i, w as usize / 8, &[1], 1, |g, s, out, t| { g.by(sl, t[0], s[0], n)?; g.by(sr, out, s[0], w - n)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, t[0]) }) }
+        if !var { let n = i.immediate8() as u32 % w; let n = if right { (w - n) % w } else { n };
+            // a rotation by whole bytes moves bytes: one shuffle instead of two shifts and an or
+            if n % 8 == 0 { let (size, by) = (w as usize / 8, n as usize / 8); let order = self.kbytes(c8(|j| (j % 16 / size * size + (j % size + size - by) % size) as u8)); return self.each(i, size, &[1], 0, |g, s, out, _| g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, out, s[0], order)) }
+            return self.each(i, w as usize / 8, &[1], 1, |g, s, out, t| { g.by(sl, t[0], s[0], n)?; g.by(sr, out, s[0], w - n)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, t[0]) }) }
         self.each(i, w as usize / 8, &[1, 2], 3, |g, s, out, t| {
             let (a, c, n, back, u) = (s[0], s[1], t[0], t[1], t[2]); g.i3(VEX_Vpand_ymm_ymm_ymmm256, n, c, top)?; g.ld(back, width)?; g.i3(sub, back, back, n)?;
             g.i3(if right { vr } else { vl }, u, a, n)?; g.i3(if right { vl } else { vr }, out, a, back)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, u)
@@ -722,17 +727,54 @@ impl Gen<'_> {
             one(g, t[2], t[0], t[1])?; g.i(Instruction::with4(VEX_Vinserti128_ymm_ymm_xmmm128_imm8, out, out, x(t[2].number()), 1u32))
         })?; Ok(true)
     }
-    /// vpmadd52: the 104-bit product from four products of 26-bit halves.
+    /// vpmadd52, from products of the 32-bit halves. vpmuludq reads the low dword of each qword, so the low halves of the operands need
+    /// no masking.
     fn madd52(&mut self, i: &Instruction) -> R {
-        use Code::*; let upper = i.mnemonic() == Mnemonic::Vpmadd52huq; let (m26, m52) = (self.k64((1 << 26) - 1), self.k64((1 << 52) - 1));
-        self.each(i, 8, &[0, 1, 2], 6, |g, s, out, t| {
-            let (d, a, b) = (s[0], s[1], s[2]); let (a0, a1, b0, b1, mid, u) = (t[0], t[1], t[2], t[3], t[4], t[5]);
-            g.i3(VEX_Vpand_ymm_ymm_ymmm256, a0, a, m26)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, a1, a, 26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, a1, a1, m26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, b0, b, m26)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, b1, b, 26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, b1, b1, m26)?;
-            g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, mid, a1, b0)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, a0, b1)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, mid, mid, u)?;
-            // the low 52 bits of the product are those of lo + (low 26 bits of mid << 26)
-            g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, out, a0, b0)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, mid, m26)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, u, u, 26)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)?;
-            if upper { g.by(VEX_Vpsrlq_ymm_ymm_imm8, out, out, 52)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, mid, mid, 26)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, mid)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, a1, b1)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)? } else { g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, m52)? }
+        use Code::*; let upper = i.mnemonic() == Mnemonic::Vpmadd52huq; let m52 = self.k64((1 << 52) - 1);
+        self.each(i, 8, &[0, 1, 2], 4, |g, s, out, t| {
+            let (d, a, b) = (s[0], s[1], s[2]); let (x, y, u, v) = (t[0], t[1], t[2], t[3]);
+            if !upper {
+                // the low 52 bits of aL bL + ((aH bL + aL bH) << 32): what is above bit 19 of a high half cannot reach them
+                g.by(VEX_Vpsrlq_ymm_ymm_imm8, x, a, 32)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, x, x, b)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, y, b, 32)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, y, y, a)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, x, x, y)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, x, x, 32)?;
+                g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, out, a, b)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, x)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, m52)?;
+            } else {
+                // with the high halves cut to 20 bits, t = (aL bL >> 32) + aL bH + aH bL fits, and the result is (t >> 20) + (aH bH << 12)
+                g.by(VEX_Vpsllq_ymm_ymm_imm8, x, a, 12)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, x, x, 44)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, y, b, 12)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, y, y, 44)?;
+                g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, out, a, b)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, out, out, 32)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, y, a)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, v, x, b)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, v)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, out, out, 20)?;
+                g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, x, y)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, u, u, 12)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)?;
+            }
             g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, d)
+        })
+    }
+    /// vdbpsadbw: sums of absolute differences of four bytes. The second operand's dwords are picked as vpshufd picks them; four times
+    /// vpsadbw, each on the four bytes of one operand against four bytes of the other one byte further on.
+    fn double_sad(&mut self, i: &Instruction) -> R {
+        use Code::*; let low = self.k64(0xffff_ffff); let order = i.immediate8() as u32;
+        self.each(i, 2, &[1, 2], 5, |g, s, out, t| {
+            let (a, b, picked, a0, a1, u, v) = (s[0], s[1], t[0], t[1], t[2], t[3], t[4]); g.i(Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, picked, b, order))?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, a0, a, low)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, a1, a, 32)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, picked, low)?; g.i3(VEX_Vpsadbw_ymm_ymm_ymmm256, out, a0, u)?;
+            for (n, half) in [(1u32, a0), (2, a1), (3, a1)] { g.by(VEX_Vpsrlq_ymm_ymm_imm8, u, picked, 8 * n)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, low)?; g.i3(VEX_Vpsadbw_ymm_ymm_ymmm256, v, half, u)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, v, v, 16 * n)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, v)? }
+            Ok(())
+        })
+    }
+    /// vpdpbusds and vpdpwssds: the products as for the forms without saturation, then an addition that saturates.
+    fn dot_saturating(&mut self, i: &Instruction) -> R {
+        use Code::*; let bytes = i.mnemonic() == Mnemonic::Vpdpbusds; let (most, least, byte) = (self.k64(twice(0x7fff_ffff)), self.k64(twice(1 << 31)), self.k64(0x00ff_00ff_00ff_00ff));
+        self.each(i, 4, &[0, 1, 2], 4, |g, s, out, t| {
+            let (d, a, b) = (s[0], s[1], s[2]); let (p, u, v, over) = (t[0], t[1], t[2], t[3]);
+            if bytes {
+                // even and odd bytes as words: unsigned ones of `a` times signed ones of `b`
+                g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, byte)?; g.by(VEX_Vpsllw_ymm_ymm_imm8, v, b, 8)?; g.by(VEX_Vpsraw_ymm_ymm_imm8, v, v, 8)?; g.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, p, u, v)?;
+                g.by(VEX_Vpsrlw_ymm_ymm_imm8, u, a, 8)?; g.by(VEX_Vpsraw_ymm_ymm_imm8, v, b, 8)?; g.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, u, u, v)?; g.i3(VEX_Vpaddd_ymm_ymm_ymmm256, p, p, u)?;
+            } else { g.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, p, a, b)? }
+            // overflow: both operands differ in sign from the sum. The limit then is the one on the side the sum came from
+            g.i3(VEX_Vpaddd_ymm_ymm_ymmm256, out, d, p)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, d, out)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, over, p, out)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, over, over, u)?;
+            g.by(VEX_Vpsrad_ymm_ymm_imm8, u, out, 31)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, u, least)?; g.i(Instruction::with4(VEX_Vblendvps_ymm_ymm_ymmm256_ymm, out, out, u, over))?;
+            if !bytes {
+                // vpmaddwd wraps in one case only, both products 2^30, which no other sum gives: then a negative `d` takes it, others saturate
+                g.ld(u, least)?; g.i3(VEX_Vpcmpeqd_ymm_ymm_ymmm256, over, p, u)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, d, least)?; g.ld(v, most)?; g.i(Instruction::with4(VEX_Vblendvps_ymm_ymm_ymmm256_ymm, u, v, u, d))?; g.i(Instruction::with4(VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, out, out, u, over))?;
+            }
+            Ok(())
         })
     }
 }
@@ -1013,9 +1055,8 @@ impl Gen<'_> {
         }
         // nothing can fault any more. Lanes are joined into halves; what is above the elements is zero
         if values == 16 { if n / step == 2 { self.i(Instruction::with4(VEX_Vinserti128_ymm_ymm_xmmm128_imm8, out[0], out[0], x(out[1].number()), 1u32))? } else { self.low128(out[0])? } }
-        // A faulting gather has written part of its destination already, which `opt` does not know: it would remove a plain copy and let the
-        // gather write the program's register. So the result is copied with an instruction that it does not take for a copy.
-        for h in 0..(n * es).div_ceil(32) { self.i(Instruction::with4(VEX_Vpblendd_ymm_ymm_ymmm256_imm8, part, out[h], out[h], 0u32))?; if d < 16 && h == 0 { self.ld(y(d), part)? } else { self.st(gs(half(d, h)), part)? } }
+        // `opt` must not let the gathers write the program's registers: a faulting one has written part of its target
+        for h in 0..(n * es).div_ceil(32) { if d < 16 && h == 0 { self.ld(y(d), out[h])? } else { self.st(gs(half(d, h)), out[h])? } }
         self.clear_mask(i)?; Ok(true)
     }
     /// Gathers of fewer than four elements: all elements are read before the destination or the mask changes.
