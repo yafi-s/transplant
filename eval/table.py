@@ -41,6 +41,13 @@ for p in ALL:
         if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
     print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+md = [m for m in ("transplant+trap", "transplant+soft") if any(r["method"] == m for r in T)]
+if md:
+    print("\n### What translation and running the model inside the program contribute\n\nSpeed against the same fresh starts. trap: the software model stays outside the program. soft: nothing is translated.\n\n| Program | transplant | " + " | ".join(m.split("+")[1] for m in md) + " |\n|---|---:|" + "---:|" * len(md))
+    pr = {(r["res"], r.get("artifact"), r["prog"], r.get("pair")): r["rate"] for r in fresh if r["alive"]}
+    for p in ALL:
+        c = [span([r["late_rate"] / pr[r["res"], r["artifact"], r["prog"], r["snap"]] for r in T if r["method"] == m and r["prog"] == p["name"] and r["result"] in ("identical", "stalled") and r.get("late_rate") is not None and pr.get((r["res"], r["artifact"], r["prog"], r["snap"]))]) for m in ["transplant"] + md]
+        if any(x != "-" for x in c): print(f"| {p['name']} | " + " | ".join(c) + " |")
 av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant@")]
 if av:
     print("\n## Builds compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))

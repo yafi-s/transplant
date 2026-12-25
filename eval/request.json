@@ -1,3 +1,2 @@
-{ "note": "pilot for the full run: the 12 programs of run 51722178407 with today's main (software model inside the program), speeds against alternating fresh starts",
-  "programs": ["np_blas", "np_blas_mt", "np_sort", "np_ufunc", "torch_mlp", "torch_tf", "torch_conv", "bash_loop", "perl_text", "py_idle", "py_json", "py_sqlite"],
-  "snapshots": 3, "machines_per_program": 2, "window": 30, "minutes": 60, "methods": "criu,transplant" }
+{ "note": "Dr.avx and the trap and soft modes on a few snapshots of the pilot, to see that these steps work before the full run",
+  "reuse_run": "51726200319", "programs": ["bash_loop", "np_sort", "torch_mlp"], "window": 15, "minutes": 40, "methods": "criu,transplant,transplant+trap,transplant+soft,dravx" }
