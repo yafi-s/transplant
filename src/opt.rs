@@ -128,7 +128,10 @@ pub fn run(inp: Input) -> Result<Output, iced_x86::IcedError> {
         // Homes take the last of the unused registers, scratch values the first.
         let mut homes: Vec<Home> = wish[..count].iter().enumerate().map(|(k, (s, _))| Home { reg: low[low.len() - 1 - k] as u8, slot: *s, written: false }).collect(); let temps = &low[..low.len() - count];
         let mut work = vec![]; let mut need = 0;
-        for (p, (a, b, d)) in bounds.iter().enumerate() { let ops = &code[*a..*b]; if plain[p] { work.push(Work { ops: ops.to_vec(), straight: true, plain: true }); continue } let st = straight(ops); let mut ops = house(ops, &mut homes, at, *a != 0); if st { tidy(&mut ops, &mut f, pool) } if *d > 0 { need = need.max(demand(&ops, st, &mut f)) } work.push(Work { ops, straight: st, plain: false }) }
+        for (p, (a, b, d)) in bounds.iter().enumerate() { let ops = &code[*a..*b]; if plain[p] { work.push(Work { ops: ops.to_vec(), straight: true, plain: true }); continue } let st = straight(ops); let mut ops = house(ops, &mut homes, at, *a != 0); if st { tidy(&mut ops, &mut f, pool) } let asks = demand(&ops, st, &mut f); if *d > 0 { need = need.max(asks) }
+            // Outside loops an instruction may borrow registers, but there must be enough that it does not use itself.
+            if asks > temps.len() && count > 0 { let mut real = 0u64; for i in &ops { let u = uses(&mut f, i); real |= u.r | u.w } let spare = (0..16usize).filter(|r| real >> r & 1 == 0 && !temps.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).count(); if asks > temps.len() + spare { need = need.max(asks - spare) } }
+            work.push(Work { ops, straight: st, plain: false }) }
         if count > 0 && need > temps.len() { count -= (need - temps.len()).min(count); continue }
         return finish(work, homes, temps, starts, &mut f, code[data..].to_vec());
     }
