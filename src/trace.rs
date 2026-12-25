@@ -36,7 +36,8 @@ struct Thread { pid: i32, sh: Shadow, started: bool, /// address of this thread'
 
 /// State set aside while a signal handler runs. On the source CPU the kernel keeps all of it in the signal frame; here it can only keep the part this CPU has.
 #[derive(Clone)]
-struct Frame { rsp: u64, area: Option<u64>, sh: Shadow }
+struct Frame { rsp: u64, area: Option<u64>, sh: Shadow, /// the thread stood in front of this instruction, in our code: the original address and ours
+    at: Option<(u64, u64)> }
 
 /// Code regions and translations of one address space.
 #[derive(Clone, Default)]
@@ -123,7 +124,7 @@ impl Tracer {
             if at == 0 { return Err(Error::other("no syscall instruction found")) } self.spaces.get_mut(&pid).unwrap().syscall = at; }
         let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let old = r;
         (r.rip, r.rax, r.orig_rax, r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9) = (self.spaces[&pid].syscall, nr, !0, a[0], a[1], a[2], a[3], a[4], a[5]); let mask = Self::hold(tid)?; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?;
-        pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut st = 0; let mut late = vec![]; loop { if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid { return Err(Error::last_os_error()) } /* an interrupt sent earlier may be reported first; it is not the end of the step */ if libc::WIFSTOPPED(st) && st >> 16 == 0 && libc::WSTOPSIG(st) == libc::SIGTRAP { break } if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
+        pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut st = 0; let mut late = vec![]; loop { match self.await_one(tid) { Some(x) => st = x, None => return Err(Error::from_raw_os_error(libc::ESRCH)) } /* an interrupt sent earlier may be reported first; it is not the end of the step */ if libc::WIFSTOPPED(st) && st >> 16 == 0 && libc::WSTOPSIG(st) == libc::SIGTRAP { break } if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
         pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let v = r.rax; pt(libc::PTRACE_SETREGS, tid, 0, &old as *const _ as usize)?; Self::unhold(tid, mask)?; for s in late { unsafe { libc::syscall(libc::SYS_tgkill, tgid(tid).unwrap_or(pid), tid, s) }; } if v > !4096u64 { Err(Error::from_raw_os_error((!v + 1) as i32)) } else { Ok(v) }
     }
     fn new_area(&mut self, tid: i32) -> Result<u64> {
@@ -131,14 +132,19 @@ impl Tracer {
             if let (Some(b), None) = (self.blob.clone(), self.spaces[&pid].blob) { let at = self.syscall(tid, 9, [0, b.len as u64, 7, 0x22, !0, 0])?; let (img, entry) = b.image(at); Remote(pid).write(at, &img).map_err(bad)?; self.spaces.get_mut(&pid).unwrap().blob = Some((at, at + b.len as u64, entry)); }
             let entry = self.spaces[&pid].blob.map_or(0, |b| b.2); for x in &v { Remote(pid).write(x + area::S_SELF as u64, &[x.to_le_bytes(), entry.wrapping_add(soft::Blob::door()).to_le_bytes(), entry.wrapping_add(soft::Blob::tables()).to_le_bytes()].concat()).map_err(bad)?; Remote(pid).write(x + area::S_FSOK as u64, &(soft::fs_known() as u64).to_le_bytes()).map_err(bad)? } self.spaces.get_mut(&pid).unwrap().areas = v; } Ok(self.spaces.get_mut(&pid).unwrap().areas.pop().unwrap())
     }
+    /// Wait until `t` reports something. A main thread whose process is ending, or which is in `execve`, cannot do that before the ends of the other
+    /// threads have been collected: so take whatever comes and keep it for `run`.
+    fn await_one(&mut self, t: i32) -> Option<i32> {
+        loop { let mut st = 0; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); continue } if Error::last_os_error().raw_os_error() != Some(libc::EINTR) || STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } }
+    }
     /// Stop the other threads of this process. Events they report meanwhile are kept for later.
     fn stop_others(&mut self, tid: i32) -> Vec<i32> {
         let pid = self.th[&tid].pid; if self.still == Some(pid) { return vec![] } let others: Vec<i32> = self.th.iter().filter(|(t, x)| **t != tid && x.pid == pid && x.started && x.waits.is_none() && !self.pending.iter().any(|p| p.0 == **t)).map(|(t, _)| *t).collect(); let mut o = vec![];
-        for t in others { if pt(libc::PTRACE_INTERRUPT, t, 0, 0).is_err() { continue } let mut st = 0; if unsafe { libc::waitpid(t, &mut st, libc::__WALL) } != t { continue } if libc::WIFSTOPPED(st) && st >> 16 == libc::PTRACE_EVENT_STOP && libc::WSTOPSIG(st) == libc::SIGTRAP { o.push(t) } else { self.pending.push((t, st)) } } o
+        for t in others { if self.pending.iter().any(|p| p.0 == t) || pt(libc::PTRACE_INTERRUPT, t, 0, 0).is_err() { continue } let Some(st) = self.await_one(t) else { continue }; if libc::WIFSTOPPED(st) && st >> 16 == libc::PTRACE_EVENT_STOP && libc::WSTOPSIG(st) == libc::SIGTRAP { again(t); o.push(t) } else { self.pending.push((t, st)) } } o
     }
     /// Translate the function around `at` if that is possible. Returns the address to continue at.
     fn enter(&mut self, tid: i32, at: u64) -> Result<Option<u64>> {
-        let pid = self.th[&tid].pid; if self.only_soft || self.uses_gs(tid, pid) { return Ok(None) } if let Some(s) = self.spaces.get(&pid) { if let Some(a) = s.map.get(&at).copied() { if self.current(tid, pid, at) { self.side(tid, pid, at, a)?; return Ok(Some(a)) } return self.enter(tid, at) } if s.failed.contains(&at) { return Ok(None) } }
+        let pid = self.th[&tid].pid; if self.only_soft || self.uses_gs(tid, pid) { return Ok(None) } if let Some(s) = self.spaces.get(&pid) { if let Some(a) = s.map.get(&at).copied() { if self.current(tid, pid, at) { if let Err(e) = self.side(tid, pid, at, a) { if e.raw_os_error() == Some(libc::ESRCH) { return Err(e) } } return Ok(Some(a)) } return self.enter(tid, at) } if s.failed.contains(&at) { return Ok(None) } }
         let r = match self.enter1(tid, pid, at) { Err(e) if e.raw_os_error() != Some(libc::ESRCH) => { eprintln!("transplant: no translation at {at:#x}: {e}"); None } r => r? }; if r.is_none() { if self.verbose { eprintln!("transplant: {at:#x} stays in software") } self.spaces.entry(pid).or_default().failed.insert(at); } Ok(r)
     }
     /// Is the translation that covers `at` still that of the code which is there? Code generated at run time comes and goes; an outdated translation is
@@ -215,7 +221,7 @@ impl Tracer {
         if !self.spaces[&pid].cross.contains_key(&m.start) { let t0 = std::time::Instant::now(); let v = f.crossings(m.start, m.end, |a, b| Remote(pid).read(a, b).is_ok()); self.spaces.get_mut(&pid).unwrap().cross.insert(m.start, std::sync::Arc::new(v)); self.timed("jumps between functions", t0) }
         let s = &self.spaces[&pid]; let c = &s.cross[&m.start]; let mut v: Vec<u64> = c[c.partition_point(|x| *x < lo)..c.partition_point(|x| *x < hi)].to_vec();
         // Short jumps only come from close by.
-        let mut mem = Remote(pid); for near in [lo.wrapping_sub(1), hi, lo.wrapping_sub(17), hi + 16] { if let Some((a, z)) = f.containing(near).filter(|(a, z)| z - a <= 1 << 16) { if let Some(o) = whole(&mut mem, a, z, a, &s.stops) { v.extend(xlate::aims(o.iter()).into_iter().filter(|t| lo < *t && *t < hi)) } } } v
+        let mut mem = Remote(pid); for (a, z) in f.around(lo.saturating_sub(130), hi + 130) { if z <= lo || a >= hi { if let Some(o) = whole(&mut mem, a, z, a, &s.stops) { v.extend(xlate::aims(o.iter()).into_iter().filter(|t| lo < *t && *t < hi)) } } } v
     }
     fn enter1(&mut self, tid: i32, pid: i32, at: u64) -> Result<Option<u64>> {
         let t0 = std::time::Instant::now(); let maps = elf::maps(pid)?; self.timed("maps", t0); let new = self.renew(pid, &maps); if approx::source() != 0 && !new.is_empty() { self.search(pid, &maps, |x| new.contains(x))? } let mut mem = Remote(pid); let stops = self.spaces.entry(pid).or_default().stops.clone(); let Some(m) = maps.iter().find(|m| m.start <= at && at < m.end) else { return Ok(None) }; let mut func = None;
@@ -256,7 +262,7 @@ impl Tracer {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if !self.in_blob(pid, r.rip) { return Ok(()) }
         let dead = |_| Error::from_raw_os_error(libc::ESRCH); let (a, stop) = (self.th[&tid].area.unwrap(), self.spaces[&pid].blob.unwrap().2 + soft::Blob::stop()); let mut m = Remote(pid); let mut back = [0u8; 8]; m.read(a + area::S_RET as u64, &mut back).map_err(dead)?; m.write(a + area::S_RET as u64, &stop.to_le_bytes()).map_err(dead)?;
         let mask = Self::hold(tid)?; let mut late = vec![]; loop {
-            pt(libc::PTRACE_CONT, tid, 0, 0)?; let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 != 0 { continue } let sig = libc::WSTOPSIG(st);
+            pt(libc::PTRACE_CONT, tid, 0, 0)?; let st = self.await_one(tid).unwrap_or(0); if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 != 0 { continue } let sig = libc::WSTOPSIG(st);
             pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if sig == libc::SIGTRAP && r.rip == stop + 1 { r.rip = u64::from_le_bytes(back); r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; break }
             // A bad address: go back to before the instruction. It will fault again, by itself, once the signal has been dealt with.
             if matches!(sig, libc::SIGSEGV | libc::SIGBUS) && self.in_blob(pid, r.rip) { m.write(a + area::S_RET as u64, &back).map_err(dead)?; if self.native { self.retreat(tid)?; break } let (i, c, _) = self.unmade(tid)?; let mut c = c; self.uncover(tid, i.ip())?; c.rip = i.ip(); self.store(tid, &mut r, &c)?; break } late.push(sig);
@@ -285,13 +291,49 @@ impl Tracer {
         let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(self.th[&tid].pid); let mut b = vec![0u8; area::STATE]; m.read(self.th[&tid].area.unwrap(), &mut b).map_err(dead)?; let (_, mut c) = self.load(tid)?; soft::saved(&b, &mut c); let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap());
         let mut rec = vec![0u8; std::mem::size_of::<soft::Record>()]; m.read(q(area::S_REC), &mut rec).map_err(dead)?; let back = q(area::S_RET); let i = soft::Record::from(&rec).ins; if let Some(k) = self.spaces[&self.th[&tid].pid].back.range(..=back).next_back() { k.1.settle(&mut c, &b) } Ok((i, c, back))
     }
+    /// If translated code at `a` is where an original instruction begins: how to get the program's state from there. No jump may lie over the
+    /// original, because the program may go on in it.
+    fn boundary(&self, pid: i32, a: u64) -> Option<&xlate::Back> {
+        let s = &self.spaces[&pid]; let b = s.back.get(&a).filter(|b| !b.clean && !b.vague)?; if s.back.range(..a).next_back().is_some_and(|p| p.1.ip == b.ip && p.1.end == a) || xlate::covering(&s.jumps, b.ip).into_iter().any(|j| j + s.jumps[&j].1 as u64 > b.ip) { None } else { Some(b) }
+    }
+    /// A handler looks at the registers of the code it has interrupted: profilers and garbage collectors do, and crash reports. It must not see ours.
+    /// Let the thread go on to the next place where the program's own state is at hand, and put it there. Returns the original address and ours.
+    fn come_out(&mut self, tid: i32, sig: i32) -> Result<Option<(u64, u64)>> {
+        let pid = self.th[&tid].pid; let mut mask = None; let mut late = vec![]; let mut at = None; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let dead = |_| Error::from_raw_os_error(libc::ESRCH);
+        for _ in 0..400 {
+            pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if self.in_blob(pid, r.rip) { self.step_out(tid)?; continue } if !self.in_code(pid, r.rip) { break }
+            if let Some(b) = self.boundary(pid, r.rip).cloned() {
+                at = Some((b.ip, r.rip)); if self.native { r.rip = b.ip; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; break }
+                let (a, mut m) = (self.th[&tid].area.unwrap(), Remote(pid)); let mut v = [0u8; 32]; m.read(a + area::V as u64, &mut v).map_err(dead)?; let b = b.begin(&mut v).unwrap(); m.write(a + area::V as u64, &v).map_err(dead)?;
+                let (mut r, mut c) = self.load(tid)?; let mut st = [0u8; area::USED]; m.read(a, &mut st).map_err(dead)?; b.recover(&mut c, &st); c.rip = b.ip; self.store(tid, &mut r, &c)?; break
+            } // Behind a breakpoint of the program itself there is no going on: it is here or nowhere.
+            if sig == libc::SIGTRAP { break }
+            if mask.is_none() { mask = Some(Self::hold(tid)?) } let mut op = [0u8; 2]; Remote(pid).read(r.rip, &mut op).map_err(dead)?; pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?;
+            let st = self.await_one(tid).unwrap_or(0); if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 != 0 { continue }
+            match libc::WSTOPSIG(st) {
+                libc::SIGTRAP => if op[0] == 0x9c || op == [0x66, 0x9c] { // `pushf` has saved the trap flag that is only there because of the stepping
+                    pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut f = [0u8; 2]; Remote(pid).read(r.rsp, &mut f).map_err(dead)?; f[1] &= !1; Remote(pid).write(r.rsp, &f).map_err(dead)? }
+                // It has raised a signal of its own. If that stands, the thread is in front of that instruction now, and will raise it again afterwards.
+                s @ (libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE) => if self.raised(tid, s)? != 0 { break }
+                s => late.push(s) }
+        }
+        if let Some(m) = mask { Self::unhold(tid, m)? } for s in late { unsafe { libc::syscall(libc::SYS_tgkill, tgid(tid).unwrap_or(pid), tid, s) }; } Ok(at)
+    }
+    /// A handler has returned to where `come_out` had put the thread: go on in our code.
+    fn go_in(&mut self, tid: i32, (ip, to): (u64, u64)) -> Result<()> {
+        let pid = self.th[&tid].pid; let (mut r, mut c) = self.load(tid)?; if r.rip != ip || r.orig_rax as i64 >= 0 { return self.uncover(tid, r.rip) } let Some(area) = self.th[&tid].area else { return Ok(()) };
+        if !self.spaces.get(&pid).is_some_and(|s| s.map.contains_key(&ip)) || !self.current(tid, pid, ip) || self.spaces[&pid].back.get(&to).is_none_or(|b| b.ip != ip) { return self.uncover(tid, ip) } r.gs_base = area; r.orig_rax = !0;
+        if self.native { r.rip = to; return pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize).map(|_| ()) }
+        // The second version of a function relies on what it knows about its registers. The handler may have changed them.
+        let same = (0..16).all(|n| c.z[n][..32] == self.th[&tid].sh.z[n][..32]); c.rip = if same { to } else { self.spaces[&pid].map[&ip] }; self.store(tid, &mut r, &c)
+    }
     /// Does the process have a handler for this signal?
     fn handled(&self, tid: i32, sig: i32) -> bool { std::fs::read_to_string(format!("/proc/{tid}/status")).ok().and_then(|s| s.lines().find_map(|l| u64::from_str_radix(l.strip_prefix("SigCgt:")?.trim(), 16).ok())).is_some_and(|m| m >> (sig - 1) & 1 != 0) }
     /// A handler is about to run: give it its own area, a copy of the current one, so that whatever it does cannot disturb the interrupted code.
-    fn set_aside(&mut self, tid: i32) -> Result<()> {
-        let pid = self.th[&tid].pid; self.step_out(tid)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let old = self.th[&tid].area; if !self.in_code(pid, { pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip }) { let (_, mut c) = self.load(tid)?; self.sync(tid, &mut c); if old.is_none() { self.th.get_mut(&tid).unwrap().sh = self_shadow(&c) } }
+    fn set_aside(&mut self, tid: i32, sig: i32) -> Result<()> {
+        let pid = self.th[&tid].pid; self.step_out(tid)?; let at = self.come_out(tid, sig)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let old = self.th[&tid].area; if !self.in_code(pid, { pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip }) { let (_, mut c) = self.load(tid)?; self.sync(tid, &mut c); if old.is_none() { self.th.get_mut(&tid).unwrap().sh = self_shadow(&c) } }
         if let Some(a) = old { let mut b = vec![0u8; area::S_SELF as usize]; let mut m = Remote(pid); let bad = |_| Error::from_raw_os_error(libc::ESRCH); m.read(a, &mut b).map_err(bad)?; let n = self.new_area(tid)?; m.write(n, &b).map_err(bad)?; r.gs_base = n; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; self.th.get_mut(&tid).unwrap().area = Some(n); }
-        let t = self.th.get_mut(&tid).unwrap(); let sh = t.sh.clone(); t.frames.push(Frame { rsp: 0, area: old, sh }); Ok(())
+        let t = self.th.get_mut(&tid).unwrap(); let sh = t.sh.clone(); t.frames.push(Frame { rsp: 0, area: old, sh, at }); Ok(())
     }
     /// The handler's frame is on the stack; its return address leads to the code that calls `rt_sigreturn`. Make that a breakpoint.
     fn entered(&mut self, tid: i32) -> Result<()> {
@@ -299,7 +341,7 @@ impl Tracer {
         // We got here by a single step. If the interrupted instruction is `popf`, the kernel takes the trap flag it has set for that for the program's own
         // and keeps it in the frame: the program would trap once it is back.
         { let mut f = [0u8; 8]; if m.read(r.rsp + 8 + 176, &mut f).is_ok() && f[1] & 1 != 0 { f[1] &= !1; let _ = m.write(r.rsp + 8 + 176, &f); } }
-        self.th.get_mut(&tid).unwrap().frames.last_mut().unwrap().rsp = r.rsp + 8; let s = self.spaces.entry(pid).or_default(); if !s.returns.contains_key(&back) { let mut o = [0u8]; if m.read(back, &mut o).is_ok() { s.returns.insert(back, o[0]); poke(pid, back, &[0xcc])?; } } Ok(())
+        let new = r.rsp + 8; let t = self.th.get_mut(&tid).unwrap(); let mut last = t.frames.pop().unwrap(); last.rsp = new; let (keep, lost): (Vec<_>, Vec<_>) = std::mem::take(&mut t.frames).into_iter().partition(|f| f.rsp.abs_diff(new) >= 440); t.frames = keep; t.frames.push(last); let s = self.spaces.entry(pid).or_default(); s.areas.extend(lost.into_iter().filter_map(|f| f.area)); if !s.returns.contains_key(&back) { let mut o = [0u8]; if m.read(back, &mut o).is_ok() { s.returns.insert(back, o[0]); poke(pid, back, &[0xcc])?; } } Ok(())
     }
     /// Threads may have been frozen inside a signal handler. The state it interrupted is in a frame that the kernel of the old CPU wrote; this kernel
     /// will ignore what it does not know there, so we have to be present when the handler returns.
@@ -319,7 +361,7 @@ impl Tracer {
     fn returning(&mut self, tid: i32) -> Result<bool> {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let at = r.rip - 1; let Some(&byte) = self.spaces.get(&pid).and_then(|s| s.returns.get(&at)) else { return Ok(false) };
         // The handler may have changed where the program goes on, to a place that only it knows.
-        { let mut b = [0u8; 8]; if Remote(pid).read(r.rsp + 168, &mut b).is_ok() { self.uncover(tid, u64::from_le_bytes(b))? } }
+        let inner = self.th[&tid].frames.iter().rfind(|f| f.rsp == r.rsp).and_then(|f| f.at); { let mut b = [0u8; 8]; if Remote(pid).read(r.rsp + 168, &mut b).is_ok() { let to = u64::from_le_bytes(b); if inner.is_none_or(|x| x.0 != to) { self.uncover(tid, to)? } } }
         // Handlers left by longjmp never come back here; drop their frames too.
         let old = if self.th[&tid].frames.iter().any(|f| f.rsp == r.rsp) { None } else { self.old_frame(pid, r.rsp) };
         let t = self.th.get_mut(&tid).unwrap(); if let Some(i) = t.frames.iter().rposition(|f| f.rsp == r.rsp) { let cut = t.frames.split_off(i); let f = cut[0].clone(); let mut gone: Vec<u64> = cut[1..].iter().filter_map(|f| f.area).collect();
@@ -335,13 +377,15 @@ impl Tracer {
             // that is the same everywhere (832 bytes: x87, SSE, AVX); the rest is written afterwards.
             if self.native && old.is_some() { let mut m = Remote(pid); let mut q = [0u8; 8]; let dead = |_| Error::from_raw_os_error(libc::ESRCH); m.read(r.rsp + 224, &mut q).map_err(dead)?; let fp = u64::from_le_bytes(q); m.read(fp + 512, &mut q).map_err(dead)?; let bv = u64::from_le_bytes(q) & 7; m.read(fp + 472, &mut q).map_err(dead)?; let have = u64::from_le_bytes(q) & 7;
                 for (at, b) in [(512, &bv.to_le_bytes()[..]), (468, &836u32.to_le_bytes()[..]), (472, &have.to_le_bytes()[..]), (480, &832u32.to_le_bytes()[..]), (832, &0x4650_5845u32.to_le_bytes()[..])] { m.write(fp + at, b).map_err(dead)? } }
-            Self::hold(tid)?; pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
+            Self::hold(tid)?; pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let st = self.await_one(tid).unwrap_or(0); if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
             if let Some(o) = old { // then add what it has left out
-                let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; if self.native { self.store_all(tid, &c)? } else { self.store(tid, &mut r, &c)? } self.stats.frames += 1 }
+                let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; if self.native { self.store_all(tid, &c)? } else { self.store(tid, &mut r, &c)? } self.stats.frames += 1 } else if let Some(x) = inner { self.go_in(tid, x)? }
             for s in late { unsafe { libc::syscall(libc::SYS_tgkill, tgid(tid).unwrap_or(pid), tid, s) }; }
         } Ok(true)
     }
 
+    /// A signal that comes from an instruction, and may be our business. Returns what is left of it.
+    fn raised(&mut self, tid: i32, sig: i32) -> Result<i32> { match sig { libc::SIGILL if self.own_ud(tid)? => self.trap(tid, sig), libc::SIGFPE => self.trap(tid, sig), libc::SIGILL => if self.native { self.emulate(tid) } else { self.illegal(tid) }, libc::SIGSEGV | libc::SIGBUS => self.fault(tid, sig), s => Ok(s) } }
     /// A memory access in translated code faulted. Go back to the state before the original instruction and perform it in software, which
     /// knows about masks; if it really faults, report the fault at the original address.
     fn fault(&mut self, tid: i32, sig: i32) -> Result<i32> {
@@ -358,6 +402,20 @@ impl Tracer {
         let mut code = [0u8; 15]; let mut n = 15; while n > 0 && m.read(b.ip, &mut code[..n]).is_err() { n -= 1 } unstop(&self.spaces[&pid].stops, b.ip, &mut code[..n]); let i = Decoder::with_ip(64, &code[..n], b.ip, DecoderOptions::NONE).decode(); self.stats.rewound += 1;
         if foreign(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut m) { c.rip = b.next; self.store(tid, &mut r, &c)?; return Ok(0) } }
         self.uncover(tid, b.ip)?; c.rip = b.ip; self.store(tid, &mut r, &c)?; Ok(sig)
+    }
+
+    /// Is this `ud2` the program's own, and not one of the marks in our code?
+    fn own_ud(&mut self, tid: i32) -> Result<bool> {
+        let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let pid = self.th[&tid].pid; let mut b = [0u8; 2]; if self.native || Remote(pid).read(r.rip, &mut b).is_err() || b != [0x0f, 0x0b] { return Ok(false) }
+        Ok(!self.in_code(pid, r.rip) && !self.in_blob(pid, r.rip) || self.spaces[&pid].back.range(..=r.rip).next_back().is_some_and(|x| r.rip < x.1.end && { let mut o = [0u8; 2]; Remote(pid).read(x.1.ip, &mut o).is_ok() && o == b }))
+    }
+    /// A signal that an instruction of the program raises on purpose or by its operands (division, `ud2`): its handler has to see the original
+    /// address and the program's registers, and may go on from there.
+    fn trap(&mut self, tid: i32, sig: i32) -> Result<i32> {
+        // sent by another process, or by the program itself with `kill`: it can arrive anywhere, and nothing has to be undone
+        let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; if si.si_code <= 0 { return Ok(sig) }
+        let s = self.fault(tid, sig)?; if s == 0 || si.si_code == 0x80 { return Ok(s) } let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?;
+        unsafe { *((&mut si as *mut _ as *mut u8).add(16) as *mut u64) = r.rip } pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; Ok(s)
     }
 
     /// Lower halves live in real registers and change behind our back. If one no longer matches what we saw last, a VEX instruction
@@ -488,7 +546,7 @@ impl Tracer {
     /// Run until every traced process has exited.
     pub fn run(&mut self) -> Result<()> {
         loop {
-            if STOP.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()) } let mut st = 0; let tid = if let Some((t, s)) = self.pending.pop() { st = s; t } else if self.stats.profile.is_some() {
+            if STOP.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()) } let mut st = 0; let tid = if !self.pending.is_empty() { let (t, s) = self.pending.remove(0); st = s; t } else if self.stats.profile.is_some() {
                 let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | libc::WNOHANG) }; if r == 0 { std::thread::sleep(std::time::Duration::from_micros(700)); self.sample(); continue } r
             } else { unsafe { libc::waitpid(-1, &mut st, libc::__WALL) } };
             if tid < 0 { let e = Error::last_os_error(); if e.raw_os_error() == Some(libc::EINTR) { if STOP.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()) } self.settle_down(); continue } return Ok(()) }
@@ -581,11 +639,11 @@ impl Tracer {
                 // A copy of the memory has a copy of everything in it. Whoever shares the memory shares the translations, and gets an area of its own at
                 // its first stop: this thread is in the middle of a system call and cannot make another one.
                 if pid != old && !borrows { if let Some(s) = self.spaces.get(&old).cloned() { self.spaces.insert(pid, s); } } let shares = pid == old || borrows;
-                self.th.insert(new, Thread { pid: if shares { old } else { pid }, sh: self_shadow(&c), started: false, area: if shares { None } else { had }, frames: vec![], entering: false, waits: None }); if let Some(s) = self.early.remove(&new) { self.event(new, libc::WSTOPSIG(s), s >> 16)? }
+                self.th.insert(new, Thread { pid: if shares { old } else { pid }, sh: self_shadow(&c), started: false, area: if shares { None } else { had }, frames: if shares { vec![] } else { self.th[&tid].frames.clone() }, entering: false, waits: None }); if let Some(s) = self.early.remove(&new) { self.event(new, libc::WSTOPSIG(s), s >> 16)? }
                 pt(libc::PTRACE_CONT, tid, 0, 0)?;
             }
             libc::PTRACE_EVENT_VFORK_DONE => { self.th.get_mut(&tid).unwrap().waits = None; self.join_in(tid)?; pt(libc::PTRACE_CONT, tid, 0, 0)?; }
-            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); let (was, lent) = (std::mem::replace(&mut t.pid, tid), t.area.take()); if was != tid { if let Some(s) = self.spaces.get_mut(&was) { s.areas.extend(lent) } } self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } self.hook(tid)?; if let Some(v) = std::env::var("TRANSPLANT_TEST_RETURN").ok().and_then(|v| u64::from_str_radix(&v, 16).ok()) { self.watch_returns(tid, &[v])? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
+            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); let (was, lent) = (std::mem::replace(&mut t.pid, tid), t.area.take()); if was != tid { if let Some(s) = self.spaces.get_mut(&was) { s.areas.extend(lent) } } self.th.retain(|t, x| *t == tid || x.pid != tid || tgid(*t).is_some()); self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } self.hook(tid)?; if let Some(v) = std::env::var("TRANSPLANT_TEST_RETURN").ok().and_then(|v| u64::from_str_radix(&v, 16).ok()) { self.watch_returns(tid, &[v])? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             libc::PTRACE_EVENT_STOP => {
                 let first = !std::mem::replace(&mut self.th.get_mut(&tid).unwrap().started, true); if first { self.join_in(tid)? }
                 if !first && matches!(sig, libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) { pt(libc::PTRACE_LISTEN, tid, 0, 0)?; } else { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
@@ -599,7 +657,7 @@ impl Tracer {
             _ if self.native && ev == 0 && self.th[&tid].area.is_none() => { pt(libc::PTRACE_CONT, tid, 0, sig as usize)?; }
             _ if sig == libc::SIGTRAP && self.returning(tid)? => { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             _ => { if sig == libc::SIGTRAP && self.verbose { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; eprintln!("transplant: a SIGTRAP of the program itself at {:#x}, code {}, event {ev}", r.rip, si.si_code) }
-                let s = match sig { libc::SIGILL => self.illegal(tid)?, libc::SIGSEGV | libc::SIGBUS => self.fault(tid, sig)?, s => s }; if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { pt(libc::PTRACE_CONT, tid, 0, s as usize)?; } }
+                let s = self.raised(tid, sig)?; if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid, s)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { pt(libc::PTRACE_CONT, tid, 0, s as usize)?; } }
         }
         Ok(())
     }
@@ -611,6 +669,12 @@ fn dying(tid: i32) -> bool {
 /// What code is mapped, and from which files: whether a search of all of it is still valid.
 fn layout(maps: &[elf::Map]) -> u64 {
     use std::os::unix::fs::MetadataExt; maps.iter().filter(|x| x.exec).fold(cache::START, |h, x| { let f = std::fs::metadata(&x.name).map_or([0; 3], |m| [m.len(), m.mtime() as u64, m.mtime_nsec() as u64]); let h = [x.start, x.end, x.off, f[0], f[1], f[2]].iter().fold(h, |h, v| cache::hash(h, &v.to_le_bytes())); cache::hash(h, x.name.as_bytes()) }).max(1)
+}
+/// Our interrupt ends some waits with EINTR although no signal has come (signal(7), "Interruption of system calls by stop signals"): repeat them.
+fn again(t: i32) {
+    let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_err() || r.rax as i64 != -(libc::EINTR as i64) || !matches!(r.orig_rax as i64, libc::SYS_epoll_wait | libc::SYS_epoll_pwait | libc::SYS_epoll_pwait2 | libc::SYS_semop | libc::SYS_semtimedop | libc::SYS_rt_sigtimedwait | libc::SYS_io_getevents) { return }
+    let s = std::fs::read_to_string(format!("/proc/{t}/status")).unwrap_or_default(); let mask = |k: &str| s.lines().find_map(|l| u64::from_str_radix(l.strip_prefix(k)?.trim(), 16).ok()).unwrap_or(0); if (mask("SigPnd:") | mask("ShdPnd:")) & !mask("SigBlk:") != 0 { return }
+    r.rax = r.orig_rax; r.orig_rax = !0; r.rip -= 2; let _ = pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize);
 }
 /// Do these two run in the same memory?
 fn same_memory(a: i32, b: i32) -> bool { unsafe { libc::syscall(libc::SYS_kcmp, a, b, 1, 0, 0) == 0 } }

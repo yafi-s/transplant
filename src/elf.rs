@@ -35,6 +35,8 @@ pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> {
 pub struct Functions { sorted: BTreeMap<u64, u64> }
 impl Functions {
     pub fn containing(&self, a: u64) -> Option<(u64, u64)> { let (s, e) = self.sorted.range(..=a).next_back()?; (a < *e).then_some((*s, *e)) }
+    /// Functions with at least one byte in `a..b`.
+    pub fn around(&self, a: u64, b: u64) -> Vec<(u64, u64)> { self.sorted.range(a.saturating_sub(1 << 16)..b).filter(|x| *x.1 > a).map(|x| (*x.0, *x.1)).collect() }
     pub fn len(&self) -> usize { self.sorted.len() }
     pub fn is_empty(&self) -> bool { self.sorted.is_empty() }
 

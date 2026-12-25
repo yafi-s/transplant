@@ -100,10 +100,13 @@ pub struct Back { pub end: u64, pub ip: u64, pub vec: Vec<u8>, pub gpr: Vec<u8>,
     pub clean: bool, pub next: u64, /// registers 0..16 whose upper half this function has settled. For the others the area says what was true when some earlier code left
     pub exact: u32, /// the program's flags are in the area
     pub flags: bool, /// and so is its MXCSR
-    pub mx: bool }
+    pub mx: bool, /// at its beginning, validity bytes that are out of date because they are about to be written again, and what they should say
+    pub ones: u32, pub zeros: u32, /// but for some it depends on the way the program has come
+    pub vague: bool }
 impl Back {
     /// Complete the state of a thread that stopped inside this stretch. On entry `c` holds the thread's real registers and the upper
     /// halves and masks from `area::unpack`; afterwards it holds the state before the original instruction.
+    /// This is for a thread that a memory access has stopped. For one that stands at the beginning, before anything has been borrowed, see `begin`.
     pub fn recover(&self, c: &mut Cpu, b: &[u8; USED]) {
         for h in self.homes.iter() { let v: [u8; 32] = c.z[h.reg as usize][..32].try_into().unwrap(); let (n, k) = h.place(); if k == 0 || b[V as usize + n] != 0 { c.z[n][32 * k..][..32].copy_from_slice(&v) } }
         for v in self.free.iter().chain(&self.vec) { c.z[*v as usize][..32].copy_from_slice(&b[SPILL as usize + 32 * *v as usize..][..32]) }
@@ -111,6 +114,10 @@ impl Back {
         if self.flags { c.rflags = c.rflags & !0xcd5 | u64::from_le_bytes(b[FLAGS as usize..][..8].try_into().unwrap()) & 0xcd5 }
         if self.mx { c.mxcsr = u32::from_le_bytes(b[MX as usize..][..4].try_into().unwrap()) }
         self.settle(c, b);
+    }
+    /// How to complete the state of a thread that has not begun with this instruction yet; the validity bytes come first. `None` if that cannot be known.
+    pub fn begin(&self, v: &mut [u8; 32]) -> Option<Back> {
+        if self.clean || self.vague { return None } for (n, x) in v.iter_mut().enumerate() { if self.ones >> n & 1 != 0 { *x = 1 } if self.zeros >> n & 1 != 0 { *x = 0 } } Some(Back { vec: vec![], gpr: vec![], flags: false, mx: false, ..self.clone() })
     }
     /// The opposite, for a thread that is about to continue here: `c` is the program's state, already written to the area by `area::pack`.
     /// Puts into the registers what the code expects to find in them.
@@ -279,6 +286,14 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     let reach: Vec<bool> = ins.iter().map(touches_memory).collect(); let watches = |j: usize| slow.contains_key(&j) || !matches!(ins[j].flow_control(), FlowControl::Next | FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch) || reach[j];
     let mut seen = vec![0u32; n]; let after_of = |seen: &Vec<u32>, j: usize| { let (s, out) = succ(j); if *out || s.is_empty() || matches!(ins[j].flow_control(), FlowControl::Next | FlowControl::ConditionalBranch) && ins.get(j + 1).map(|x| x.ip()) != Some(ins[j].next_ip()) { !0 } else { s.iter().fold(0, |a, k| a | seen[*k]) } };
     let mut ch = true; while ch { ch = false; for j in (0..n).rev() { let v = if watches(j) { !0 } else { after_of(&seen, j) & !(fx[j].wr | fx[j].clr) }; if v != seen[j] { seen[j] = v; ch = true } } } let note: Vec<u32> = (0..n).map(|j| after_of(&seen, j)).collect();
+    // Signals can stop the program between any two instructions, and there such a byte may be out of date. What it should say follows from the last
+    // change, unless that is not the same on all paths. For each register: might the byte be right, or a full write not noted, or an upper half that
+    // was cleared? (Coming in at an AVX-512 instruction, all bytes are 1 and all slots right.)
+    let mut last = vec![(0u32, 0u32, 0u32); n]; let mut ch = true; while ch { ch = false; for j in 0..n {
+        let mut a = if j == ei || pred[j].is_empty() { (!0u32, 0u32, 0u32) } else { (0, 0, 0) }; if assume == 0 && foreign(ins[j].code()) { a.1 = !0 }
+        for p in &pred[j] { let (f, w, l) = (fx[*p], note[*p], last[*p]); let c = f.wr | f.clr; let x = if is_call(*p) || slow.get(p) == Some(&true) { (!0, 0, 0) } else { (l.0 & !c | c & w, l.1 & !c | f.wr & !w, l.2 & !c | f.clr & !w) }; a = (a.0 | x.0, a.1 | x.1, a.2 | x.2) }
+        if a != last[j] { last[j] = a; ch = true } } }
+    let stale: Vec<(u32, u32, bool)> = (0..n).map(|j| { let (a, b, c) = last[j]; let old = live[j] & !seen[j]; (old & b & !a & !c, old & c & !a & !b, old & (a & b | b & c | a & c) != 0) }).collect();
     // What is known on every path: k1: the byte in memory is 1; m0: it is 0, or the slot itself is zero: so the supervisor leaves it when it has completed an
     // instruction after a fault. Either way a store can be skipped. k0: the upper half is zero.
     let know = |both: u32, assume: u32| -> (Vec<u32>, Vec<u32>, Vec<u32>) {
@@ -325,7 +340,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         let falls = !is_call(j) && !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let mut l = g.a.create_label(); starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut l)?; g.a.zero_bytes()?; leave.insert(j, l); g.restore_free()?; g.lows(after)?; g.a.jmp(i.next_ip())? }
     }
     let tail = g.a.instructions().len(); g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.restore_free()?; g.lows(m)?; g.a.jmp(t)? }
-    let mut copies: Vec<(CodeLabel, u64, u64)> = vec![]; let mut stale = g.a.create_label(); if loose { g.a.set_label(&mut same)?; copies = g.checker(ins, &mut stale)?; }
+    let mut copies: Vec<(CodeLabel, u64, u64)> = vec![]; let mut changed = g.a.create_label(); if loose { g.a.set_label(&mut same)?; copies = g.checker(ins, &mut changed)?; }
     let data = g.a.instructions().len(); recs.append(&mut g.recs); for (l, ..) in &copies { recs.push((*l, vec![0u8; 32])) } for (mut l, b) in recs { g.a.set_label(&mut l)?; g.a.db(&b)? }
     if met != *slow { return Ok((None, met)) } // the analysis was made for other assumptions
     let pool = (g.pool.base, g.pool.base + Pool::SIZE as u64); let mut raw = g.a.take_instructions(); let (mut starts, mut tail, mut data) = (starts, tail, data);
@@ -333,9 +348,9 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     let r = iced_x86::BlockEncoder::encode(64, iced_x86::InstructionBlock::new(&o.code, at), BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; let end = at + r.code_buffer.len() as u64;
     let place = |k: usize| r.new_instruction_offsets[k..].iter().find(|x| **x != u32::MAX).map_or(end, |x| at + *x as u64); let labels: HashMap<u64, u64> = o.code.iter().enumerate().filter(|(_, i)| i.ip() != 0).map(|(k, i)| (i.ip(), place(k))).collect();
     // A label's number is what the assembler gave the instruction it stands on as its address.
-    let namer = std::cell::RefCell::new(CodeAssembler::new(64)?); let find = |l: &CodeLabel| { let mut a = namer.borrow_mut(); a.jmp(*l).unwrap(); labels[&a.instructions().last().unwrap().near_branch_target()] }; for (ip, l) in &marks { out.map.insert(*ip, find(l)); } out.entry = find(&start); out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect(); if loose { out.copies = copies.iter().map(|(l, a, n)| (*a, *n, find(l))).collect(); out.sites = sites.iter().map(|(l, a)| (find(l), *a)).collect(); out.stale = vec![find(&stale)]; } out.free = o.free; out.homes = std::sync::Arc::new(o.homes); let freev: Vec<u8> = out.free.iter().map(|r| *r as u8).collect(); let none = std::sync::Arc::new(vec![]);
+    let namer = std::cell::RefCell::new(CodeAssembler::new(64)?); let find = |l: &CodeLabel| { let mut a = namer.borrow_mut(); a.jmp(*l).unwrap(); labels[&a.instructions().last().unwrap().near_branch_target()] }; for (ip, l) in &marks { out.map.insert(*ip, find(l)); } out.entry = find(&start); out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect(); if loose { out.copies = copies.iter().map(|(l, a, n)| (*a, *n, find(l))).collect(); out.sites = sites.iter().map(|(l, a)| (find(l), *a)).collect(); out.stale = vec![find(&changed)]; } out.free = o.free; out.homes = std::sync::Arc::new(o.homes); let freev: Vec<u8> = out.free.iter().map(|r| *r as u8).collect(); let none = std::sync::Arc::new(vec![]);
     for (k, g) in o.segments.iter().enumerate() { let j = g.ins; let from = place(g.first); let to = o.segments.get(k + 1).map_or(end, |x| place(x.first)); if from == to { continue } let next = match leave.get(&j) { Some(l) => find(l), None => marks.get(j + 1).map_or(end, |m| find(&m.1)) }; let b = &borrowed[j];
-        out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false } }); }
+        out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false, ones: stale[j].0, zeros: stale[j].1, vague: stale[j].2 } }); }
     if show() { let mut f = iced_x86::GasFormatter::new(); let mut t = String::new(); use iced_x86::Formatter; let mut j = 0; let mut seg = 0; eprintln!("--- {entry:#x} -> {at:#x}: free {:?} homes {:?} start {:#x}", out.free, out.homes, out.entry);
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
     out.code = r.code_buffer; Ok((Some(out), met))
@@ -441,7 +456,7 @@ impl Gen<'_> {
         Ok((rec, crate::soft::Record { ins: *i, shape: crate::interp::Shape::of(i) }.bytes()))
     }
     fn jcc(&mut self, i: &Instruction, l: CodeLabel) -> E {
-        use iced_x86::ConditionCode as C; let a = &mut self.a;
+        use iced_x86::ConditionCode as C; let a = &mut self.a; if matches!(i.code(), Code::Loop_rel8_64_ECX | Code::Loope_rel8_64_ECX | Code::Loopne_rel8_64_ECX) { return Err(opt::refuse("a loop that counts in ecx")) } // the assembler only knows the form with rcx
         match i.condition_code() { C::o => a.jo(l), C::no => a.jno(l), C::b => a.jb(l), C::ae => a.jae(l), C::e => a.je(l), C::ne => a.jne(l), C::be => a.jbe(l), C::a => a.ja(l), C::s => a.js(l), C::ns => a.jns(l), C::p => a.jp(l), C::np => a.jnp(l), C::l => a.jl(l), C::ge => a.jge(l), C::le => a.jle(l), C::g => a.jg(l),
             C::None => match i.mnemonic() { Mnemonic::Jrcxz => a.jrcxz(l), Mnemonic::Jecxz => a.jecxz(l), Mnemonic::Loop => a.loop_(l), Mnemonic::Loope => a.loope(l), _ => a.loopne(l) } }
     }

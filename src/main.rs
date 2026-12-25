@@ -26,6 +26,8 @@ fn run(a: &[String], verbose: bool) -> std::io::Result<i32> {
 fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     let dir = PathBuf::from(&a[0]); let extra = a.iter().skip_while(|s| *s != "--").skip(1); let tree = criu::pstree(&dir)?;
     let s = Command::new("criu").args(["restore", "--cpu-cap=none", "--leave-stopped", "-d", "-o", "wake.log", "-D"]).arg(&dir).args(extra).status()?; if !s.success() { return Err(std::io::Error::other("criu restore failed, see wake.log")) }
+    // CRIU brings zombies back as zombies. They cannot be traced, and there is nothing to do for them.
+    let dead = |p: i32| std::fs::read_to_string(format!("/proc/{p}/stat")).ok().and_then(|s| s.rsplit(") ").next().map(|x| x.starts_with(['Z', 'X']))).unwrap_or(true); let tree: Vec<_> = tree.into_iter().filter(|p| !dead(p.pid)).collect(); if tree.is_empty() { return Err(std::io::Error::other("nothing alive was restored")) }
     let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
     for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
