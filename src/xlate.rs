@@ -147,6 +147,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
     if !indirect { let mut pred = vec![vec![]; n]; for j in 0..n { for s in succ(j).0 { pred[s].push(j) } } let mut ch = true;
         while ch { ch = false; for j in 0..n { if j == ei { continue } let (mut a, mut b) = (!0u32, !0u32); if pred[j].is_empty() { (a, b) = (0, 0) }
             for p in &pred[j] { let (mut x1, mut x0) = (k1[*p], k0[*p]); let f = fx[*p]; x1 = (x1 | f.wr) & !f.clr; x0 = (x0 | f.clr) & !f.wr; if matches!(ins[*p].flow_control(), FlowControl::Call | FlowControl::IndirectCall) { (x1, x0) = (0, 0) } a &= x1; b &= x0 }
+                if needs_avx512(ins[j].code()) { b = 0 } // code may be entered here with any upper half
             if (a, b) != (k1[j], k0[j]) { (k1[j], k0[j]) = (a, b); ch = true } } } }
     // Leaving, LOW must be taken anew for registers this function has changed (`dirty`), and must be left alone for those it has not settled
     // (`exact`): there it is the only evidence that untranslated code cleared the upper half. A register that is changed on one path and

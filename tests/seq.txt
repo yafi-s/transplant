@@ -7,3 +7,5 @@ init=a20c793ddb6c start=20000000 side=1 f=00,0,0,0:c4e2d945dae8f62f0000c5f917a17
 init=ed62ab51a642 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:488d0500000000c3
 # vzeroupper did not clear bits 128..255 of the registers used as scratch
 init=eb7ac215e62b start=20001000 side=0 f=00,0,0,0:c3 f=10,0,0,0:62614540f1d3c5f87762925d8b9fe0c3
+# entered after a VEX write of the same register: the validity byte was taken to be 0 already
+init=c584f73241b4 start=20001006 side=0 f=00,0,0,0:c3 f=11,0,0,0:62926528b7dc62b1552f63df62e13ddbef8c8643feffffc3
