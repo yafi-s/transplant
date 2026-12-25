@@ -166,7 +166,8 @@ does so, it is \KernelUnrolled{} times. One of the loops, a filter, is written w
 \paragraph{Asking the library again.} Bash, Perl or Redis have no AVX-512 code of their own; what they use is in the C library. That library still contains
 the other versions of its string functions, and the small functions that choose between them, which look at a table of CPU features. After the restore, while the process stands still,
 \sys{} has it call all of them twice, once as things are and once with the table reduced to what this CPU has. Where the answers differ, a jump at the beginning of the first
-version leads to the second. Both do the same by contract, and the second is what a fresh start would use. One function is left alone: for fewer than 16 bytes close to the end of a page,
+version leads to the second. Both do the same by contract, and the second is what a fresh start would use, except for \ins{strstr}, for
+which glibc has a preference on Intel CPUs that we leave alone. One function is left alone: for fewer than 16 bytes close to the end of a page,
 \ins{memcmp} for AVX2 returns only the sign and the AVX-512 version the difference of two bytes. The standard allows either, but a program might print it. Threads that were frozen inside the first version finish it in its
 translation. This exchanges about forty functions, and programs that need nothing else run at about the speed of a fresh start. It works because the choice is made by a function
 without other inputs; NumPy and PyTorch keep theirs in private tables, and we translate what they chose.
