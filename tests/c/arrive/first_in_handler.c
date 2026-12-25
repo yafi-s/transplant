@@ -16,5 +16,5 @@ __attribute__((noinline)) long work(int x, int n) {
     ALL(NEW) for (int i = 0; i < n; i++) { ALL(STEP) } __m512i s = _mm512_setzero_si512(); ALL(SUM) return (unsigned)_mm512_reduce_add_epi32(s); }
 static void h(int s) { sink = work(77, 3); seen++; }
 int main() {
-    struct sigaction a = { .sa_handler = h }; sigaction(SIGALRM, &a, 0); struct itimerval t = { { 0, 3000 }, { 0, 3000 } }; setitimer(ITIMER_REAL, &t, 0); while (seen < 3) ;
+    struct sigaction a = { .sa_handler = h }; sigaction(SIGALRM, &a, 0); struct itimerval t = { { 0, 30000 }, { 0, 30000 } }; setitimer(ITIMER_REAL, &t, 0); while (seen < 3) ;
     int from = seen; unsigned long s = 0, x = 0; for (int k = 0; k < 20; k++) s = s * 31 + work(k, 3); long one = work(5, TIMES); while (seen < from + 25) x |= one ^ work(5, TIMES); t.it_value.tv_usec = t.it_interval.tv_usec = 0; setitimer(ITIMER_REAL, &t, 0); printf("%lx %lx\n", s, x); }
