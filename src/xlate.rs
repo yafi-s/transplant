@@ -345,7 +345,9 @@ fn bounded(ins: &[Instruction], fx: &[Fx], pred: &[Vec<usize>], ei: usize, is_ca
         use Mnemonic::*; let i = &ins[j]; let f = fx[j]; let kept = k & !(f.wr | f.clr | f.sse); if i.op_count() < 2 || i.op0_kind() != OpKind::Register || !i.op0_register().is_vector_register() { return kept } let d = 1u32 << i.op0_register().number();
         let is = |o: u32| i.op_kind(o) == OpKind::Register && i.op_register(o).is_vector_register() && k >> i.op_register(o).number() & 1 != 0; let good = match i.mnemonic() {
             Vpabsb => true, Vpsignb => i.op_count() == 3 && i.op2_kind() == OpKind::Register && i.op1_register() == i.op2_register(),
-            Vmovdqa | Vmovdqu | Vmovdqa32 | Vmovdqa64 | Vmovdqu8 | Vmovdqu16 | Vmovdqu32 | Vmovdqu64 | Vmovaps | Vmovups | Vmovapd | Vmovupd | Vpermq | Vpermpd | Vpshufd | Vpbroadcastd | Vpbroadcastq | Vextracti128 | Vextracti32x4 | Vextracti64x4 | Vextracti32x8 | Vextracti64x2 => is(1),
+            Vmovdqa | Vmovdqu | Vmovdqa32 | Vmovdqa64 | Vmovdqu8 | Vmovdqu16 | Vmovdqu32 | Vmovdqu64 | Vmovaps | Vmovups | Vmovapd | Vmovupd | Vpshufd | Vpbroadcastd | Vpbroadcastq | Vextracti128 | Vextracti32x4 | Vextracti64x4 | Vextracti32x8 | Vextracti64x2 => is(1),
+            // with the order in a register, that comes first and the data second
+            Vpermq | Vpermpd => is(if i.op_kind(2) == OpKind::Immediate8 { 1 } else { 2 }),
             Vpshufb => is(1), Vpand | Vpandd | Vpandq | Vpminub => is(1) || is(2), Vpunpcklbw | Vpunpckhbw | Vpunpcklwd | Vpunpckhwd | Vpunpckldq | Vpunpckhdq | Vpunpcklqdq | Vpunpckhqdq | Vinserti128 | Vinserti32x4 | Vinserti64x4 | Vshufi32x4 | Vshufi64x2 => is(1) && is(2), _ => false };
         kept | if good && i.encoding() != iced_x86::EncodingKind::Legacy && (i.op_mask() == Register::None || i.zeroing_masking() || k & d != 0) { d } else { 0 }
     };

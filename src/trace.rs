@@ -204,7 +204,7 @@ impl Tracer {
     /// Places in this code that code outside of it goes to.
     fn arrivals(&mut self, pid: i32, maps: &[elf::Map], m: &elf::Map, ins: &[iced_x86::Instruction]) -> Vec<u64> {
         let (lo, hi) = (ins[0].ip(), ins.last().unwrap().next_ip()); let Some((_, base)) = elf::module(maps, lo) else { return vec![] }; let Some(f) = self.spaces[&pid].funcs.get(&base).cloned() else { return vec![] };
-        if !self.spaces[&pid].cross.contains_key(&m.start) { let t0 = std::time::Instant::now(); let mut b = vec![0u8; (m.end - m.start) as usize]; let v = if Remote(pid).read(m.start, &mut b).is_ok() { f.crossings(&b, m.start) } else { vec![] }; self.spaces.get_mut(&pid).unwrap().cross.insert(m.start, std::sync::Arc::new(v)); self.timed("jumps between functions", t0) }
+        if !self.spaces[&pid].cross.contains_key(&m.start) { let t0 = std::time::Instant::now(); let v = f.crossings(m.start, m.end, |a, b| Remote(pid).read(a, b).is_ok()); self.spaces.get_mut(&pid).unwrap().cross.insert(m.start, std::sync::Arc::new(v)); self.timed("jumps between functions", t0) }
         let s = &self.spaces[&pid]; let c = &s.cross[&m.start]; let mut v: Vec<u64> = c[c.partition_point(|x| *x < lo)..c.partition_point(|x| *x < hi)].to_vec();
         // Short jumps only come from close by.
         let mut mem = Remote(pid); for near in [lo.wrapping_sub(1), hi, lo.wrapping_sub(17), hi + 16] { if let Some((a, z)) = f.containing(near).filter(|(a, z)| z - a <= 1 << 16) { if let Some(o) = whole(&mut mem, a, z, a, &s.stops) { v.extend(xlate::aims(o.iter()).into_iter().filter(|t| lo < *t && *t < hi)) } } } v
@@ -445,7 +445,7 @@ impl Tracer {
             let stops = self.spaces[&pid].stops.clone(); let mut extra = vec![]; for (a, c) in k.extra { if has(a) { m.write(a, &c).map_err(dead)?; extra.push((a, c)) } } let mut jumps = vec![];
             for mut u in k.units { if !has(u.at) || original(&mut m, &u.from, &stops) != Some(u.hash) { continue } m.write(u.at, &u.code).map_err(dead)?; let s = self.spaces.get_mut(&pid).unwrap(); s.map.extend(u.map.iter().copied()); s.back.extend(u.back.iter().map(|(a, b)| (*a, b.clone()))); let f = std::sync::Arc::new((u.free.clone(), u.homes.clone()));
                 for (a, (l, v, room)) in &u.side { s.side.insert(*a, (f.clone(), *l, if u.jumps.iter().any(|j| j.0 == *a) { 4 } else { 0 }, *v, *room)); } u.jumps.retain(|j| has(j.1) && !at.iter().any(|r| (j.0 + 1..j.0 + 5).contains(r))); jumps.extend(u.jumps.iter().copied()); s.kept.units.push(u); good += 1 }
-            self.spaces.get_mut(&pid).unwrap().kept.extra = extra; if good > 0 { self.equip(tid, pid)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = self.th[&tid].area.unwrap(); pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; later = jumps; }
+            { let s = self.spaces.get_mut(&pid).unwrap(); s.kept.extra = extra; s.kept.plain = k.plain; } if good > 0 { self.equip(tid, pid)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = self.th[&tid].area.unwrap(); pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; later = jumps; }
         }
         self.release(pid, held);
         self.stats.recalled += good; self.patch(tid, pid, &later)?; if self.verbose { eprintln!("transplant: {good} translations from earlier wakes in place after {:.1} ms", t0.elapsed().as_secs_f64() * 1e3) } Ok(())
@@ -480,10 +480,10 @@ impl Tracer {
     }
     /// Is there an AVX-512 instruction in the function around `at`? If so, does the function contain jumps whose targets are unknown?
     fn foreign_around(&mut self, pid: i32, at: u64, maps: &[elf::Map], seen: &mut HashMap<u64, Option<bool>>) -> Option<bool> {
-        let x = maps.iter().find(|x| x.exec && x.start <= at && at < x.end)?; let (_, base) = elf::module(maps, at)?; let mut m = Remote(pid);
+        let x = maps.iter().find(|x| x.exec && x.start <= at && at < x.end)?; let (_, base) = elf::module(maps, at)?; let mut m = Remote(pid); if self.spaces.get(&pid).is_some_and(|s| s.kept.plain.iter().any(|r| r.0 <= at && at < r.1)) { return None }
         if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let t0 = std::time::Instant::now(); let f = elf::Functions::of(&mut m, base, &x.name); self.timed("function table", t0); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); }
-        let s = &self.spaces[&pid]; let (lo, hi) = s.funcs[&base].containing(at)?; if hi - lo > 1 << 20 { return None } if let Some(k) = seen.get(&lo) { return *k }
-        let v = whole(&mut m, lo, hi, at, &s.stops).filter(|v| v.iter().any(|i| foreign(i.code()))).map(|v| v.iter().any(|i| i.flow_control() == iced_x86::FlowControl::IndirectBranch)); seen.insert(lo, v); v
+        let s = self.spaces.get_mut(&pid).unwrap(); let Some((lo, hi)) = s.funcs[&base].containing(at) else { s.kept.plain.push((at, at + 1)); return None }; if hi - lo > 1 << 20 { return None } if let Some(k) = seen.get(&lo) { return *k }
+        let v = whole(&mut m, lo, hi, at, &s.stops).filter(|v| v.iter().any(|i| foreign(i.code()))).map(|v| v.iter().any(|i| i.flow_control() == iced_x86::FlowControl::IndirectBranch)); if v.is_none() { s.kept.plain.push((lo, hi)); self.note() } seen.insert(lo, v); v
     }
     /// Look at where one running thread is.
     fn sample(&mut self) {

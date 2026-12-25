@@ -43,3 +43,5 @@ init=706875d1784f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0
 init=2bdaa0cf027f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0000c3 f=10,1,2,0:c5f9918715080000b81b100020ffe062927d2a1cf0e8e60f00009090e900000000c3 f=11,0,0,0:c3
 # The test took the flags of the last pass for a fault in the first one (VEX vcvtps2ph in a loop)
 init=8ee5776b4878 start=20001000 side=0 soft=0 tails=1 mend=1 f=00,0,0,0:c3 f=11,0,0,0:62f2cd0872f641bf0200000090e8ee2f000041ffcf0f85f1ffffffc3 f=10,0,0,0:c3 f=00,0,0,0:c3 f=11,0,0,0:488d963bf8ffffc4e3791dbac0ffffffdfc3
+# vpermq with the order in a register: bounded order, unbounded data
+init=58846b172b22 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:62617e486f76e462227d44929cf700080000627125c5ef8f0000000062427d081cfc62d2852036ec62c2554850f9c3
