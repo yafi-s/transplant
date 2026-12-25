@@ -1,2 +1,2 @@
-{ "note": "torch_tf and in_handler between machines with AVX-512: the snapshots of run 51749962414, which hold cpuinfo.img, now on every machine, because chance paired no AMD snapshot of torch_tf with an Intel machine. transplant is told nothing",
-  "reuse_run": "51749962414", "programs": ["torch_tf", "in_handler"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }
+{ "note": "the candidate dev/rc on what went wrong at f622d90: in_handler between CPUs with other register layouts, regs_vex, java. New snapshots, every machine, transplant beside plain CRIU, told nothing",
+  "tool": "dev/rc", "programs": ["in_handler", "regs_vex", "java"], "snapshots": 2, "machines_per_program": 4, "every_machine": true, "window": 15, "fresh": false, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }

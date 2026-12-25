@@ -19,6 +19,8 @@ prints the tables in the run's summary. If no machine without AVX-512 turns up a
 | `control_methods` | methods for the machines with AVX-512 (`criu`) |
 | `methods` | any of `criu`, `transplant`, `transplant+trap`, `transplant+soft`, `dravx`; `transplant@COMMIT` is an older build |
 | `reuse_run` | number of an earlier run whose snapshots are woken again, with the tool of the commit that is pushed |
+| `tool` | commit or branch of the tool; default: the commit that is pushed |
+| `fresh` | `false`: no fresh starts, so no speeds |
 | `repeat` | wake every snapshot this many times |
 | `window` | seconds a woken program is watched (30) |
 | `only`, `every_machine` | restrict to snapshots like `snap-7/torch_tf/1`; do not share the work but give all of it to every machine |

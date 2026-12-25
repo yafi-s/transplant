@@ -163,7 +163,7 @@ Their results are in [`RESULTS.md`](RESULTS.md).
   They are listed as refused there, and say nothing about the tool. The script now waits.
 - `llama` uses AMX on Intel CPUs that have it, and such a process does not survive CRIU even between two of those machines (51735888117). `llama` stays as it is.
   `llama_avx512`, the same program without the AMX library, was added so that the comparison does not depend only on which CPU we were given.
-- First wakes are made without `transplant.cache`. Second wakes with it have a table of their own.
+- First wakes are made after deleting every `transplant-*.cache` beside the snapshot. Second wakes use the one the first left and have a table of their own.
 - `in_handler` was added for the reason given above.
 - `throw` converted negative numbers to an unsigned type, which C++ leaves undefined; a fresh start with AVX2 differed from line 62 on. Repaired before the full run.
 - `java` stays as it is. Frozen on a Xeon 6975P-C it dies on EPYC CPUs, with AVX-512 or without, because the virtual machine chose the instruction `serialize` at its start

@@ -12,7 +12,7 @@ def read(p, d=b""):
         with open(p, "rb") as f: return f.read()
     except OSError: return d
 def host():
-    c = read("/proc/cpuinfo").decode(); return dict(cpu=re.search(r"model name\s*: (.*)", c)[1].strip(), avx512="avx512f" in c, kernel=os.uname().release, flags=re.search(r"flags\s*: (.*)", c)[1])
+    c = read("/proc/cpuinfo").decode(); x = subprocess.run(["/tmp/xsave"], capture_output=True, text=True).stdout.splitlines() if os.path.exists("/tmp/xsave") else None; return dict(xsave=x, cpu=re.search(r"model name\s*: (.*)", c)[1].strip(), avx512="avx512f" in c, kernel=os.uname().release, flags=re.search(r"flags\s*: (.*)", c)[1])
 def stat(pid):
     s = read(f"/proc/{pid}/stat").decode(errors="replace"); return s.rsplit(")", 1)[1].split() if s else None
 def members(sid): return [int(p) for p in os.listdir("/proc") if p.isdigit() and (s := stat(p)) and int(s[3]) == sid and s[0] not in "ZX"]
@@ -52,6 +52,19 @@ def fields(b):
     return o
 def rip(core):
     b = read(core); f = lambda m, n: next(v for k, v in m if k == n); e = fields(b[12:12 + struct.unpack_from("<I", b, 8)[0]]); return f(fields(f(fields(f(e, 2)), 2)), 17)
+def frames(img, tid):
+    """Signal frames on the thread's stack: the kernel marks the register area in them with a magic number, its size and the parts it holds."""
+    b = read(f"{img}/core-{tid}.img"); f = lambda m, n: next(v for k, v in m if k == n); sp = f(fields(f(fields(f(fields(b[12:12 + struct.unpack_from("<I", b, 8)[0]]), 2)), 2)), 20); o = []
+    try:
+        with open(f"/proc/{tid}/mem", "rb", 0) as m:
+            m.seek(sp); s = b""
+            while len(s) < 1 << 18 and (x := m.read(4096)): s += x
+    except OSError: pass
+    p = s.find(b"\x53\x58\x50\x46")
+    while p >= 0:
+        if p >= 464 and len(s) > p + 72: _, ext, feat, size = struct.unpack_from("<IIQI", s, p); o.append(dict(at=hex(sp + p - 464), extended_size=ext, xfeatures=hex(feat), xstate_size=size, xstate_bv=hex(struct.unpack_from("<Q", s, p + 48)[0]), xcomp_bv=hex(struct.unpack_from("<Q", s, p + 56)[0])))
+        p = s.find(b"\x53\x58\x50\x46", p + 4)
+    return o[:4]
 def where(img):
     """For each thread: is the next instruction AVX-512, or is there one among the next 16 in a straight line?"""
     import capstone
@@ -67,7 +80,7 @@ def where(img):
         r.append(k)
     # SIGALRM is blocked while its handler runs: that is how `in_handler` shows where it was stopped.
     alarm = sum(int(re.search(rb"SigBlk:\s*(\w+)", read(f"/proc/{os.path.basename(c)[5:-4]}/status") or b"SigBlk: 0")[1], 16) >> 13 & 1 for c in glob.glob(f"{img}/core-*.img"))
-    return dict(threads=len(r), at=r.count("at"), near=r.count("near"), alarm_blocked=alarm)
+    return dict(threads=len(r), at=r.count("at"), near=r.count("near"), alarm_blocked=alarm, frames=[x for c in glob.glob(f"{img}/core-*.img") for x in frames(img, os.path.basename(c)[5:-4])][:8])
 def hook(live, snap):
     if os.environ.get("CRTOOLS_SCRIPT_ACTION") != "post-dump": return   # every process is still stopped at this point
     shutil.rmtree(f"{snap}/live", ignore_errors=True); subprocess.run(["cp", "-a", live, f"{snap}/live"], check=True)
@@ -128,37 +141,34 @@ def start_up(seen, got, off, before, end):
     first = next(t for t, n in zip(T, L) if n > 0); a = before + (end - before) * 2 / 3; steady = (at(end) - at(a)) / (end - a) if end > a else 0.0; w = max(1.0, 10 / steady) if steady else None
     to90 = next((t for t in [first] + [x for x in T if x > first] if t + w <= end and at(t + w) - at(t) >= 0.9 * steady * w), None) if steady else None
     return dict(first_line=round(first, 3), to_90=round(to90, 3) if to90 is not None else None, steady=round(steady, 2), per_half_second=[at(before + i / 2 + 0.5) - at(before + i / 2) for i in range(int((end - before) * 2))])
-def attach(method, pids, log):
-    """Attach a rival to stopped processes. It gets 10 s with them stopped; then they are let go while it is still attaching, if need be."""
+def attach(method, pids, log, how="stopped"):
+    """Attach a rival to the restored processes before they execute anything. `stopped`: they are stopped by SIGSTOP meanwhile, as CRIU leaves them, and go on afterwards. That is
+    enough for SDE. DynamoRIO cannot attach to a process stopped like that, so for it (`frozen`) they are put into a frozen cgroup and SIGSTOP is lifted; when the
+    cgroup thaws, the attaching tool's own stop comes first."""
+    g = "/sys/fs/cgroup/rival"
+    if how == "frozen":
+        os.makedirs(g, exist_ok=True); open(f"{g}/cgroup.freeze", "w").write("0")
+        for p in pids: open(f"{g}/cgroup.procs", "w").write(str(p))
+        open(f"{g}/cgroup.freeze", "w").write("1"); t = time.time()
+        while "frozen 1" not in read(f"{g}/cgroup.events").decode() and time.time() - t < 5: time.sleep(0.01)
+        for p in pids: os.kill(p, signal.SIGCONT)
     ps = [subprocess.Popen([SDE, "-future", "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-verbose", "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
-    while time.time() - t < 10 and any(q.poll() is None for q in ps): time.sleep(0.1)
-    r = dict(attach_exit=[q.poll() for q in ps], attach_seconds=round(time.time() - t, 1))
-    for p in pids:
-        try: os.kill(p, signal.SIGCONT)
-        except OSError: pass
+    if how == "frozen": time.sleep(0.5); open(f"{g}/cgroup.freeze", "w").write("0")   # by now its PTRACE_ATTACH is pending; it is seen before any instruction of the program
+    while time.time() - t < 10 and any(q.poll() is None for q in ps):
+        if how == "frozen" and time.time() - t > 3: break   # Dr.avx stays until the program ends
+        time.sleep(0.1)
+    r = dict(attach_how=how, attach_exit=[q.poll() for q in ps], attach_seconds=round(time.time() - t, 1))
+    if how == "stopped":
+        for p in pids:
+            try: os.kill(p, signal.SIGCONT)
+            except OSError: pass
     return ps, r
-def states(sid, tool):
-    """What every thread of a hung tree is doing, seen twice, half a second apart. `syscall` ends with stack pointer and instruction pointer."""
-    def at(ip, pid):
-        for l in read(f"/proc/{pid}/maps").decode(errors="replace").splitlines():
-            a, b = (int(x, 16) for x in l.split()[0].split("-"))
-            if a <= ip < b: return f"{l.split()[5] if len(l.split()) > 5 else 'anonymous'} {l.split()[1]}+{ip - a + int(l.split()[2], 16):#x}"
-    def look():
-        o = []
-        for pid in members(sid) + ([tool.pid] if tool else []):
-            for t in sorted(os.listdir(f"/proc/{pid}/task"), key=int):
-                b = f"/proc/{pid}/task/{t}"; q = read(b + "/syscall").decode().split(); st = read(b + "/status").decode(); v = lambda k: re.search(k + r":\s*(.*)", st); ip = int(q[-1], 16) if len(q) > 2 else None; x = (read(b + "/stat").decode().rsplit(")", 1)[1].split() or [""] * 20)
-                o.append(dict(pid=pid, tid=int(t), name=read(b + "/comm").decode().strip(), state=v("State")[1], tracer=v("TracerPid")[1], wchan=read(b + "/wchan").decode(), syscall=" ".join(q), ip=hex(ip) if ip else None, at=at(ip, pid) if ip else None, pending=v("SigPnd")[1], blocked=v("SigBlk")[1], cpu_ticks=int(x[11]) + int(x[12])))
-        return o
-    try: a = look(); time.sleep(0.5); return [a, look()]
-    except Exception as e: return repr(e)
 def tail(s, n=1200): return s[-n:].decode(errors="replace")
 QUIET = "(output of Intel SDE is not published)"
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
     if method.startswith("transplant") and "+cached" not in method:   # the first wake of a snapshot; "+cached" is a later one, with the translations kept beside it
-        try: os.unlink(f"{img}/transplant.cache")
-        except OSError: pass
+        for f in glob.glob(f"{img}/transplant*.cache"): os.unlink(f)
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
     if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program, +soft translates nothing
         tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x not in ("cached", "source")}, **({"TRANSPLANT_SOURCE": "intel" if "intel" in m["src"].lower() else "amd"} if "+source" in method else {})}, start_new_session=True)
@@ -166,7 +176,7 @@ def wake1(p, m, s, truth, method):
         restored = b"transplant: woke" in read(log.name)
     else:
         c = subprocess.run(["criu", "restore", "-D", img, "-o", "restore.log", "--cpu-cap=none", "-d"] + CRIU + ([] if method == "criu" else ["--leave-stopped"]), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120); restored = c.returncode == 0
-        if restored and method != "criu": ps, a = attach(method, members(pid), log); r.update(a); extra = ps
+        if restored and method != "criu": ps, a = attach(method, members(pid), log, "frozen" if method == "dravx" else "stopped"); r.update(a); extra = ps
     r["restore_seconds"] = round(time.time() - t0, 2)
     if not restored:
         e = [l for f in ("restore.log", "wake.log") for l in read(f"{img}/{f}").decode(errors="replace").splitlines() if "Error" in l][:4]; kill(pid); r.update(result="restore_failed", error=e, tool=tail(read(log.name))); return r
@@ -193,9 +203,9 @@ def wake1(p, m, s, truth, method):
     if tool:
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
         r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
-        x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
+        r["cache"] = sorted((os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f"{img}/transplant*.cache")); x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
     if method == "sde": r["tool"] = QUIET
-    elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
+    elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 9000 if method.startswith("transplant") else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
@@ -228,7 +238,7 @@ def wake(snaps, o, methods, names):
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)
                     if method in ("sde", "dravx") and m["snap"] == 0: scratch(o, p, truth, src, m["src"], method)
-                    if method == "transplant" and "criu" in group: fresh(o, p, truth, src, m["src"], pair=m["snap"])   # alternating: wake, fresh start, wake, ...
+                    if method == "transplant" and "criu" in group and os.environ.get("EVAL_FRESH") != "0": fresh(o, p, truth, src, m["src"], pair=m["snap"])   # alternating: wake, fresh start, wake, ...
             shutil.rmtree(d, ignore_errors=True)
 def selftest(o, methods):
     """On this machine: does the tool run an AVX-512 program that it starts itself, and can it attach to an ordinary running or stopped process?"""
@@ -241,14 +251,14 @@ def selftest(o, methods):
                 c = launch(dict(BY["np_blas"], env={**env, "LD_LIBRARY_PATH": ""}), live, t + cmd)
                 time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
                 out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None, tool=QUIET if t and t[0] == SDE else tail(read(f"{live}/err"), 1500))
-        for stopped in (False, True):
+        for how in ("running", "stopped", "frozen"):
             c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
-            if stopped: os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
-            ps, a = attach(method, [c.pid], log); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = c.poll() is None; more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
+            if how != "running": os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
+            ps, a = attach(method, [c.pid], log, how); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = c.poll() is None; more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
             for q in ps:
                 try: os.killpg(q.pid, signal.SIGKILL)
                 except OSError: pass
-            out(o, "selftest", method=method, test="attaches to bash, " + ("stopped" if stopped else "running"), alive=up, more_output=more, tool_mapped=mapped, tool=QUIET if method == "sde" else tail(read(log.name), 3000), **a)
+            out(o, "selftest", method=method, test="attaches to bash, " + how, alive=up, more_output=more, tool_mapped=mapped, tool=QUIET if method == "sde" else tail(read(log.name), 3000), **a)
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "hook": hook(a[1], a[2])
