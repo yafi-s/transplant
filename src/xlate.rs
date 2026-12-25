@@ -577,11 +577,6 @@ impl Gen<'_> {
                 for h in [1usize, 0] { let o = if h == 0 { 1 } else { 2 }; let a = self.reg(i, o, 0, t[0])?; let b = self.src(i, o, 1).unwrap(); let l = f >> (4 * h); let sel = (l & 3) | (l >> 2 & 3) << 4; self.i(match b { Src::R(r) => Instruction::with4(Code::VEX_Vperm2i128_ymm_ymm_ymmm256_imm8, t[1], a, r, sel), Src::M(q) => Instruction::with4(Code::VEX_Vperm2i128_ymm_ymm_ymmm256_imm8, t[1], a, q, sel) })?;
                     if h == 1 { self.st(gs(BUF), t[1])? } else { self.hold(i, 0, t[1], es, t[2])?; self.ld(t[1], gs(BUF))?; self.hold(i, 1, t[1], es, t[2])? } } Ok(true)
             }
-            Valignd | Valignq => {
-                let es = if m == Valignq { 8usize } else { 4 }; if i.is_broadcast() || (masked && i.op_kind(2) == OpKind::Memory) { return Ok(false) } let t = self.take(i, 3)?; let n = i.immediate8() as usize & (vl / es - 1); let step = vl.min(32) as i64;
-                for (o, base) in [(2, 0), (1, vl as i64)] { for h in 0..halves { let r = self.reg(i, o, h, t[0])?; self.st(gs(BUF + base + step * h as i64), r)? } }
-                for h in 0..halves { self.ld(t[0], gs(BUF + (n * es) as i64 + 32 * h as i64))?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } self.hold(i, h, t[0], es, t[1])? } Ok(true)
-            }
             Vextractf32x4 | Vextractf64x2 | Vextracti32x4 | Vextracti64x2 | Vextractf32x8 | Vextractf64x4 | Vextracti32x8 | Vextracti64x4 => {
                 let es = if nm.contains("64x") { 8 } else { 4 }; let wide = nm.ends_with("x8") || nm.ends_with("64x4"); let n = i.immediate8() as usize; let s = i.op1_register(); let r = s.number(); let t = self.take(i, 3)?; if masked && i.op0_kind() == OpKind::Memory { return Ok(false) }
                 let (h, lane) = if wide { (n & 1, 0) } else { let n = n & if s.is_zmm() { 3 } else { 1 }; (n / 2, n % 2) };
