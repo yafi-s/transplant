@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env: { HWTEST_SEED: '${{ github.run_id }}${{ matrix.i }}' } # new inputs every time; the log prints it for a rerun
-    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5] } }
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4] } }
     steps:
       - uses: actions/checkout@v4
       - id: cpu
@@ -20,6 +20,10 @@ jobs:
           ./target/release/hwtest 2000 > res/hwtest.jsonl; python3 tools/hwsummary.py res/hwtest.jsonl | tee -a $GITHUB_STEP_SUMMARY
           echo '--- operands across an inaccessible page: do hardware and model fault alike?' | tee -a $GITHUB_STEP_SUMMARY
           HWTEST_FAULTS=1 ./target/release/hwtest 600 > res/faults.jsonl; python3 tools/hwsummary.py res/faults.jsonl | tee -a $GITHUB_STEP_SUMMARY
+          echo '--- the translation instead of the CPU, compared with the model' | tee -a $GITHUB_STEP_SUMMARY
+          HWTEST_JIT=1 ./target/release/hwtest 2000 > res/jit.jsonl; python3 tools/hwsummary.py res/jit.jsonl | tee -a $GITHUB_STEP_SUMMARY
+          HWTEST_JIT=1 HWTEST_FAULTS=1 ./target/release/hwtest 600 > res/jitfaults.jsonl; python3 tools/hwsummary.py res/jitfaults.jsonl | tee -a $GITHUB_STEP_SUMMARY
+          grep -h '"WRONG"' res/*.jsonl | cut -c1-1200 || true
       - if: steps.cpu.outputs.ok
         uses: actions/upload-artifact@v4
         with: { name: 'hw-${{ matrix.i }}', path: res, retention-days: 30 }
