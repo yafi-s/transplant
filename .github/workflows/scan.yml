@@ -1,6 +1,6 @@
 name: scan
 # Which programs and libraries contain instructions whose results differ between AMD and Intel? See eval/scan/.
-on: { push: { paths: ['eval/scan/**', '.github/workflows/scan.yml'] } }
+on: { push: { branches: ['dev/eval'], paths: ['eval/scan/**'] } }
 permissions: { contents: read, actions: read }
 env: { GH_TOKEN: '${{ github.token }}' }
 jobs:

@@ -42,3 +42,8 @@ the program's archive at `/`, copy `snapN/live` over `/opt/t/run/PROGRAM/live`, 
 | `ticket.py`, `plan.py` | how machines register and share the work |
 | `rivals.sh` | unpacks Dr.avx, which `build_dravx.sh` builds on Ubuntu 20.04 with GCC 9.4. Intel SDE is written in but switched off: its licence has an indemnity clause that everyone must decide on for themselves. To use it: `gh workflow run eval.yml -f sde=true -f request=sde` |
 | `table.py` | tables from the records |
+
+## The registered run
+
+[`full.py`](full.py) writes the request of each step and explains them; [`save.sh`](save.sh) keeps the records of a finished run; [`generate.py`](generate.py) turns them into the section of
+[`RESULTS.md`](RESULTS.md) and into `paper/eval-numbers.tex`. No number is copied by hand.

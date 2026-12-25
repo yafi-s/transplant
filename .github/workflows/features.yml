@@ -1,6 +1,6 @@
 name: features
 # How far beyond AVX-512 does the problem go? See eval/scan/features.sh.
-on: { push: { paths: ['eval/scan/features.sh', '.github/workflows/features.yml'] } }
+on: { push: { branches: ['dev/eval'], paths: ['eval/scan/features.sh'] } }
 permissions: { contents: read, actions: read }
 env: { GH_TOKEN: '${{ github.token }}' }
 jobs:

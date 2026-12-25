@@ -172,7 +172,10 @@ Their results are in [`RESULTS.md`](RESULTS.md).
 - Dr.avx is built on Ubuntu 20.04 with GCC 9.4. Built with newer compilers it crashes when it starts `/bin/true`. On the kernel of the `ubuntu-24.04` machines neither it nor the
   official DynamoRIO 11.3 can attach to any process; on `ubuntu-22.04` both can attach to simple ones. Its wakes are therefore made in a run of their own on `ubuntu-22.04`, with
   `criu` and `transplant` beside it on the same snapshots.
-- To find enough machines without AVX-512, the wakes are split into two runs that share the work (`part`). Both together are the registered run.
+- To find enough machines without AVX-512, the wakes are split into two runs that share the work (`part`). Both together are the registered run. The second half starts when the first has only its long jobs left,
+  because at most 20 jobs run at a time and machines that register late get no work. [`full.py`](full.py) writes the request of every step, all with the same commit of the tool.
+- Dr.avx and Intel SDE run beside repeated wakes with `criu` and `transplant`. These repeats are shown next to the rival and are not added to the main numbers. [`generate.py`](generate.py) enforces that.
+- Dr.avx cannot attach to a process stopped with SIGSTOP, as our script left it (run 51748540480). The restored processes are now held in a frozen control group while it attaches.
 - `in_handler` is expected to fail under plain CRIU from AMD to Intel, both with AVX-512: in the third pilot 5 of 5 controls did, when frozen inside the handler. Controls of this program
   are therefore reported by direction.
 - `torch_tf`, `in_handler` and, as a diagnostic, `torch_ops` get a run of their own between machines with AVX-512: snapshots with `cpuinfo.img`, transplant without any hint, plain CRIU beside it.

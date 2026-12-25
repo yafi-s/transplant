@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""table.py RESULTS_DIR    Markdown tables from the raw records. Nothing is dropped: whatever has no result is listed at the end."""
+"""table.py RESULTS_DIR...    Markdown tables from the raw records, of one run or of several that share the same snapshots. Nothing is dropped: whatever has no
+result is listed at the end. With EVAL_JSON=FILE the numbers behind the tables are written there too, for generate.py."""
 import collections, glob, json, math, os, statistics as S, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from programs import ALL
-D = sys.argv[1]; rows, fresh, skipped, selft, hosts = [], [], [], [], {}
+RUNS = sys.argv[1:]; DIRS = [d for D in RUNS for d in sorted(glob.glob(f"{D}/*/"))]; rid = lambda d: (os.path.basename(os.path.dirname(d[:-1])) + "/" if len(RUNS) > 1 else "") + os.path.basename(d[:-1]); rows, fresh, skipped, selft, hosts = [], [], [], [], {}
 def lines(p): return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
-cap = {json.dumps(r, sort_keys=True): r for f in glob.glob(f"{D}/*/capture.jsonl") + glob.glob(f"{D}/capture.jsonl") for r in lines(f)}.values()
-for d in sorted(glob.glob(f"{D}/*/")):
+cap = {json.dumps(r, sort_keys=True): r for D in RUNS for f in glob.glob(f"{D}/*/capture.jsonl") + glob.glob(f"{D}/capture.jsonl") for r in lines(f)}.values()
+for d in DIRS:
     if not os.path.exists(d + "host.json"): continue
     h = json.load(open(d + "host.json")); hosts[d] = h
-    for n, l in (("wake", rows), ("fresh", fresh), ("skipped", skipped), ("selftest", selft)): l += [dict(r, host=h["cpu"], a512=h["avx512"], res=os.path.basename(d[:-1])) for r in lines(f"{d}{n}.jsonl")]
+    for n, l in (("wake", rows), ("fresh", fresh), ("skipped", skipped), ("selftest", selft)): l += [dict(r, host=h["cpu"], a512=h["avx512"], res=rid(d)) for r in lines(f"{d}{n}.jsonl")]
 def wilson(k, n):
     if not n: return "-"
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
@@ -20,7 +21,7 @@ def tool():
     """The commit the tool was built from, and the last commit of main with the same src/, if git can tell."""
     import subprocess
     git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip(); o = []
-    for c in sorted({open(f).read().strip() for f in glob.glob(f"{D}/*/commit")}):
+    for c in sorted({open(f).read().strip() for d in DIRS for f in glob.glob(f"{d}commit")}):
         t = git("rev-parse", f"{c}:src"); m = next((x for x in git("log", "--first-parent", "--format=%h", "-400", git("merge-base", c, "origin/main") or c).split() if git("rev-parse", f"{x}:src") == t), None) if t else None; o.append(f"{c[:7]}" + (f", src/ as in main at {m}" if m else ""))
     return "; ".join(o) or "unknown"
 print(f"Tool: {tool()}. Woken on: {', '.join(sorted({r['host'] for r in T})) or 'no machine without AVX-512'}. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.\n")
@@ -98,7 +99,7 @@ print("\n## How the other tools failed (most common last words)\n")
 for m in [m for m in methods if not m.startswith("transplant")]:
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
-sc = [dict(r, res=os.path.basename(d[:-1])) for d in sorted(glob.glob(f"{D}/*/")) for r in lines(d + "scratch.jsonl")]
+sc = [dict(r, res=rid(d)) for d in DIRS for r in lines(d + "scratch.jsonl")]
 if sc:
     print("\n## Programs started from scratch by the other tools\n\nSpeed: steady lines per second divided by those of the same program woken by transplant on the same machine.\n\n| Program | Tool | Runs | Alive | Prints what the original printed | Lines compared | Lines/s | Speed against transplant |\n|---|---|---:|---:|---:|---:|---:|---:|")
     for k in sorted({(r["prog"], r["method"]) for r in sc}):
@@ -112,3 +113,19 @@ print("\n## Not captured, not woken\n"); [print(f"- {json.dumps(r)}") for r in l
 seen = {(r["artifact"], r["prog"], r["snap"], r["method"]) for r in T}
 for r in skipped: print(f"- time limit: {r['src']}/{r['prog']} {r['methods']} on {r['res']}")
 print("\nMachines: " + "; ".join(f"{a} ({'AVX-512' if b else 'no AVX-512'}) x{v}" for (a, b), v in collections.Counter((h["cpu"], h["avx512"]) for h in hosts.values()).items()))
+if os.environ.get("EVAL_JSON"):
+    P = lambda l: [sum(r["result"] == "identical" for r in l), len(l)]; tally = lambda m, ok: P([r for r in T if r["method"] == m and ok(r["prog"])]); prog = {}
+    fp = {(f["res"], f.get("artifact"), f["prog"], f.get("pair")): f["rate"] for f in fresh if f["alive"]}
+    for p in ALL:
+        n = p["name"]; w = [r for r in T if r["method"] == "transplant" and r["prog"] == n]; v = [r["late_rate"] / b for r in w if r["result"] == "identical" and r.get("late_rate") is not None and (b := fp.get((r["res"], r["artifact"], n, r["snap"])))]
+        if not w and not any(r["prog"] == n for r in cap): continue
+        k = [r["start_up"] for r in w if r["result"] == "identical" and r.get("start_up")]; c = [r for r in T if r["method"] == "transplant+cached" and r["prog"] == n]; g = [f["start_up"] for f in fresh if f["prog"] == n and not f["a512"] and f["alive"] and f.get("start_up")]; first = lambda l: med([x["first_line"] for x in l if x.get("first_line") is not None])
+        prog[n] = dict(constructed=p["constructed"], what=p["what"], snapshots=sum(bool(r.get("ok")) and r["prog"] == n for r in cap), outcomes=dict(collections.Counter(r["result"] for r in w)), criu=P([r for r in T if r["method"] == "criu" and r["prog"] == n]), control=P([r for r in C if r["prog"] == n]), cached=P(c), lines=[min((r.get("good_lines", 0) for r in w), default=0), med([r.get("good_lines", 0) for r in w])],
+                       speed=[med(v), min(v), max(v), len(v)] if v else None, first_line=dict(woken=first(k), again=first([r["start_up"] for r in c if r["result"] == "identical"]), fresh=first(g)), traps=med([r["stats"]["traps"] for r in w if r.get("stats")]), traps_again=med([r["stats"]["traps"] for r in c if r.get("stats")]))
+    vend = lambda c: "AMD" if "AMD" in c else "Intel"; moves = {}
+    for r in rows:
+        if r["a512"]: x = moves.setdefault(r["prog"] + ("" if r["prog"] != "in_handler" else " frozen inside" if r["where"].get("alarm_blocked") else " frozen outside"), {}).setdefault(f"{vend(r['src'])} to {vend(r['host'])}", {}).setdefault(r["method"], [0, 0]); x[0] += r["result"] == "identical"; x[1] += 1
+    names = {k: [n for n, q in prog.items() if q["constructed"] == (k == "constructed")] for k in ("real", "constructed")}; sp = [q["speed"][0] for q in prog.values() if q["speed"] and not q["constructed"]]
+    json.dump(dict(tool=tool(), targets=sorted({r["host"] for r in T}), sources=sorted({r["src"] for r in cap if r.get("src")}), machines=len({r["res"] for r in T}), window=sorted({h.get("window") for h in hosts.values()}, key=str), methods={m: {k: tally(m, lambda n: n in names[k]) for k in names} for m in methods}, control={k: P([r for r in C if r["prog"] in names[k]]) for k in names},
+                   snapshots={k: sum(bool(r.get("ok")) and r["prog"] in names[k] for r in cap) for k in names}, not_captured=[r for r in cap if r.get("error")], skipped=len(skipped), moves=moves, repeats=len(rows) - len({(r['artifact'], r['prog'], r['snap'], r['method'], r['a512']) for r in rows}), geomean=math.exp(sum(map(math.log, sp)) / len(sp)) if sp else None, geomean_of=len(sp), programs=prog,
+                   scratch=[{k: r.get(k) for k in ("prog", "method", "alive", "rate", "lines_checked", "same_as_truth")} for r in sc]), open(os.environ["EVAL_JSON"], "w"), indent=1)
