@@ -49,6 +49,8 @@ pub fn restorers(dir: &Path, pid: i32) -> Vec<u64> {
 /// Vendor of the CPU the program was frozen on, as `approx` numbers them. 0 if the images do not tell.
 pub fn vendor(dir: &Path) -> u8 { (|| { let e = entries(&dir.join("cpuinfo.img")).ok()?; let f = fields(e.first()?)?; Some(match int(&fields(msg(&f, 1)?)?, 1)? { 1 => crate::approx::INTEL, 2 => crate::approx::AMD, _ => 0 }) })().unwrap_or(0) }
 
+/// Where one thread stood when it was frozen.
+pub fn position(dir: &Path, tid: i32) -> Option<u64> { let e = entries(&dir.join(format!("core-{tid}.img"))).ok()?; int(&fields(msg(&fields(msg(&fields(e.first()?)?, 2)?)?, 2)?)?, 17) }
 /// Vector state of one thread as the source CPU held it. `xstate_bv` tells which parts were in use.
 pub fn vector_state(dir: &Path, tid: i32) -> std::io::Result<Option<(Cpu, u64)>> {
     let e = entries(&dir.join(format!("core-{tid}.img")))?; let Some(core) = e.first() else { return Ok(None) };

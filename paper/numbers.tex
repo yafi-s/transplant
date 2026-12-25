@@ -1,18 +1,21 @@
-% Every number in the paper, with where it comes from. \pending marks what the final evaluation still has to fill in.
+% Numbers in the paper that do not come from the registered evaluation (those are in eval-numbers.tex, written by eval/generate.py), each with where it
+% comes from. \pending marks what still has to be filled in.
 \newcommand{\pending}[1]{{\color{red}#1}}
 \newcommand{\GateDead}{0 of 79}            % gate/results.md, run 51633819204
 \newcommand{\GateAlive}{181 of 181}        % same
 \newcommand{\ModelForms}{1{,}532}          % hwtest, noon 2026-12-24, six server CPU models
 \newcommand{\FlagForms}{358}               % hwtest on dev/lower before the first fix, commit 1acb106
 \newcommand{\Lowered}{\pending{1{,}192}}   % HWTEST_JIT, seed 7, commit fd0ec33
-\newcommand{\SeqPrograms}{\pending{1{,}102{,}038}} % seqtest run 51730690767
-\newcommand{\Mutants}{\pending{91}}        % tools/mutants.py
-\newcommand{\Kernels}{15}                  % bench/kernels.c
-\newcommand{\KernelMean}{\pending{1.15}}   % bench/run.sh on a Ryzen 7 5800X under other load
-\newcommand{\KernelFirst}{4.52}            % the same benchmark before the register pass
-\newcommand{\DriftWrong}{0 of 20}          % eval run 51724877483, torch_tf, AMD to Intel, plain CRIU
-\newcommand{\DriftRight}{52 of 52}         % same run, all other directions
-\newcommand{\DriftFixed}{16 of 16}         % eval run 51735874323, torch_tf and torch_ops, AMD to Intel, with transplant; plain CRIU 0 of 16 on the same snapshots
-\newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process
-\newcommand{\WakeCold}{\pending{0.46}}
-\newcommand{\WakeWarm}{\pending{0.13}}
+\newcommand{\SeqPrograms}{\pending{1{,}055{,}274}} % seqtest run 51767142646
+\newcommand{\WalkPlaces}{\pending{6.3 million}} % same run: 6,277,726
+\newcommand{\WalkBack}{\pending{a million}} % same run: 1,010,690
+\newcommand{\Mutants}{\pending{122}}       % tools/mutants.py
+\newcommand{\ArriveTests}{\pending{40}}    % tests/arrive.sh and tests/vendor.sh
+\newcommand{\Kernels}{16}                  % bench/kernels.c
+\newcommand{\KernelMean}{\pending{1.02}}   % bench/run.sh, workflow bench
+\newcommand{\KernelMin}{\pending{0.5}}     % same
+\newcommand{\KernelMax}{\pending{1.7}}     % same
+\newcommand{\KernelUnrolled}{\pending{1.17}} % same
+\newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process, eval run 51752251449
+\newcommand{\TorchUnsure}{1{,}293}         % same run
+\newcommand{\SignalCost}{\pending{130}}    % in_handler woken on a Ryzen 7 5800X

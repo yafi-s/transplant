@@ -1,6 +1,6 @@
 name: arrive
 # On runners without AVX-512 (the script does nothing elsewhere): ways of arriving in translated code that random programs do not try.
-on: { workflow_dispatch: {}, push: { branches: [main], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] } }
+on: { workflow_dispatch: {}, push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] } }
 jobs:
   a:
     runs-on: ubuntu-24.04
