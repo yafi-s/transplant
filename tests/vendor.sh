@@ -1,7 +1,7 @@
 #!/bin/bash
 # What a review found around instructions that differ between vendors, the model, and the cache. Each test has failed once.
-# usage: vendor.sh TRANSPLANT [NAME...]       The last five need root and CRIU. Some need a CPU without AVX-512.
-T=$(realpath "$1"); shift; S=$(cd "$(dirname "$0")/c/vendor" && pwd); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cd "$D" || exit 2; mkdir "my tools"; cp "$T" "my tools/transplant"
+# usage: vendor.sh TRANSPLANT [NAME...]       The last eight need root and CRIU. Some need a CPU without AVX-512.
+T=$(realpath "$1"); shift; S=$(cd "$(dirname "$0")/c/vendor" && pwd); WAKES=$(realpath "$(dirname "$0")/wakes.sh"); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cd "$D" || exit 2; mkdir "my tools"; cp "$T" "my tools/transplant"
 grep -q GenuineIntel /proc/cpuinfo && other=amd || other=intel; grep -q avx512f /proc/cpuinfo && has512=1 || has512=; criu=; [ "$(id -u)" = 0 ] && command -v criu > /dev/null && criu=1
 bad=0; say() { if [ "$2" = ok ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "FAIL  $1: $2"; tail -2 err 2> /dev/null | cut -c1-300 | sed 's/^/    /'; fi; }
 build() { gcc -O2 -fcf-protection=full -pthread "$@" -o "$n" "$S/$n.c" -lm -ldl || exit 2; }
@@ -11,7 +11,7 @@ same() { export TRANSPLANT_SOURCE=$1; want=$(TRANSPLANT_SOFT=1 timeout 60 "$T" r
 freeze() { rm -rf go load loaded result; setsid ./asleep "$1" result < /dev/null > /dev/null 2>&1 & P=$!; sleep 0.3; }
 dump() { mkdir -p "$1"; criu dump -t $P -D "$1" --cpu-cap=cpu -o dump.log $2 || { tail -3 "$1/dump.log"; exit 2; }; }
 wake() { rm -f result; touch go; timeout 60 "$1" wake "$2" > /dev/null 2> err; echo "exit $?" > code; cat result code 2> /dev/null; } # TRANSPLANT, directory
-for n in ${@:-barrier_powl endbr_rsqrt killed_children thread_local late_library torn path_with_space jit_counted cache_without_model cache_of_older_snapshot zombie_child idle_thread_enters}; do unset TRANSPLANT_SOURCE; case $n in
+for n in ${@:-barrier_powl endbr_rsqrt killed_children thread_local late_library torn path_with_space jit_counted cache_without_model cache_of_older_snapshot zombie_child idle_thread_enters number_on_stack other_library_later other_program_later}; do unset TRANSPLANT_SOURCE; case $n in
     # linked statically: libraries that are loaded later are not searched
     barrier_powl) build -static; want=$(./$n; echo "exit $?"); why=ok; for i in 1 2 3 4 5; do got=$(TRANSPLANT_SOURCE=$other timeout 60 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$want" = "$got" ] || { why="time $i: $(echo $got)"; break; }; done; say $n "$why" ;;
     endbr_rsqrt) build; same $other 5 && say $n ok ;;
@@ -32,4 +32,5 @@ exit 0" ] || { why="$m: $(echo $(cat got))"; break; }; done; say $t "$why" ;;
 exit 0" ] && say $t ok || say $t "$(echo $(cat got))" ;;
         cache_of_older_snapshot) freeze lib; dump s1 -R; touch load; until [ -e loaded ]; do sleep 0.1; done; dump s2; TRANSPLANT_CACHE=off wake "$T" s2 > want; TRANSPLANT_SOURCE=none TRANSPLANT_CACHE=off wake "$T" s2 > here; wake "$T" s1 > /dev/null; cp s1/transplant*cache s2/; wake "$T" s2 > got
             if cmp -s want here; then say $t "nothing to tell the vendors apart"; elif cmp -s want got; then say $t ok; else say $t "$(cmp -s got here && echo 'the numbers of this CPU' || tail -1 got)"; fi ;; esac ;;
+    number_on_stack | other_library_later | other_program_later) [ $criu ] && [ ! $has512 ] || { echo "skip  $n"; continue; }; got=$(bash "$WAKES" "$T" $n) && say $n ok || { rm -f err; say $n "$(echo $got)"; } ;;
     *) echo "no such test: $n"; exit 2 ;; esac; done; echo "$bad fail"; exit $((bad > 0))

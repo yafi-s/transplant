@@ -1,6 +1,6 @@
 name: vendor
 # tests/vendor.sh on whatever CPUs the runners have, as root and with CRIU.
-on: { workflow_dispatch: {}, push: { branches: [main, dev/next], paths: ['src/**', 'tests/vendor.sh', 'tests/c/vendor/**', '.github/workflows/vendor.yml'] } }
+on: { workflow_dispatch: {}, push: { branches: [main, dev/next], paths: ['src/**', 'tests/vendor.sh', 'tests/wakes.sh', 'tests/c/vendor/**', 'tests/c/wakes/**', '.github/workflows/vendor.yml'] } }
 concurrency: { group: 'vendor-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   v:
