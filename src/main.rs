@@ -12,13 +12,15 @@ fn main() {
 }
 fn report(t: &Tracer, v: bool) { if let Some(p) = &t.stats.profile { let n: u64 = p.values().sum(); let j: u64 = p.iter().filter(|x| x.0 .1).map(|x| x.1).sum(); eprintln!("transplant: {n} samples, {j} in translated code"); let mut f: Vec<_> = p.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); for ((a, t), n) in f.iter().take(40) { eprintln!("  {n:>7} {} {a:#x}", if *t { "translated from" } else { "native" }) } } if v { let s = &t.stats; eprintln!("transplant: {} traps, {} instructions executed, {} upper halves cleared, {} ambiguous, {} rewound", s.traps, s.executed, s.cleared, s.ambiguous, s.rewound); eprintln!("transplant: events {:?}", s.events.iter().map(|(k, (n, t))| format!("{k}: {n} x {:.0} us", t / *n as f64)).collect::<Vec<_>>()); let mut f: Vec<_> = s.by_form.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); eprintln!("transplant: {} functions translated; instructions left to software in them: {:?}", s.functions, s.slow_forms); for (k, n) in f.iter().take(60) { eprintln!("  {n:>10} {k}") } } }
 
+/// TRANSPLANT_SOURCE: whose approximate instructions to reproduce, if not those of the CPU named in the images.
+fn wanted() -> Option<u8> { std::env::var("TRANSPLANT_SOURCE").ok().map(|s| match s.as_str() { "intel" => approx::INTEL, "amd" => approx::AMD, _ => 0 }) }
 fn run(a: &[String], verbose: bool) -> std::io::Result<i32> {
     use std::os::unix::process::CommandExt;
     let a = if a.first().map(|s| s == "--").unwrap_or(false) { &a[1..] } else { a }; let mut c = Command::new(&a[0]); c.args(&a[1..]);
     // The child stops itself before exec so that it can be seized with the right options.
     unsafe { c.pre_exec(|| { libc::raise(libc::SIGSTOP); Ok(()) }) };
     let pid = { let p = unsafe { libc::fork() }; if p == 0 { let e = c.exec(); eprintln!("transplant: {e}"); exit(127) } p };
-    let mut st = 0; unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }; Tracer::seize(pid)?; let mut t = Tracer::new(pid); t.verbose = verbose; t.add(pid, pid, Shadow::new()); unsafe { libc::kill(pid, libc::SIGCONT) };
+    let mut st = 0; unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }; Tracer::seize(pid)?; if let Some(v) = wanted() { approx::expect(v) } let mut t = Tracer::new(pid); t.verbose = verbose; t.add(pid, pid, Shadow::new()); unsafe { libc::kill(pid, libc::SIGCONT) };
     t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }
 fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
@@ -27,8 +29,7 @@ fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
     for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
-    // TRANSPLANT_SOURCE: whose approximate instructions to reproduce, if not those of the CPU named in the images.
-    let v = match std::env::var("TRANSPLANT_SOURCE").as_deref() { Ok("intel") => approx::INTEL, Ok("amd") => approx::AMD, Ok(_) => 0, Err(_) => criu::vendor(&dir) }; if v != 0 { approx::expect(v) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
+    let v = wanted().unwrap_or_else(|| criu::vendor(&dir)); if v != 0 { approx::expect(v) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
     for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
     t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }

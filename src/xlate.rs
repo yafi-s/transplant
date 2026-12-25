@@ -39,6 +39,8 @@ pub mod area {
     pub const S_YMM: i64 = 3264;
     /// The part of an area that holds state; the rest is a stack.
     pub const STATE: usize = 4096;
+    /// Full registers, on a CPU that has them.
+    pub const S_ZMM: i64 = 4096;
     pub const SIZE: usize = 32768;
     pub const USED: usize = 2784;
     /// The contents of an area for a given state: every slot exact and marked valid (code entered in the middle of a function may rely on
@@ -175,6 +177,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         }
         fx[j].clr &= !fx[j].wr;
     }
+    if crate::native() { fx = vec![Fx::default(); n]; used = 0xffff } // no upper halves to look after, no registers to spare
     // Which upper halves are read later inside the function (so the slot itself must hold the right bytes)?
     let succ = |j: usize| -> (Vec<usize>, bool) { let i = &ins[j]; let t = || idx.get(&i.near_branch_target()).copied(); let nx = if j + 1 < n && ins[j + 1].ip() == i.next_ip() { Some(j + 1) } else { None };
         match i.flow_control() { FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall | FlowControl::Interrupt | FlowControl::XbeginXabortXend => (nx.into_iter().collect(), false), FlowControl::ConditionalBranch => (nx.into_iter().chain(t()).collect(), t().is_none()), FlowControl::UnconditionalBranch => (t().into_iter().collect(), t().is_none()), FlowControl::IndirectBranch => (vec![], true), _ => (vec![], false) } };

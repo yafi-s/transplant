@@ -11,7 +11,10 @@ pub mod xlate;
 
 use iced_x86::{Code, CpuidFeature, EncodingKind};
 /// Instructions of the program that this CPU cannot be left to execute: it lacks them, or would give other results than the CPU before.
-pub fn foreign(c: Code) -> bool { needs_avx512(c) || approx::source() != 0 && approx::is(c) }
+pub fn foreign(c: Code) -> bool { needs_avx512(c) && !native() || approx::source() != 0 && approx::is(c) }
+/// This CPU has AVX-512, so that all registers are real and nothing has to be kept elsewhere.
+pub fn native() -> bool { NATIVE.load(std::sync::atomic::Ordering::Relaxed) }
+pub static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Instructions that raise #UD on a CPU without AVX-512: everything EVEX-encoded, and the VEX-encoded opmask instructions.
 pub fn needs_avx512(c: Code) -> bool {
     match c.encoding() {
