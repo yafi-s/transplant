@@ -12,6 +12,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           rustup target add x86_64-unknown-linux-musl; grep -m1 'model name' /proc/cpuinfo
-          cargo build --release --target x86_64-unknown-linux-musl --bin seqtest 2>&1 | tail -1; cp target/x86_64-unknown-linux-musl/release/seqtest .; ./seqtest regress
+          cargo build --release --target x86_64-unknown-linux-musl --bin seqtest 2>&1 | tail -1; cp target/x86_64-unknown-linux-musl/release/seqtest .; ./seqtest half; ./seqtest regress
       - run: |
           H=$((COUNT / 2)); ./seqtest $SEED $H 0 > a.txt 2>&1 & A=$!; ./seqtest $SEED $H $H > b.txt 2>&1 & B=$!; R=0; wait $A || R=1; wait $B || R=1; cat a.txt b.txt; exit $R

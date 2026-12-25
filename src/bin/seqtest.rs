@@ -263,6 +263,25 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
     }
 }
 
+/// The exception flags that a vcvtps2ph with a memory operand raises in state `c`.
+fn half_flags(c: &Cpu, i: &Instruction) -> u32 {
+    let mut j = *i; j.set_code(if i.code() == Code::VEX_Vcvtps2ph_xmmm64_xmm_imm8 { Code::EVEX_Vcvtps2ph_xmmm64_k1z_xmm_imm8 } else { Code::EVEX_Vcvtps2ph_xmmm128_k1z_ymm_imm8 }); j.set_op0_kind(OpKind::Register); j.set_op0_register(Register::XMM0);
+    let mut d = c.clone(); d.mxcsr &= !0x3f; assert!(matches!(interp::step(&mut d, &j, &mut Checked), Ok(true))); d.mxcsr & 0x3f
+}
+/// What this CPU does with the flags of a VEX vcvtps2ph whose store faults, next to what the same conversion raises when the store succeeds.
+fn half() {
+    let p = Program::parse("init=1 start=20000000 side=0 soft=0 tails=0 mend=0 f=00,0,0,0:c4e3791d3a04c4e37d1d3a04c3"); let mut n = [[0u32; 4]; 2]; let mut wrong = 0;
+    run(&p, &mut Cover::default()); open(false); let mut r = Rng::new(1, 1); // `run` also writes the single steps used here
+    for t in 0..2000 { for (k, x) in p.f[0].ins[..2].iter().enumerate() {
+        let mut c = Cpu { mxcsr: 0x1f80, ..Default::default() }; c.rip = x.i.ip(); c.gpr[4] = STACK + 2048; c.gpr[2] = DATA + 64; let e = [0x3f80_0000u32, 0x3f80_0001, 0x4780_0000, 0x0000_0001, 0x7f80_0001, 0x3300_0000][t % 6];
+        for b in 0..8 { let v = if r.one_in(2) { e } else { r.next() as u32 }; c.z[7][b * 4..b * 4 + 4].copy_from_slice(&v.to_le_bytes()) }
+        let want = half_flags(&c, &x.i); let mut ok = c.clone(); let a = enter(&mut ok, x.step); if a != 0 || ok.mxcsr & 0x3f != want { wrong += 1 }
+        let mut bad = c.clone(); bad.gpr[2] = 0x10; let a = enter(&mut bad, x.step); if a != libc::SIGSEGV { wrong += 1 } let f = bad.mxcsr & 0x3f;
+        n[k][if want == 0 { 0 } else if f == 0 { 1 } else if f == want { 2 } else { 3 }] += 1;
+    } }
+    for (k, w) in ["xmm", "ymm"].iter().enumerate() { println!("vcvtps2ph {w}, store faults: {} raise nothing anyway, {} left MXCSR alone, {} set all their flags, {} set others", n[k][0], n[k][1], n[k][2], n[k][3]) } println!("{wrong} unexpected");
+}
+
 // ---- the translated run ----
 struct Unit { t: xlate::Translation }
 #[derive(Clone, Debug, PartialEq)]
@@ -371,8 +390,10 @@ impl Run<'_> {
             load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
-            // Seen on an Intel Xeon 6975P: the VEX form of vcvtps2ph, run by the CPU itself, sets its flags even if the store then faults.
-            if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) { if let Some(s) = steps.last() { c.mxcsr = c.mxcsr & !0x3f | self.t.steps[*s].c.mxcsr & 0x3f } }
+            // Some CPUs set the flags of the VEX form of vcvtps2ph even if its store then faults (`seqtest half` shows which). Such flags are no
+            // difference, provided the conversion raises them: compared with each step by itself, as an earlier pass may have fewer flags than a later one.
+            let mxcsr = c.mxcsr; let mut settle = |c: &mut Cpu, s: usize| { let w = &self.t.steps[s].c; c.mxcsr = mxcsr; if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) && mxcsr & !half_flags(w, &i) == w.mxcsr & !half_flags(w, &i) && w.mxcsr & !mxcsr == 0 { c.mxcsr = w.mxcsr } };
+            if let Some(s) = steps.iter().copied().find(|s| { settle(&mut c, *s); self.diff(&c, *s, !store).is_none() }) { settle(&mut c, s) }
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
             if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
@@ -588,6 +609,7 @@ fn main() {
     let one = |p: &Program| -> Verdict { let mut c = Cover::default(); let v = run(p, &mut c); if std::env::var_os("SEQ_VERBOSE").is_some() { eprintln!("{:?}", c.n) } v };
     match a.first().map(|s| s.as_str()) {
         Some("replay") => { let p = Program::parse(&a[1..].join(" ")); print!("{}", p.show()); println!("{:?}", one(&p)); return }
+        Some("half") => return half(),
         Some("regress") => { let mut bad = 0; let mut n = 0; for l in include_str!("../../tests/seq.txt").lines() { let l = l.trim(); if l.is_empty() || l.starts_with('#') { continue } n += 1; let v = one(&Program::parse(l)); if v != Verdict::Good { bad += 1; println!("{v:?}\n{}", Program::parse(l).show()) } } println!("{n} recorded programs, {bad} fail"); std::process::exit((bad > 0) as i32) }
         _ => {}
     }
