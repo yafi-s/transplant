@@ -703,7 +703,7 @@ impl Tracer {
     pub fn recall(&mut self, path: std::path::PathBuf) { self.old = cache::load(&path); self.store = Some(path) }
     /// Put them in place, before the process runs. `tid` is stopped.
     fn install(&mut self, tid: i32, pid: i32, k: Kept) -> Result<()> {
-        if !self.only_soft && self.spaces.get(&pid).is_none_or(|s| s.regions.is_empty()) { let s = self.spaces.entry(pid).or_default(); s.kept.exchanged = k.exchanged.clone(); s.kept.plain = k.plain.clone(); s.kept.known = k.known.clone() }
+        if !self.only_soft && self.spaces.get(&pid).is_none_or(|s| s.regions.is_empty()) { let s = self.spaces.entry(pid).or_default(); s.kept.exchanged = k.exchanged.clone(); (s.kept.plain, s.kept.known, s.kept.place) = (k.plain.clone(), k.known.clone(), k.place) }
         let t0 = std::time::Instant::now(); if k.regions.is_empty() || self.only_soft || self.uses_gs(tid, pid) || self.spaces.get(&pid).is_some_and(|s| !s.regions.is_empty()) { return Ok(()) /* a child that has inherited everything already */ } let held = self.stop_others(tid); let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(pid); let mut at: Vec<u64> = vec![]; let mut sure = true;
         for t in self.th.iter().filter(|(_, x)| x.pid == pid).map(|(t, _)| *t) { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { at.push(r.rip) } else { sure = false } }
         let mut good = 0; let mut later: Vec<(u64, u64, u8)> = vec![]; if sure {
@@ -728,16 +728,18 @@ impl Tracer {
     /// translation. Otherwise they would run original code up to the first AVX-512 instruction, and what that does to upper halves can only be
     /// seen where it changes a lower half as well.
     fn ahead(&mut self, tid: i32, pid: i32) -> Result<()> {
-        if self.only_soft || self.uses_gs(tid, pid) { return Ok(()) } let t0 = std::time::Instant::now(); let held = self.stop_others(tid); self.still = Some(pid); let r = self.redispatch(tid, pid).and_then(|_| self.ahead1(tid, pid)); self.still = None; self.release(pid, held); self.timed("where threads stand", t0); r
+        // What an earlier wake has noted about places in files is true for those files only.
+        let maps = mapped(pid)?; let here = layout(&maps); { let k = &mut self.spaces.entry(pid).or_default().kept; if k.place != here { k.plain.clear(); k.known.clear(); k.place = here } }
+        if self.only_soft || self.uses_gs(tid, pid) { return Ok(()) } let t0 = std::time::Instant::now(); let held = self.stop_others(tid); self.still = Some(pid); let r = self.redispatch(tid, pid, &maps, here).and_then(|_| self.ahead1(tid, pid)); self.still = None; self.release(pid, held); self.timed("where threads stand", t0); r
     }
     /// Find out which functions of the C library a program started on this CPU would use, and send calls there. See `redispatch`.
-    fn redispatch(&mut self, tid: i32, pid: i32) -> Result<()> {
-        if std::env::var("TRANSPLANT_REDISPATCH").is_ok_and(|v| v == "off") { return Ok(()) } let maps = mapped(pid)?; let mut m = Remote(pid); let bad = |_| Error::from_raw_os_error(libc::ESRCH);
+    fn redispatch(&mut self, tid: i32, pid: i32, maps: &[elf::Map], here: u64) -> Result<()> {
+        if std::env::var("TRANSPLANT_REDISPATCH").is_ok_and(|v| v == "off") { return Ok(()) } let mut m = Remote(pid); let bad = |_| Error::from_raw_os_error(libc::ESRCH);
         // An earlier wake may have asked: the answers hold for the same files at the same places, on a CPU with the same features.
-        let now = cache::hash(layout(&maps), &redispatch::cpu().to_le_bytes()); let kept = self.spaces.entry(pid).or_default().kept.exchanged.clone(); let list = if kept.0 == now { kept.1 } else {
-            let Some(c) = redispatch::choosers(via(pid), &maps, &mut m) else { return Ok(()) }; let at = self.syscall(tid, 9, [0, 0x5000, 7, 0x22, !0, 0])?; m.write(at, &redispatch::LOOP).map_err(bad)?; let r = self.answers(tid, pid, at, &c); self.syscall(tid, 11, [at, 0x5000, 0, 0, 0, 0])?;
-            let mut files: BTreeMap<u64, Vec<(u64, u64, String)>> = BTreeMap::new(); for a in r? { if let Some((_, base)) = elf::module(&maps, a.0).filter(|_| maps.iter().any(|x| x.exec && x.start <= a.1 && a.1 < x.end)) { files.entry(base).or_default().push(a) } } let mut list = vec![];
-            for (base, v) in files { let good = self.exchangeable(pid, &maps, base, &v)?; for (old, new, name) in v { if good.contains(&(old - base)) { if self.verbose { eprintln!("transplant:   {name} {:#x} -> {:#x} in {}", old - base, new - base, maps.iter().find(|x| x.start <= old && old < x.end).map_or("", |x| &x.name)) } list.push((old, new)) } } }
+        let now = cache::hash(here, &redispatch::cpu().to_le_bytes()); let kept = self.spaces.entry(pid).or_default().kept.exchanged.clone(); let list = if kept.0 == now { kept.1 } else {
+            let Some(c) = redispatch::choosers(via(pid), maps, &mut m) else { return Ok(()) }; let at = self.syscall(tid, 9, [0, 0x5000, 7, 0x22, !0, 0])?; m.write(at, &redispatch::LOOP).map_err(bad)?; let r = self.answers(tid, pid, at, &c); self.syscall(tid, 11, [at, 0x5000, 0, 0, 0, 0])?;
+            let mut files: BTreeMap<u64, Vec<(u64, u64, String)>> = BTreeMap::new(); for a in r? { if let Some((_, base)) = elf::module(maps, a.0).filter(|_| maps.iter().any(|x| x.exec && x.start <= a.1 && a.1 < x.end)) { files.entry(base).or_default().push(a) } } let mut list = vec![];
+            for (base, v) in files { let good = self.exchangeable(pid, maps, base, &v)?; for (old, new, name) in v { if good.contains(&(old - base)) { if self.verbose { eprintln!("transplant:   {name} {:#x} -> {:#x} in {}", old - base, new - base, maps.iter().find(|x| x.start <= old && old < x.end).map_or("", |x| &x.name)) } list.push((old, new)) } } }
             self.spaces.get_mut(&pid).unwrap().kept.exchanged = (now, list.clone()); self.note(); list };
         self.spaces.get_mut(&pid).unwrap().better.extend(list.iter().copied()); let jumps: Vec<_> = list.iter().map(|(a, b)| (*a, *b, 5)).collect();
         let n = self.patch(tid, pid, &jumps)?; if self.verbose { eprintln!("transplant: {n} functions of the C library replaced by those it has for this CPU") } Ok(())
