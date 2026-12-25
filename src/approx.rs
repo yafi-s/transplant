@@ -26,6 +26,11 @@ pub fn find(b: &[u8]) -> Vec<usize> {
         if at(1) == 0x0f { v.push(p - 1) } else if at(2) == 0xc5 { v.push(p - 2) } else if at(3) == 0xc4 && at(2) & 31 == 1 { v.push(p - 3) } } v
 }
 
+/// The table a program from `source` needs: number of entries, and where it lies behind the first one (`tables`).
+pub fn table(root: bool) -> (usize, i64) { let v = source() as usize - 1; let t = if root { RSQRT[v] } else { RCP[v] }; (t.len() / 4, t.as_ptr() as i64 - tables() as i64) }
+/// Address of the first table, in this process.
+pub fn tables() -> u64 { RCP[0].as_ptr() as u64 }
+
 /// Results for equal parts of the inputs from 1 to 2 (`rcp`) or 1 to 4 (`rsqrt`).
 static RCP: [&[u8]; 2] = [include_bytes!("approx/intel-rcpps.bin"), include_bytes!("approx/amd-rcpps.bin")];
 static RSQRT: [&[u8]; 2] = [include_bytes!("approx/intel-rsqrtps.bin"), include_bytes!("approx/amd-rsqrtps.bin")];

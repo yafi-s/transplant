@@ -98,6 +98,8 @@ impl Blob {
     pub fn stop() -> u64 { transplant_soft_stop as *const () as u64 - transplant_soft_entry as *const () as u64 }
     /// How far behind the entry point the one for this CPU is.
     pub fn door() -> u64 { if crate::native() { (transplant_soft_entry_native as *const () as u64).wrapping_sub(transplant_soft_entry as *const () as u64) } else { 0 } }
+    /// How far behind the entry point the tables of `approx` are.
+    pub fn tables() -> u64 { crate::approx::tables().wrapping_sub(transplant_soft_entry as *const () as u64) }
     /// The image for address `at`, and the address of the entry point in it.
     pub fn image(&self, at: u64) -> (Vec<u8>, u64) {
         let mut m = vec![0u8; self.len]; for (t, off, va, fs, _) in self.phdrs() { if t == 1 { m[va as usize..(va + fs) as usize].copy_from_slice(&self.file[off as usize..(off + fs) as usize]) } }

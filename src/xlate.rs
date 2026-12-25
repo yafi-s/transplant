@@ -14,6 +14,7 @@ use iced_x86::code_asm::{eax, ptr, rax, rsp, CodeAssembler, CodeLabel};
 use iced_x86::{BlockEncoderOptions, Code, FlowControl, IcedError, Instruction, InstructionInfoFactory, MemoryOperand, Mnemonic, OpAccess, OpKind, Register};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
+mod approx;
 mod more;
 
 /// Offsets in the per-thread area.
@@ -36,11 +37,14 @@ pub mod area {
     pub const S_REC: i64 = 3232;
     pub const S_SELF: i64 = 3240; // address of this area
     pub const S_FN: i64 = 3248; // address of `soft::transplant_soft_entry`
+    pub const S_TAB: i64 = 3256; // address of the tables in `approx`
     pub const S_YMM: i64 = 3264;
     /// The part of an area that holds state; the rest is a stack.
     pub const STATE: usize = 4096;
     /// Full registers, on a CPU that has them.
     pub const S_ZMM: i64 = 4096;
+    /// Borrowed registers there, in full.
+    pub const S_FULL: i64 = 5120;
     pub const SIZE: usize = 32768;
     pub const USED: usize = 2784;
     /// The contents of an area for a given state: every slot exact and marked valid (code entered in the middle of a function may rely on
@@ -372,7 +376,7 @@ impl Gen<'_> {
         if d < 16 && h == 0 { self.ld(y(d), r) } else { self.st(slot, r) }
     }
     fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
-        let from = self.a.instructions().len(); let r = self.lower1(i, live).unwrap_or(false); self.done()?; if !r { self.log = Default::default(); let to = self.a.instructions().len(); if to > from { self.drop.push((from, to)) } } if r { return Ok(true) } self.lower_more(i)
+        let from = self.a.instructions().len(); let r = if crate::approx::is(i.code()) { self.approximate(i) } else { self.lower1(i, live) }.unwrap_or(false); self.done()?; if !r { self.log = Default::default(); let to = self.a.instructions().len(); if to > from { self.drop.push((from, to)) } } if r { return Ok(true) } self.lower_more(i)
     }
     fn lower1(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
         use Mnemonic::*; let oc = i.code().op_code(); let vl = if oc.is_lig() { 16 } else { 16usize << oc.l() }; let halves = if vl == 64 { 2 } else { 1 }; let m = i.mnemonic(); let nm = format!("{m:?}"); let masked = i.op_mask() != Register::None; let _ = live;

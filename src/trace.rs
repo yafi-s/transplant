@@ -109,7 +109,7 @@ impl Tracer {
     fn new_area(&mut self, tid: i32) -> Result<u64> {
         let pid = self.th[&tid].pid; if self.spaces.entry(pid).or_default().areas.is_empty() { let n = 64u64; let a = self.syscall(tid, 9, [0, n * area::SIZE as u64, 3, 0x22, !0, 0])?; let v: Vec<u64> = (0..n).map(|i| a + i * area::SIZE as u64).collect(); let bad = |_| Error::from_raw_os_error(libc::ESRCH);
             if let (Some(b), None) = (self.blob.clone(), self.spaces[&pid].blob) { let at = self.syscall(tid, 9, [0, b.len as u64, 7, 0x22, !0, 0])?; let (img, entry) = b.image(at); Remote(pid).write(at, &img).map_err(bad)?; self.spaces.get_mut(&pid).unwrap().blob = Some((at, at + b.len as u64, entry)); }
-            let entry = self.spaces[&pid].blob.map_or(0, |b| b.2); for x in &v { Remote(pid).write(x + area::S_SELF as u64, &[x.to_le_bytes(), entry.wrapping_add(soft::Blob::door()).to_le_bytes()].concat()).map_err(bad)? } self.spaces.get_mut(&pid).unwrap().areas = v; } Ok(self.spaces.get_mut(&pid).unwrap().areas.pop().unwrap())
+            let entry = self.spaces[&pid].blob.map_or(0, |b| b.2); for x in &v { Remote(pid).write(x + area::S_SELF as u64, &[x.to_le_bytes(), entry.wrapping_add(soft::Blob::door()).to_le_bytes(), entry.wrapping_add(soft::Blob::tables()).to_le_bytes()].concat()).map_err(bad)? } self.spaces.get_mut(&pid).unwrap().areas = v; } Ok(self.spaces.get_mut(&pid).unwrap().areas.pop().unwrap())
     }
     /// Stop the other threads of this process. Events they report meanwhile are kept for later.
     fn stop_others(&mut self, tid: i32) -> Vec<i32> {
@@ -180,6 +180,14 @@ impl Tracer {
         }
         for s in late { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, s) }; } Ok(())
     }
+    /// On a CPU with AVX-512: return the registers a stretch of translated code has borrowed.
+    fn give_back(&mut self, tid: i32, b: &xlate::Back) -> Result<()> {
+        if b.clean || b.vec.is_empty() && b.gpr.is_empty() && !b.flags { return Ok(()) } let dead = |_| Error::from_raw_os_error(libc::ESRCH); let a = self.th[&tid].area.unwrap(); let mut m = Remote(self.th[&tid].pid); let mut st = vec![0u8; area::S_FULL as usize + 1024]; m.read(a, &mut st).map_err(dead)?; let (mut r, mut c) = self.load(tid)?;
+        for (n, g) in b.gpr.iter().enumerate() { c.gpr[*g as usize] = u64::from_le_bytes(st[area::GPR as usize + 8 + 8 * n..][..8].try_into().unwrap()) } let g = &c.gpr; (r.rax, r.rcx, r.rdx, r.rbx, r.rbp, r.rsi, r.rdi) = (g[0], g[1], g[2], g[3], g[5], g[6], g[7]); (r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15) = (g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+        let high = unsafe { std::arch::x86_64::__cpuid_count(13, 6) }.ebx as usize; let x = &mut self.xsave; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap()) | 0x46; x[512..520].copy_from_slice(&bv.to_le_bytes());
+        for n in b.vec.iter().map(|v| *v as usize) { let z = &st[area::S_FULL as usize + 64 * n..][..64]; x[160 + n * 16..][..16].copy_from_slice(&z[..16]); x[576 + n * 16..][..16].copy_from_slice(&z[16..32]); x[high + n * 32..][..32].copy_from_slice(&z[32..]) }
+        let mut io = libc::iovec { iov_base: x.as_mut_ptr() as _, iov_len: x.len() }; pt(libc::PTRACE_SETREGSET, tid, NT_X86_XSTATE, &mut io as *mut _ as usize)?; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; Ok(())
+    }
     /// On a CPU with AVX-512: put a thread that is inside the model back in front of the instruction, with all its registers.
     fn retreat(&mut self, tid: i32) -> Result<()> {
         let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(self.th[&tid].pid); let mut b = vec![0u8; soft::NATIVE_STATE]; m.read(self.th[&tid].area.unwrap(), &mut b).map_err(dead)?; let (mut r, mut c) = self.load(tid)?; soft::saved_native(&b, &mut c); let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap());
@@ -221,7 +229,7 @@ impl Tracer {
     fn fault(&mut self, tid: i32, sig: i32) -> Result<i32> {
         let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let pid = self.th[&tid].pid;
         if self.native { // nothing to restore in translated code, it is the original with other jumps
-            if self.in_blob(pid, r.rip) { self.retreat(tid)?; } else if self.in_code(pid, r.rip) { if let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.ip) { r.rip = b; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } } return Ok(sig);
+            if self.in_blob(pid, r.rip) { self.retreat(tid)?; } else if self.in_code(pid, r.rip) { if let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()) { self.give_back(tid, &b)?; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip = b.ip; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } } return Ok(sig);
         }
         if self.in_blob(pid, r.rip) { // the model itself touched the bad address: everything it started from is still in the area
             let (i, mut c, back) = self.unmade(tid)?; self.stats.rewound += 1; let ok = matches!(interp::step(&mut c, &i, &mut Remote(pid)), Ok(true)); c.rip = if ok { back } else { i.ip() }; self.store(tid, &mut r, &c)?; return Ok(if ok { 0 } else { sig });
