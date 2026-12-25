@@ -30,6 +30,7 @@ ALL = [
       fresh=pipe("{PY} {W}/gen_y4m.py | {B}/x265 --log-level error --no-progress --y4m --input - --pools 2 -F 2 --preset fast --crf 28 -o - | {PY} {W}/chunkhash.py 2000")),
     P("ffmpeg_av1", [f"{B}/ffmpeg", "-nostdin", "-v", "error", "-stream_loop", "-1", "-c:v", "libdav1d", "-threads", "2", "-i", f"{W}/clip.ivf", "-f", "framemd5", "-flush_packets", "1", "pipe:1"], "ffmpeg decoding AV1 with dav1d, hand-written AVX-512", 5),
     P("llama", [f"{B}/llm", f"{W}/model.gguf", "/opt/t/llama"], "llama.cpp, SmolLM2-135M, greedy, 2 threads", 6, dict(LD_LIBRARY_PATH="/opt/t/lib:/opt/t/llama")),
+    P("llama_avx512", [f"{B}/llm", f"{W}/model.gguf", "/opt/t/llama512"], "the same without llama.cpp's AMX library, so that it uses AVX-512 on every machine", 6, dict(LD_LIBRARY_PATH="/opt/t/lib:/opt/t/llama")),
     P("go_hash", [f"{B}/gohash"], "static Go program without libc"),
     P("regs", [f"{B}/regs"], "constructed: every AVX-512 register live across a loop", 2, constructed=True, fresh=[]),
     P("regs_vex", [f"{B}/regs", "x"], "constructed: also clears upper halves without changing lower halves", 2, constructed=True, fresh=[]),

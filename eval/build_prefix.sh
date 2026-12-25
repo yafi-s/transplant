@@ -14,7 +14,7 @@ wait $p1; wait $p2; wait $p3; wait $p4
 cp "$E"/w/* /opt/t/w/; cd /opt/t/w
 # llama.cpp with one CPU backend per instruction set, chosen when the program starts, as in its release builds
 cmake -S "$T/llama" -B "$T/lb" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DBUILD_SHARED_LIBS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF >/dev/null
-cmake --build "$T/lb" -j"$(nproc)" >"$T/lb.log" 2>&1 || { tail -30 "$T/lb.log"; exit 1; }; mkdir /opt/t/llama; cp -L "$T"/lb/bin/*.so* /opt/t/llama/
+cmake --build "$T/lb" -j"$(nproc)" >"$T/lb.log" 2>&1 || { tail -30 "$T/lb.log"; exit 1; }; mkdir /opt/t/llama; cp -L "$T"/lb/bin/*.so* /opt/t/llama/; ls /opt/t/llama; mkdir /opt/t/llama512; for f in /opt/t/llama/libggml-cpu-*.so; do case $f in *sapphirerapids*) ;; *) ln "$f" /opt/t/llama512/;; esac; done
 g++ -O2 -std=c++17 llm.cpp -I "$T/llama/include" -I "$T/llama/ggml/include" -L /opt/t/llama -lllama -lggml -lggml-base -o /opt/t/bin/llm
 g++ -O3 -std=c++17 -ffp-contract=off throw.cpp -pthread -o /opt/t/bin/throw
 gcc -O2 ossl.c -lcrypto -o /opt/t/bin/ossl; openssl genrsa -out key.pem 2048 2>/dev/null; gcc -O2 -mno-red-zone -masm=intel -mavx512f -mavx512bw -mavx512dq -mavx512vl regs.c -o /opt/t/bin/regs

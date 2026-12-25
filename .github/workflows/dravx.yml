@@ -1,0 +1,14 @@
+name: dravx
+# Is Dr.avx able to run or attach to anything here, on the system it was tested with or a newer one? And does attaching work in the DynamoRIO release it is not based on?
+on: { push: { paths: ['.github/workflows/dravx.yml', 'eval/dravx.sh'] } }
+jobs:
+  t:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04], i: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash eval/dravx.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'dravx-${{ matrix.os }}-${{ matrix.i }}', path: res, retention-days: 90 }
