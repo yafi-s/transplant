@@ -164,6 +164,7 @@ fn every(gs: *mut u8, buf: *mut u8) -> bool {
     for code in Code::values().filter(|c| transplant::needs_avx512(*c) && !c.cpuid_features().iter().any(|f| format!("{f:?}").contains("FP16"))) {
         for (memory, masked) in [(false, false), (false, true), (true, false), (true, true)] {
             let Some(i) = make(code, memory, masked) else { continue };
+            eprintln!("at {code:?} {memory} {masked}: {i}");
             match compare(i, gs, buf) {
                 Ok(what) => *count.entry(what).or_default() += 1,
                 Err(e) => { println!("{code:?} memory {memory} masked {masked}: {e}"); if e.starts_with("WRONG") { failed = true } *count.entry(if e.starts_with("WRONG") { "wrong" } else { "refused" }).or_default() += 1 }

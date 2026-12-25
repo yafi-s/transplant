@@ -22,7 +22,8 @@ jobs:
         run: |
           for b in ../base/target/$T/release/formbench target/$T/release/formbench; do
             echo "== $b"; TRANSPLANT_STATS=1 $b every > every.txt 2> reasons.txt && ok=1 || ok=0
-            grep -v '^ ' every.txt | tail -40; sort reasons.txt | uniq -c | sort -rn | head -8
+            grep -v '^ ' every.txt | tail -40; grep -v '^at ' reasons.txt | sort | uniq -c | sort -rn | head -8
+            [ $ok = 1 ] || grep '^at ' reasons.txt | tail -1
           done
           [ $ok = 1 ]
       - name: whole suite, before against after
