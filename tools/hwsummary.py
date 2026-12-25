@@ -8,3 +8,4 @@ print("unsupported outside FP16:", ", ".join(f"{k}:{v}" for k, v in sorted(u.ite
 
 print("not built:", " ".join(r["form"] for r in R if r["status"] == "not-built"))
 print("cpu-lacks-it:", " ".join(sorted({r["features"] for r in R if r["status"] == "cpu-lacks-it"})))
+print("exception flags set although the instruction faulted:", " ".join(f'{r["form"]}:{r["flags_despite_fault"]}/{r["ran"]}' for r in R if r.get("flags_despite_fault")))

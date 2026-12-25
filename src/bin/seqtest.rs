@@ -14,6 +14,7 @@
 //!
 //! The state includes the exception flags in MXCSR. An instruction that faults on memory leaves them as they were: page faults are precise,
 //! so nothing of the abandoned attempt may show, neither when the fault is delivered nor after the instruction has been repeated.
+//! (hwtest with HWTEST_FAULTS=1 counts the forms for which a real CPU does otherwise.)
 //!
 //! Two things untranslated code can do are invisible to the translator by design: a VEX write that leaves the lower half as it was,
 //! and an SSE write that changes it under a non-zero upper half. The reference skips such instructions (on both sides) and counts them.
@@ -266,8 +267,8 @@ impl Run<'_> {
     /// The step at which translated code handed instruction `ip` to the model, in state `c`. That is the next one at `ip`, unless the lowering
     /// does so only for some operands: then it is the first in which the state agrees.
     fn asked(&self, c: &Cpu, ip: u64) -> Option<usize> {
-        let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?;
-        if self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
+        let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?; let k = self.p.at(ip)?;
+        if !matches!(self.p.f[k.0].ins[k.1].i.mnemonic(), Mnemonic::Vscalefps | Mnemonic::Vcvttss2usi | Mnemonic::Vcvttsd2usi | Mnemonic::Vcvtss2usi | Mnemonic::Vcvtsd2usi) || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
     }
     fn hit(&mut self, k: &'static str) { *self.cov.n.entry(k).or_default() += 1 }
     /// The first difference between the state `c` (complete) plus memory and the reference before step `s`.
@@ -347,6 +348,8 @@ impl Run<'_> {
             load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
+            // Seen on an Intel Xeon 6975P: the VEX form of vcvtps2ph, run by the CPU itself, sets its flags even if the store then faults.
+            if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) { if let Some(s) = steps.last() { c.mxcsr = c.mxcsr & !0x3f | self.t.steps[*s].c.mxcsr & 0x3f } }
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
             if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
