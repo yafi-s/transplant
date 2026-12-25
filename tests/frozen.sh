@@ -7,6 +7,8 @@
 # the jobs end at once, or run the programs without the tool, and are green as well. So look into the logs before believing a run of the workflow `arrive`:
 #  - Tests of the tool: start it with `commit=here` (or a commit) and with names in `tests` and `vendor`. That makes 16 tries. With `commit` left empty there are
 #    only four, and often none of them counts. A job counts if its log has a line `===== COMMIT` and `ok` lines behind it; `skip` is not `ok`.
+#    The run fails if a test fails with `here`, and (job `enough`) if no machine without AVX-512 took part. One run of a test on an idle machine shows few races:
+#    leave `repeat` at 24.
 #  - Snapshots: start it with `frozen=here`. At least one `freeze` job has to have made snapshots, and at least one `wake` job has to have the line `===== COMMIT`.
 #  - A new test has to fail once: name an older commit beside `here`. If it passes with both, it does not test what has changed.
 W=${FROZEN_DIR:-/tmp/frozen-test}; S=$(cd "$(dirname "$0")/c/frozen" && pwd); ALL="pending_signal library_choices choices_by_linker"; N=6; KEPT="$(cd "$(dirname "$0")" && pwd)/kept.py"

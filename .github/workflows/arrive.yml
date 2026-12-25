@@ -4,7 +4,7 @@ name: arrive
 # A green run may have tested nothing: the head of tests/frozen.sh says how to tell.
 # `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
-  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' }, mutant: { default: '' } } }
+  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' }, mutant: { default: '' }, repeat: { default: '24' }, at_once: { default: '10' } } }
   push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
 jobs:
   a:
@@ -23,23 +23,39 @@ jobs:
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
           sudo bash tests/vendor.sh target/x86_64-unknown-linux-musl/release/transplant $VENDOR
   # Do the tests fail with the tool of older commits (`here`: this one)? Machines with AVX-512 cannot tell; two of them run the programs without the tool.
-  # The first machine also tries the deliberate bugs named in `mutant`. This job does not fail.
+  # The first machine also tries the deliberate bugs named in `mutant`. The job fails if a test fails with `here`; older commits are expected to fail.
+  # After one run of each, the tests of arrive.sh run `repeat` times, `at_once` at a time (1: not at all).
   older:
     if: ${{ inputs.commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy: { fail-fast: false, max-parallel: 8, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
-    env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}', MUTANT: '${{ inputs.mutant }}' }
+    env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}', MUTANT: '${{ inputs.mutant }}', AGAIN: '${{ inputs.repeat }}', AT_ONCE: '${{ inputs.at_once }}' }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: |
           grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; if grep -q avx512f /proc/cpuinfo; then [ -n "$TESTS" ] && [ ${{ matrix.n }} -le 2 ] && bash tests/arrive.sh /bin/true $TESTS || true; exit 0; fi
           if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
-          for c in $COMMITS; do [ $c = here ] && c=$GITHUB_SHA; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
-            [ -n "$TESTS" ] && bash tests/arrive.sh $B $TESTS || true; [ -n "$VENDOR" ] && sudo bash tests/vendor.sh $B $VENDOR || true; done
+          grep -m1 'model name' /proc/cpuinfo > took-part.txt; failed=0
+          for c in $COMMITS; do now=0; if [ $c = here ]; then c=$GITHUB_SHA; now=1; fi; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
+            if [ -n "$TESTS" ]; then bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); if [ "${AGAIN:-1}" -gt 1 ]; then echo "--- again, under load"; REPEAT=$AGAIN JOBS=$AT_ONCE bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); fi; fi
+            if [ -n "$VENDOR" ]; then sudo bash tests/vendor.sh $B $VENDOR || failed=$((failed + now)); fi; done; [ $failed = 0 ]
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: { name: 'took-part-${{ matrix.n }}', path: took-part.txt, retention-days: 1, if-no-files-found: ignore }
       - if: ${{ !cancelled() && inputs.mutant && matrix.n == 1 }}
         run: git checkout -q -f $GITHUB_SHA; rustup target add x86_64-unknown-linux-musl; python3 -u tools/mutants.py . /tmp/mut "$MUTANT" 100000 0/1
+  # Green with nothing tested would be misleading.
+  enough:
+    needs: older
+    if: ${{ !cancelled() && inputs.commit }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { pattern: 'took-part-*' }
+      - run: cat took-part-*/took-part.txt || { echo "::error::no machine without AVX-512 took part, nothing was tested"; exit 1; }
   criu:
     if: ${{ inputs.frozen }}
     runs-on: ubuntu-24.04
