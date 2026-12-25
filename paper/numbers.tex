@@ -1,0 +1,18 @@
+% Every number in the paper, with where it comes from. \pending marks what the final evaluation still has to fill in.
+\newcommand{\pending}[1]{{\color{red}#1}}
+\newcommand{\GateDead}{0 of 79}            % gate/results.md, run 51633819204
+\newcommand{\GateAlive}{181 of 181}        % same
+\newcommand{\ModelForms}{1{,}532}          % hwtest, noon 2026-12-24, six server CPU models
+\newcommand{\FlagForms}{358}               % hwtest on dev/lower before the first fix, commit 1acb106
+\newcommand{\Lowered}{\pending{1{,}192}}   % HWTEST_JIT, seed 7, commit fd0ec33
+\newcommand{\SeqPrograms}{\pending{1{,}102{,}038}} % seqtest run 51730690767
+\newcommand{\Mutants}{\pending{91}}        % tools/mutants.py
+\newcommand{\Kernels}{15}                  % bench/kernels.c
+\newcommand{\KernelMean}{\pending{1.15}}   % bench/run.sh on a Ryzen 7 5800X under other load
+\newcommand{\KernelFirst}{4.52}            % the same benchmark before the register pass
+\newcommand{\DriftWrong}{0 of 20}          % eval run 51724877483, torch_tf, AMD to Intel, plain CRIU
+\newcommand{\DriftRight}{52 of 52}         % same run, all other directions
+\newcommand{\DriftFixed}{\pending{?}}      % vendor wakes with transplant
+\newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process
+\newcommand{\WakeCold}{\pending{0.46}}
+\newcommand{\WakeWarm}{\pending{0.13}}

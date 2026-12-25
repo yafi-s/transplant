@@ -24,10 +24,13 @@ pub fn is(c: Code) -> bool { matches!(c.mnemonic(), Mnemonic::Rcpps | Mnemonic::
 
 /// Functions of the old floating-point unit whose last bit depends on the vendor (measured, `eval/vendor`).
 pub fn inexact(c: Code) -> bool { matches!(c.mnemonic(), Mnemonic::Fsin | Mnemonic::Fcos | Mnemonic::Fsincos | Mnemonic::Fptan | Mnemonic::Fpatan | Mnemonic::F2xm1 | Mnemonic::Fyl2x | Mnemonic::Fyl2xp1) }
-/// Offsets in machine code where one of these instructions may stand; whether it does depends on where instructions begin.
+/// Offsets in machine code where one of these instructions may stand; whether it does depends on where instructions begin. The x87 functions are
+/// only looked for in files of ordinary size: their pattern is so common that in PyTorch's 300 MB it matches 38,000 times for nothing.
 pub fn find(b: &[u8]) -> Vec<usize> {
-    let mut v = vec![]; for p in 1..b.len() { if b[p - 1] == 0xd9 && matches!(b[p], 0xf0..=0xf3 | 0xf9 | 0xfb | 0xfe | 0xff) { v.push(p - 1); continue } if b[p] & 0xfe != 0x52 { continue } let at = |n: usize| if p >= n { b[p - n] } else { 0 };
-        if at(1) == 0x0f { v.push(p - 1) } else if at(2) == 0xc5 { v.push(p - 2) } else if at(3) == 0xc4 && at(2) & 31 == 1 { v.push(p - 3) } } v
+    use std::arch::x86_64::*; let old = b.len() <= 16 << 20; let mut v = vec![]; let (n, at) = (b.len(), |p: usize, k: usize| if p >= k { b[p - k] } else { 0 });
+    let mut look = |p: usize| if b[p] & 0xfe == 0x52 { if at(p, 1) == 0x0f { v.push(p - 1) } else if at(p, 2) == 0xc5 { v.push(p - 2) } else if at(p, 3) == 0xc4 && at(p, 2) & 31 == 1 { v.push(p - 3) } } else if b[p] == 0xd9 && p + 1 < n && matches!(b[p + 1], 0xf0..=0xf3 | 0xf9 | 0xfb | 0xfe | 0xff) { v.push(p) };
+    let mut p = 0; while p + 32 <= n { let mut m = unsafe { let x = _mm256_loadu_si256(b.as_ptr().add(p) as *const __m256i); let m = _mm256_cmpeq_epi8(_mm256_and_si256(x, _mm256_set1_epi8(0xfeu8 as i8)), _mm256_set1_epi8(0x52)); _mm256_movemask_epi8(if old { _mm256_or_si256(m, _mm256_cmpeq_epi8(x, _mm256_set1_epi8(0xd9u8 as i8))) } else { m }) } as u32;
+        while m != 0 { look(p + m.trailing_zeros() as usize); m &= m - 1 } p += 32 } for p in p..n { look(p) } v
 }
 
 /// The table a program from `source` needs: number of entries, and where it lies behind the first one (`tables`).
