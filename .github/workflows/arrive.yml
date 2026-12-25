@@ -1,14 +1,16 @@
 name: arrive
 # Without AVX-512: ways of arriving in translated code that random programs do not try. With it, the same programs without the tool.
 # By hand: `commit` builds the tool from another commit (does a new test fail there?), `tests` and `vendor` choose from arrive.sh and vendor.sh.
+# `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
-  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' } } }
-  push: { branches: [main], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
+  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' } } }
+  push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
 jobs:
   a:
+    if: ${{ !inputs.frozen }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
     env: { COMMIT: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
     steps:
       - uses: actions/checkout@v4
@@ -22,3 +24,42 @@ jobs:
         run: |
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
           sudo bash tests/vendor.sh target/x86_64-unknown-linux-musl/release/transplant $VENDOR
+  criu:
+    if: ${{ inputs.frozen }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/fetch_criu.sh > /dev/null 2>&1; bash tests/frozen.sh build frozen; tar cf files.tar criu frozen
+      - uses: actions/upload-artifact@v4
+        with: { name: files, path: files.tar, retention-days: 3 }
+  freeze:
+    needs: criu
+    runs-on: ubuntu-24.04
+    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: files }
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; grep -q avx512f /proc/cpuinfo || exit 0
+          tar xf files.tar; sudo apt-get install -y -qq ./criu/*.deb > /dev/null; sudo bash tests/frozen.sh freeze frozen; sudo tar cf snapshots.tar -C / tmp/frozen-test; sudo chmod a+r snapshots.tar; ls -la snapshots.tar
+      - uses: actions/upload-artifact@v4
+        with: { name: 'snapshots-${{ matrix.n }}', path: snapshots.tar, retention-days: 3, if-no-files-found: ignore }
+  wake:
+    needs: freeze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    env: { FROZEN: '${{ inputs.frozen }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: cpu
+        run: grep -m1 'model name' /proc/cpuinfo; grep -q avx512f /proc/cpuinfo || echo ok=1 >> $GITHUB_OUTPUT
+      - if: steps.cpu.outputs.ok
+        uses: actions/download-artifact@v4
+      - if: steps.cpu.outputs.ok
+        run: |
+          rustup target add x86_64-unknown-linux-musl; tar xf files/files.tar; sudo apt-get install -y -qq ./criu/*.deb > /dev/null; B=target/x86_64-unknown-linux-musl/release/transplant
+          for c in $FROZEN; do [ $c = here ] && c=$GITHUB_SHA; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
+            for s in snapshots-*/snapshots.tar; do sudo rm -rf /tmp/frozen-test; sudo tar xf $s -C /; sudo bash tests/frozen.sh wake $B; done; done

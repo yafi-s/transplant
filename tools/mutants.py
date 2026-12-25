@@ -183,6 +183,8 @@ HARMLESS = {
  "room: places calls return to": "whatever covers such a place covers the end of the call before it, which is refused already",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
  "leaving right after a call: LOW taken anew": "nothing falls through from a call any more: the original call is executed, and its return leads to a place of its own",
+ "second version: settled registers still thought marked empty": "what counts as marked empty includes a slot that is zero, and that is how they are settled",
+ "bounded: old forms clear the rest": "the list only names VEX and EVEX forms, so an old one never gets that far",
  "approx: scalar loads sixteen bytes": "only the lowest element counts; what the others hold, or the end of a page, can only send it to the model, which gives the same",
  "model: flags not written back": "nothing that sets flags is left to the model: ktest, kortest and the comparisons all have lowerings",
  "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",

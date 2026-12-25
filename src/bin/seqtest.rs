@@ -167,20 +167,20 @@ struct Program { f: Vec<Func>, init: u64, start: u64, /// use side entries where
     mend: bool, /// the program expects the `rcpps` and `rsqrtps` of this vendor (`approx::INTEL`, `AMD`); 0: whatever this CPU has
     from: u8, /// it starts with all upper halves of zmm0..15 empty and marked so, which the second version of a function is made for
     zero: bool, /// made with SEQ_HARD=1: most masks begin as a run of up to 32 elements
-    hard: bool, /// translated code is executed step by step, and looked at wherever a signal handler could see the program's own state
-    step: bool }
+    hard: bool, /// translated code is executed step by step, and looked at wherever a signal handler could see the program's own state; 1: which is put back at some of these places, 2: at all
+    step: u8 }
 
 impl Program {
     fn at(&self, ip: u64) -> Option<(usize, usize)> { let n = (ip.wrapping_sub(ORIG) / SLOT) as usize; let f = self.f.get(n)?; f.ins.binary_search_by_key(&ip, |x| x.i.ip()).ok().map(|k| (n, k)) }
     /// Is this instruction part of what the translator was given?
     fn listed(&self, (n, k): (usize, usize)) -> bool { let f = &self.f[n]; f.xlate && !(f.hole.0..f.hole.0 + f.hole.1).contains(&k) }
     fn line(&self) -> String {
-        let mut s = format!("init={:x} start={:x} side={} soft={} tails={} mend={} from={} zero={} hard={} step={}", self.init, self.start, self.side as u8, self.soft, self.tails as u8, self.mend as u8, self.from, self.zero as u8, self.hard as u8, self.step as u8);
+        let mut s = format!("init={:x} start={:x} side={} soft={} tails={} mend={} from={} zero={} hard={} step={}", self.init, self.start, self.side as u8, self.soft, self.tails as u8, self.mend as u8, self.from, self.zero as u8, self.hard as u8, self.step);
         for f in &self.f { let _ = write!(s, " f={}{},{},{},{}:", f.xlate as u8, f.patched as u8, f.hole.0, f.hole.1, f.entry); for b in &f.code { let _ = write!(s, "{b:02x}"); } } s
     }
     fn parse(s: &str) -> Self {
-        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false, hard: false, step: false };
-        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(), "tails" => p.tails = v == "1", "mend" => p.mend = v == "1", "from" => p.from = v.parse().unwrap(), "zero" => p.zero = v == "1", "hard" => p.hard = v == "1", "step" => p.step = v == "1",
+        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false, hard: false, step: 0 };
+        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(), "tails" => p.tails = v == "1", "mend" => p.mend = v == "1", "from" => p.from = v.parse().unwrap(), "zero" => p.zero = v == "1", "hard" => p.hard = v == "1", "step" => p.step = v.parse().unwrap(),
             "f" => { let (h, c) = v.split_once(':').unwrap(); let h: Vec<&str> = h.split(',').collect(); let code: Vec<u8> = (0..c.len() / 2).map(|i| u8::from_str_radix(&c[i * 2..][..2], 16).unwrap()).collect(); let n = p.f.len(); p.f.push(func(n, code, h[0].starts_with('1'), h[0].ends_with('1'), (h[1].parse().unwrap(), h[2].parse().unwrap()), h[3].parse().unwrap()).unwrap()) } _ => {} } } p
     }
     fn show(&self) -> String { let mut o = String::new(); for (n, f) in self.f.iter().enumerate() { let _ = writeln!(o, "  function {n}: {}{}{}", if f.xlate { "translated" } else { "untranslated" }, if f.patched { ", patched" } else { "" }, if f.hole.1 > 0 { format!(", instructions {}..{} unknown to the translator", f.hole.0, f.hole.0 + f.hole.1) } else { String::new() }); for x in &f.ins { let _ = writeln!(o, "    {:x}{} {}", x.i.ip(), if x.i.ip() == self.start { " *" } else { "  " }, x.i); } } o }
@@ -398,7 +398,7 @@ impl Run<'_> {
         for n in 0..8 { if v.k[n] != w.k[n] { return bad("walk: mask", format!("k{n} is {:x} instead of {:x}", v.k[n], w.k[n])) } } if v.mxcsr != w.mxcsr { return bad("walk: mxcsr", format!("{:x} instead of {:x}", v.mxcsr, w.mxcsr)) }
         // These may be wrong if nothing uses them any more. Whether that is so shows when the program goes on with them.
         let flags = (v.rflags ^ w.rflags) & 0xcd5; if flags != 0 { self.hit("walk: flags differ") } if (0..16).any(|n| v.z[n][32..] != w.z[n][32..]) { self.hit("walk: upper halves differ") } if (16..32).any(|n| v.z[n] != w.z[n]) { self.hit("walk: zmm16-31 differ") }
-        if !self.r.one_in(4) { return Ok(None) } push(&v); let to = if self.r.one_in(4) { self.hit("walk: put back into the first version"); self.u[n].as_ref().unwrap().t.map[&b.ip] } else { self.hit("walk: put back where it was"); at }; Ok(Some((v, to)))
+        let all = self.p.step == 2; if all { self.hit("walk: in front of an instruction, in programs where all is put back") } else if !self.r.one_in(4) { return Ok(None) } push(&v); let to = if self.r.one_in(if all { 64 } else { 4 }) { self.hit("walk: put back into the first version"); self.u[n].as_ref().unwrap().t.map[&b.ip] } else { self.hit("walk: put back where it was"); at }; Ok(Some((v, to)))
     }
     /// Run translated code from `at` until it leaves for original code, handling traps and faults as the supervisor does.
     fn translated(&mut self, mut c: Cpu, mut at: u64) -> Result<(Cpu, bool), Verdict> {
@@ -406,7 +406,7 @@ impl Run<'_> {
         loop {
             // what `Tracer::store` does for a thread that continues in translated code
             if !std::mem::take(&mut raw) { if let Some((_, b)) = self.back.range(..=at).next_back().filter(|x| at < x.1.end) { b.dress(&mut c) } }
-            let mut sig = if p.step { walk(&mut c, at, &self.places, std::mem::take(&mut skip)) } else { enter(&mut c, at) };
+            let mut sig = if p.step > 0 { walk(&mut c, at, &self.places, std::mem::take(&mut skip)) } else { enter(&mut c, at) };
             if sig == ARRIVED { match self.arrived(&c)? { Some((d, to)) => { c = d; at = to } None => { at = c.rip; raw = true } } skip = at; continue } let bad = |k, s: String| Err(Verdict::Bad(k, s)); let slot = |o: i64| (AREA + o as u64) as *mut u64;
             if sig == libc::SIGTRAP && c.rip == GATE + 1 { // a call of the model
                 let back = unsafe { *slot(area::S_RET) }; let Some(b) = self.back.range(..=back).next_back().map(|x| x.1.clone()) else { return bad("control", format!("the model is to return to {back:x}")) }; let mut v = c.clone(); v.gpr[0] = unsafe { *slot(area::S_RAX) }; load(&mut v, false); b.recover(&mut v, &area_now());
@@ -473,7 +473,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     if t.steps.iter().any(|s| s.tr && p.at(s.c.rip).is_some_and(|k| homed.contains(&k.0))) { *cov.n.entry("programs that run code with homes").or_default() += 1 }
     for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { let code = p.f[k.0].ins[k.1].i.code(); *cov.forms.entry(code).or_default() += 1; if p.from > 0 && approx::is(code) { *cov.n.entry("approximations of a certain vendor in translated code").or_default() += 1 } } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
     // The first stretch of each instruction, as `Tracer::boundary` has it.
-    let places: Vec<u64> = if p.step { back.iter().filter(|(a, b)| !b.clean && !back.range(..**a).next_back().is_some_and(|p| p.1.ip == b.ip && p.1.end == **a)).map(|x| *x.0).collect() } else { vec![] };
+    let places: Vec<u64> = if p.step > 0 { back.iter().filter(|(a, b)| !b.clean && !back.range(..**a).next_back().is_some_and(|p| p.1.ip == b.ip && p.1.end == **a)).map(|x| *x.0).collect() } else { vec![] };
     Run { p, t: &t, u, jumps: placed, back, image, end, cur: 0, floor: 0, cov, places, past: 0, r: Rng::new(p.init, 99) }.run(c)
 }
 
@@ -486,7 +486,7 @@ enum To { Op(u32), Func(usize), End }
 #[derive(Clone)]
 struct Op { id: u32, i: Instruction, to: Option<To> }
 #[derive(Clone)]
-struct Draft { f: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)>, init: u64, start: Option<u32>, side: bool, soft: u8, mend: bool, from: u8, hard: bool, step: bool }
+struct Draft { f: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)>, init: u64, start: Option<u32>, side: bool, soft: u8, mend: bool, from: u8, hard: bool, step: u8 }
 
 /// SEQ_HARD=1: programs with far more faults at the edges of pages, longer writemasks, more masked bytes and words, more that begin with empty upper
 /// halves, and holes in every kind of function.
@@ -532,7 +532,7 @@ fn fill(code: Code, r: &mut Rng, st: &Style) -> Option<Vec<Instruction>> {
 
 impl Menu {
     fn new() -> Self {
-        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false, hard: false, step: false }); set_ram(&ram0);
+        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false, hard: false, step: 0 }); set_ram(&ram0);
         for code in Code::values() {
             let oc = code.op_code(); if !oc.is_instruction() || !oc.mode64() { continue } let f = code.cpuid_features(); let name = format!("{code:?}");
             if needs_avx512(code) {
@@ -632,7 +632,7 @@ impl Maker<'_> {
 }
 fn make(seed: u64, index: u64, m: &Menu) -> Draft {
     let hard = hard(); let mut r = Rng::new(seed, index); let nf = 2 + r.below(4) as usize; let mut kinds = vec![(false, false)]; for n in 1..nf { kinds.push(if n > 1 && r.one_in(3) { (false, false) } else { (true, r.below(3) != 0) }) }
-    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2), from: 0, hard, step: match std::env::var("SEQ_STEP").as_deref() { Ok("1") => true, Ok("0") => false, _ => Rng::new(seed ^ 0x57e9, index).one_in(6) } }; { let mut r = Rng::new(!seed, index); if r.one_in(4) { d.from = 1 + r.below(2) as u8; if !r.one_in(10) { d.soft = 1 + r.below(2) as u8 } } } let faulty = r.one_in(4) || hard; let mem = r.pick(if hard { &[30, 50, 80] } else { &[10, 30, 50] }); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { from: d.from, r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: if hard { 45 } else { 10 }, faulty, mem } };
+    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2), from: 0, hard, step: match std::env::var("SEQ_STEP").as_deref() { Ok(v @ ("0" | "1" | "2")) => v.parse().unwrap(), _ => { let mut r = Rng::new(seed ^ 0x57e9, index); if r.one_in(6) { 1 + r.one_in(5) as u8 } else { 0 } } } }; { let mut r = Rng::new(!seed, index); if r.one_in(4) { d.from = 1 + r.below(2) as u8; if !r.one_in(10) { d.soft = 1 + r.below(2) as u8 } } } let faulty = r.one_in(4) || hard; let mem = r.pick(if hard { &[30, 50, 80] } else { &[10, 30, 50] }); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { from: d.from, r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: if hard { 45 } else { 10 }, faulty, mem } };
     let mut cold: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)> = vec![];
     // One program in six has the `absolute` pattern, most of these with the empty upper halves that lead to the second version of a function.
     let absolute = { let mut r = Rng::new(seed ^ 0xab5, index); if r.one_in(6) { if r.below(4) != 0 { d.init |= 1 << 17 } Some(1 + r.below(2) as usize) } else { None } };

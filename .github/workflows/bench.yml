@@ -1,0 +1,13 @@
+name: bench
+# Loops compiled for AVX2 against the same loops compiled for AVX-512 and translated, on runners without AVX-512. Three rounds each, because machines are shared.
+on: { workflow_dispatch: {}, push: { branches: [main, dev/next, dev/forms], paths: ['bench/**', '.github/workflows/bench.yml'] } }
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "has AVX-512, nothing to do"; echo "skip=1" >> $GITHUB_ENV; fi
+      - if: env.skip != '1'
+        run: rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; for i in 1 2 3; do echo "round $i"; bash bench/run.sh $PWD/target/x86_64-unknown-linux-musl/release/transplant; done | tee -a $GITHUB_STEP_SUMMARY

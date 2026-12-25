@@ -36,7 +36,7 @@ struct Thread { pid: i32, sh: Shadow, started: bool, /// address of this thread'
 
 /// State set aside while a signal handler runs. On the source CPU the kernel keeps all of it in the signal frame; here it can only keep the part this CPU has.
 #[derive(Clone)]
-struct Frame { rsp: u64, area: Option<u64>, sh: Shadow, /// the thread stood in front of this instruction, in our code: the original address and ours
+struct Frame { rsp: u64, area: Option<u64>, sh: Shadow, /// the thread stood in front of this instruction, in our code: the original address and ours. Ours is 0 if it has yet to be found
     at: Option<(u64, u64)> }
 
 /// Code regions and translations of one address space.
@@ -51,7 +51,8 @@ struct Space { regions: Vec<Region>, funcs: HashMap<u64, std::sync::Arc<elf::Fun
     linker: Option<(u64, u8)>, files: Vec<elf::Map>, /// where code was when all of it was searched
     first: Vec<(u64, u64)>, /// every place that ever was a breakpoint
     ever: std::sync::Arc<std::collections::HashSet<u64>>, /// per module, see `Functions::crossings`
-    cross: HashMap<u64, std::sync::Arc<Vec<u64>>>, /// what goes into the cache
+    cross: HashMap<u64, std::sync::Arc<Vec<u64>>>, /// instructions from which `come_out` has not found a way out
+    stuck: std::collections::HashSet<u64>, /// what goes into the cache
     kept: Kept }
 #[derive(Clone)]
 struct Region { base: u64, used: u64, pool: std::sync::Arc<std::sync::Mutex<Pool>> }
@@ -300,8 +301,9 @@ impl Tracer {
     /// Let the thread go on to the next place where the program's own state is at hand, and put it there. Returns the original address and ours.
     fn come_out(&mut self, tid: i32, sig: i32) -> Result<Option<(u64, u64)>> {
         let pid = self.th[&tid].pid; let mut mask = None; let mut late = vec![]; let mut at = None; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let dead = |_| Error::from_raw_os_error(libc::ESRCH);
-        for _ in 0..400 {
+        let mut seen = vec![]; loop {
             pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if self.in_blob(pid, r.rip) { self.step_out(tid)?; continue } if !self.in_code(pid, r.rip) { break }
+            if let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back() { if self.spaces[&pid].stuck.contains(&b.1.ip) { break } seen.push(b.1.ip) } if seen.len() > 200 { self.spaces.get_mut(&pid).unwrap().stuck.extend(seen); break }
             if let Some(b) = self.boundary(pid, r.rip).cloned() {
                 at = Some((b.ip, r.rip)); if self.native { r.rip = b.ip; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; break }
                 let (a, mut m) = (self.th[&tid].area.unwrap(), Remote(pid)); let mut v = [0u8; 32]; m.read(a + area::V as u64, &mut v).map_err(dead)?; let b = b.begin(&mut v).unwrap(); m.write(a + area::V as u64, &v).map_err(dead)?;
@@ -358,6 +360,21 @@ impl Tracer {
         for n in 0..16 { if bv & 2 != 0 { c.z[n][..16].copy_from_slice(&x[160 + 16 * n..][..16]) } if bv & 4 != 0 { c.z[n][16..32].copy_from_slice(&x[576 + 16 * n..][..16]) } if bv & 0x40 != 0 { c.z[n][32..].copy_from_slice(&x[high + 32 * n..][..32]) } if bv & 0x80 != 0 { c.z[16 + n].copy_from_slice(&x[more + 64 * n..][..64]) } }
         if bv & 0x20 != 0 { for n in 0..8 { c.k[n] = u64::from_le_bytes(x[k + 8 * n..][..8].try_into().unwrap()) } } Some(c)
     }
+    /// A signal may have come between the restore and our taking charge. Then the thread is not at `ip`, where it was frozen, but at the beginning of a
+    /// handler, with a frame on its stack that this kernel has written: the state we know belongs to what it interrupted, not to the handler.
+    pub fn interrupted(&mut self, tid: i32, ip: u64) -> Result<()> {
+        if self.native { return Ok(()) } let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let (mut at, mut sp) = (r.rip, r.rsp); let mut m = Remote(pid); let mut v: Vec<(u64, u64)> = vec![]; let mut word = |a: u64| { let mut b = [0u8; 8]; m.read(a, &mut b).ok().map(|_| u64::from_le_bytes(b)) };
+        while at != ip { let known = |a: &u64| self.spaces.get(&pid).is_some_and(|s| s.returns.contains_key(a)); let (Some(_), Some(from), Some(old)) = (word(sp).filter(known), word(sp + 8 + 168), word(sp + 8 + 160)) else { return Ok(()) }; v.push((sp + 8, from)); if v.len() > 64 { return Ok(()) } (at, sp) = (from, old) }
+        // A handler begins with all vector registers and masks zero.
+        for (rsp, from) in v.into_iter().rev() { let t = self.th.get_mut(&tid).unwrap(); let sh = std::mem::replace(&mut t.sh, Shadow::new()); t.frames.push(Frame { rsp, area: None, sh, at: Some((from, 0)) }) } Ok(())
+    }
+    /// This thread is about to go on in original code, with upper halves that may hold something. If there is AVX-512 code around, go on in its translation.
+    fn arrive(&mut self, tid: i32) -> Result<()> {
+        let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if self.only_soft || self.uses_gs(tid, pid) { return self.uncover(tid, r.rip) }
+        if let Some(jumps) = self.foreign_around(pid, r.rip, &elf::maps(pid)?, &mut HashMap::new()) { self.pull(tid)?; if !(jumps && self.high(tid)) { if let Some(a) = self.enter(tid, r.rip)? { if self.th[&tid].area.is_none() { let n = self.new_area(tid)?; self.th.get_mut(&tid).unwrap().area = Some(n); self.push(tid)? } let (mut r, mut c) = self.load(tid)?; r.gs_base = self.th[&tid].area.unwrap(); c.rip = a; return self.store(tid, &mut r, &c) } } } self.uncover(tid, r.rip)
+    }
+    /// Does it hold anything in the upper halves of the registers that AVX code uses too? With an unknown way in, what the translator says about them may not hold.
+    fn high(&self, tid: i32) -> bool { self.th[&tid].sh.z[..16].iter().any(|z| z[32..] != [0; 32]) }
     /// Is this the breakpoint where a handler returns? Then bring the interrupted state back.
     fn returning(&mut self, tid: i32) -> Result<bool> {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let at = r.rip - 1; let Some(&byte) = self.spaces.get(&pid).and_then(|s| s.returns.get(&at)) else { return Ok(false) };
@@ -379,7 +396,7 @@ impl Tracer {
                 for (at, b) in [(512, &bv.to_le_bytes()[..]), (468, &836u32.to_le_bytes()[..]), (472, &have.to_le_bytes()[..]), (480, &832u32.to_le_bytes()[..]), (832, &0x4650_5845u32.to_le_bytes()[..])] { m.write(fp + at, b).map_err(dead)? } }
             Self::hold(tid)?; pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let st = self.await_one(tid).unwrap_or(0); if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
             if let Some(o) = old { // then add what it has left out
-                let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; if self.native { self.store_all(tid, &c)? } else { self.store(tid, &mut r, &c)? } self.stats.frames += 1 } else if let Some(x) = inner { self.go_in(tid, x)? }
+                let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; if self.native { self.store_all(tid, &c)? } else { self.store(tid, &mut r, &c)?; self.arrive(tid)? } self.stats.frames += 1 } else if let Some(x) = inner { if x.1 == 0 { self.arrive(tid)? } else { self.go_in(tid, x)? } }
             for s in late { unsafe { libc::syscall(libc::SYS_tgkill, tgid(tid).unwrap_or(pid), tid, s) }; }
         } Ok(true)
     }
@@ -603,8 +620,7 @@ impl Tracer {
             let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_err() { continue }
             // In a system call that may be restarted, the kernel still has plans with these registers.
             if let Some(jumps) = self.foreign_around(pid, r.rip, &maps, &mut seen).filter(|_| (r.orig_rax as i64) < 0) {
-                let high = self.th[&t].sh.z[..16].iter().any(|z| z[32..] != [0; 32]); // with an unknown way in, what the translator says about upper halves may not hold here
-                if !(jumps && high) { if let Some(a) = self.enter(tid, r.rip)? { self.equip(tid, pid)?; let (mut r, mut c) = self.load(t)?; r.gs_base = self.th[&t].area.unwrap(); c.rip = a; self.store(t, &mut r, &c)?; self.stats.moved += 1 } }
+                if !(jumps && self.high(t)) { if let Some(a) = self.enter(tid, r.rip)? { self.equip(tid, pid)?; let (mut r, mut c) = self.load(t)?; r.gs_base = self.th[&t].area.unwrap(); c.rip = a; self.store(t, &mut r, &c)?; self.stats.moved += 1 } }
             }
             let end = maps.iter().find(|x| x.start <= r.rsp && r.rsp < x.end).map_or(r.rsp, |x| x.end.min(r.rsp + (512 << 10))); let mut b = vec![0u8; (end - r.rsp) as usize & !7]; if m.read(r.rsp, &mut b).is_err() { continue }
             back.extend(b.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).filter(|v| maps.iter().any(|x| x.exec && x.start + 8 <= *v && *v < x.end)));
