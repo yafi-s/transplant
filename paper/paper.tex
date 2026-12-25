@@ -222,7 +222,8 @@ comparison, \FlagForms{} forms were wrong, although all values were right. That 
 \paragraph{Combinations.} Single instructions did not show the bug that turned ``unable'' into ``able'': an upper half was lost when a function was entered in
 its middle. \ins{seqtest} generates small programs of several functions with loops, calls, tail calls, jumps into the middle and page faults, runs them
 step by step in the model and at full speed in translation, and compares the complete state whenever control leaves translated code. The last complete run had
-\SeqPrograms{} programs without a difference. Every failure is reduced to a few instructions and kept.
+\SeqPrograms{} programs without a difference. One program in six is translated as if its code had been generated at run time, and instructions it is about to execute are changed
+behind the translation's back; all \CodeChanges{} changes were noticed. Every failure is reduced to a few instructions and kept.
 
 \paragraph{Between any two instructions.} One program in six runs with the CPU's trap flag set. Wherever an original instruction begins, the test rebuilds the program's
 state from our records as for a signal and compares all general registers, all \ins{ymm} registers, masks and flags with the model: \WalkPlaces{} places, no difference.

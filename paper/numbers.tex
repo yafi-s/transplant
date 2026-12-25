@@ -3,17 +3,18 @@
 \newcommand{\pending}[1]{{\color{red}#1}}
 \newcommand{\GateDead}{0 of 79}            % gate/results.md, run 51633819204
 \newcommand{\GateAlive}{181 of 181}        % same
-\newcommand{\ModelForms}{1{,}526}          % hwtest, six server CPU models, again with 18f6a0c in run 51794402336: 1,520 on every CPU with AVX-512, 6 (vp2intersect) only on some
+\newcommand{\ModelForms}{1{,}526}          % hwtest, six server CPU models, again with 18f6a0c in run 51794402336: 1,520 on every CPU with AVX-512, 6 (vp2intersect) only on some; de3feb8 in run 51816272041
 \newcommand{\FlagForms}{358}               % hwtest on dev/lower before the first fix, commit 1acb106
-\newcommand{\Lowered}{1{,}469}    % seqtest at 18f6a0c; 57 more are left to the model
-\newcommand{\SeqPrograms}{1{,}057{,}107}    % seqtest run 51794401830, commit 18f6a0c
-\newcommand{\WalkPlaces}{6.2 million}    % same run: 6,241,460
-\newcommand{\WalkVague}{4\,\%}    % same run: 230,500 of 6,241,460
+\newcommand{\Lowered}{1{,}500}    % translation suite at de3feb8; 26 more are left to the model
+\newcommand{\SeqPrograms}{1{,}056{,}485}    % seqtest run 51816269048, commit de3feb8
+\newcommand{\CodeChanges}{42{,}284}    % same run
+\newcommand{\WalkPlaces}{6.3 million}    % same run: 6,283,808
+\newcommand{\WalkVague}{4\,\%}    % same run: 234,581 of 6,283,808
 \newcommand{\Mutants}{157}                 % tests/MUTANTS.md, run 51786817953
 \newcommand{\MutantsCaught}{141}           % same: 139 by random programs, 2 only by a recorded one
 \newcommand{\MutantsNone}{16}              % same: no visible effect, each with a reason
-\newcommand{\ArriveTests}{72}             % tests/arrive.sh (59), vendor.sh (12) and frozen.sh (1)
-\newcommand{\ArriveFailed}{68}            % seen to fail: 56 in runs 51786821491, 51786824517, 51789549508, 51790726032; 12 with bcd32bc on a Ryzen 7 5800X
+\newcommand{\ArriveTests}{75}    % tests/arrive.sh (60), vendor.sh (12) and frozen.sh (3), run 51816947499 and 51816427405
+\newcommand{\ArriveFailed}{70}    % seen to fail before a fix: 55, 12 and 3
 \newcommand{\Kernels}{16}                  % bench/kernels.c
 \newcommand{\KernelMean}{1.02}    % workflow bench, run 51794402429, commit 18f6a0c, AMD EPYC 7763, three rounds
 \newcommand{\KernelMin}{0.53}    % same
