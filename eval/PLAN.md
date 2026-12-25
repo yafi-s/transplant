@@ -109,6 +109,16 @@ first result.
   a success nor a failure.
 - A later version of the tool gets its own run and its own table, with its commit. Earlier results stay.
 
+## The registered run
+
+Written down before it started, on 2026-12-25.
+
+- The tool: commit `18f6a0c63a13b1a51c386769293409568a2e7782`, `main` at that time. Every step uses it, and it does not change, whatever comes out.
+- The steps, in this order, are those of [`full.py`](full.py): freezing and the first half of the wakes; the second half; Dr.avx; the moves between machines with AVX-512; Intel SDE, if the owner starts it.
+- The version before it that was measured here is 3a82c9e. It failed `in_handler` frozen outside its handler (0 of 18 wakes, 6 snapshots). What has changed since has not been run on these machines, except by its own tests.
+- No repeat replaces a first wake. If a job is lost or runs out of time, the wakes it did not make are made by another run with the same commit, and that is said.
+- `llama` is expected to fail when frozen on a CPU with AMX.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.

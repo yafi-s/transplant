@@ -1,2 +1,13 @@
-{ "note": "rehearsal for Dr.avx: can it attach to a process that CRIU restored on the machine it was frozen on? Not a result",
-  "tool": "3a82c9e606a7369484851f3848bd816597dd8fa3", "reuse_run": "51726200319", "programs": ["bash_loop", "py_idle", "np_blas"], "os": "ubuntu-22.04", "window": 15, "minutes": 60, "fresh": false, "methods": "criu,dravx" }
+{
+ "note": "registered run, step 1",
+ "tool": "18f6a0c63a13b1a51c386769293409568a2e7782",
+ "window": 30,
+ "minutes": 150,
+ "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft",
+ "snapshots": 3,
+ "machines_per_program": 2,
+ "part": [
+  1,
+  2
+ ]
+}
