@@ -242,8 +242,10 @@ impl Jit {
     fn run(&mut self, c: &mut Cpu, i: &Instruction, ip: u64) -> Option<i32> {
         use transplant::xlate::{area, translate, Pool}; let mut p = Pool::new(self.code as u64); let mut ret = Instruction::with(Code::Retnq); ret.set_len(1); ret.set_ip(i.next_ip()); assert_eq!(ret.ip(), i.next_ip()); let at = self.code as u64 + Pool::SIZE as u64; let _ = ip;
         let t = translate(&[*i, ret], i.ip(), at, &mut p, |_| false).unwrap_or_else(|e| panic!("{i}: {e}")); if t.slow > 0 { return None }
+        // Where a lowering leaves some values to the original instruction, that has to trap here too, and not run with registers nobody has filled.
+        let mut code = t.code.clone(); for from in [Some(0), t.second].into_iter().flatten() { let mut d = Decoder::with_ip(64, &t.code[from..], from as u64, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { code[i.ip() as usize..][..2].copy_from_slice(&[0x0f, 0x0b]) } } }
         unsafe {
-            std::ptr::copy_nonoverlapping(p.bytes.as_ptr(), self.code, p.bytes.len()); std::ptr::copy_nonoverlapping(t.code.as_ptr(), at as *mut u8, t.code.len()); let b = area::pack(&c.z, &c.k); std::ptr::copy_nonoverlapping(b.as_ptr(), self.area, b.len());
+            std::ptr::copy_nonoverlapping(p.bytes.as_ptr(), self.code, p.bytes.len()); std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len()); let b = area::pack(&c.z, &c.k); std::ptr::copy_nonoverlapping(b.as_ptr(), self.area, b.len());
             if sigsetjmp_shim(&raw mut JB as *mut u64) != 0 { return Some(SIG) } install(); run_avx2(c, t.entry as *const u8); let mut b = [0u8; area::USED]; std::ptr::copy_nonoverlapping(self.area, b.as_mut_ptr(), b.len()); let (z, k) = area::unpack(&b); for n in 0..32 { if n < 16 { c.z[n][32..].copy_from_slice(&z[n][32..]) } else { c.z[n] = z[n] } } c.k = k;
         }
         Some(0)

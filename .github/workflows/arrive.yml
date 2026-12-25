@@ -1,29 +1,41 @@
 name: arrive
 # Without AVX-512: ways of arriving in translated code that random programs do not try. With it, the same programs without the tool.
-# By hand: `commit` builds the tool from another commit (does a new test fail there?), `tests` and `vendor` choose from arrive.sh and vendor.sh.
+# By hand: `commit` is a list of commits to build the tool from (does a new test fail there?), `tests` and `vendor` choose from arrive.sh and vendor.sh.
 # `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
   workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' } } }
   push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
 jobs:
   a:
-    if: ${{ !inputs.frozen }}
+    if: ${{ !inputs.frozen && !inputs.commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
-    env: { COMMIT: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
+    env: { TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: "${{ inputs.commit != '' && '0' || '1' }}" }
       - run: |
-          grep -m1 'model name' /proc/cpuinfo; if [ -n "$COMMIT" ]; then git log -1 --oneline "$COMMIT"; rm -rf src; git checkout "$COMMIT" -- src Cargo.toml Cargo.lock; fi
-          rustup target add x86_64-unknown-linux-musl; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
-      - if: ${{ !cancelled() }}
-        run: bash tests/arrive.sh target/x86_64-unknown-linux-musl/release/transplant $TESTS
+          grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
+      - run: bash tests/arrive.sh target/x86_64-unknown-linux-musl/release/transplant $TESTS
       - if: ${{ !cancelled() && inputs.vendor }}
         run: |
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
           sudo bash tests/vendor.sh target/x86_64-unknown-linux-musl/release/transplant $VENDOR
+  # Do the tests fail with the tool of older commits? Machines with AVX-512 cannot tell and stop at once. This job does not fail.
+  older:
+    if: ${{ inputs.commit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "has AVX-512, nothing to do"; exit 0; fi
+          rustup target add x86_64-unknown-linux-musl; if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
+          for c in $COMMITS; do echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
+            [ -n "$TESTS" ] && bash tests/arrive.sh $B $TESTS || true; [ -n "$VENDOR" ] && sudo bash tests/vendor.sh $B $VENDOR || true; done
   criu:
     if: ${{ inputs.frozen }}
     runs-on: ubuntu-24.04
@@ -62,4 +74,4 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl; tar xf files/files.tar; sudo apt-get install -y -qq ./criu/*.deb > /dev/null; B=target/x86_64-unknown-linux-musl/release/transplant
           for c in $FROZEN; do [ $c = here ] && c=$GITHUB_SHA; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
-            for s in snapshots-*/snapshots.tar; do sudo rm -rf /tmp/frozen-test; sudo tar xf $s -C /; sudo bash tests/frozen.sh wake $B; done; done
+            bad=0; for s in snapshots-*/snapshots.tar; do sudo rm -rf /tmp/frozen-test; sudo tar xf $s -C /; sudo bash tests/frozen.sh wake $B || bad=1; done; [ $c = $GITHUB_SHA ] && [ $bad = 1 ] && failed=1; done; exit ${failed:-0}

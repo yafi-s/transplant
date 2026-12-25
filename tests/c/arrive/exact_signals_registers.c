@@ -1,4 +1,4 @@
-// the same as exact_signals for a loop that does not touch memory. Not in the default list: whether this has to be exact is an open decision
+// the same as exact_signals for a loop that does not touch memory
 // flags: -O1
 //> outside the loop: 0
 //> general registers changed: 0

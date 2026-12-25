@@ -16,7 +16,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { i: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { i: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } }
     env: { COUNT: '${{ inputs.count || 60000 }}', SEED: '${{ github.run_id }}${{ matrix.i }}', SEQ_STOP: 3, HARD: '${{ inputs.hard }}', SEQ_STEP: '${{ inputs.step }}' }
     steps:
       - uses: actions/download-artifact@v4
