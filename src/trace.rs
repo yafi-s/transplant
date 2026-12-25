@@ -55,7 +55,7 @@ pub struct Stats { pub traps: u64, pub executed: u64, pub cleared: u64, pub ambi
 
 pub struct Tracer { th: HashMap<i32, Thread>, early: HashMap<i32, i32>, pub stats: Stats, xsave: Vec<u8>, pub verbose: bool, main: i32, pub exit: Option<i32>, spaces: HashMap<i32, Space>, pending: Vec<(i32, i32)>, blob: Option<std::sync::Arc<soft::Blob>>, /// this CPU has AVX-512: only other foreign instructions are our business
     native: bool, /// where translations are kept, what earlier wakes left there, processes that have ended, and when something new was last translated
-    pub store: Option<std::path::PathBuf>, old: BTreeMap<i32, Kept>, gone: BTreeMap<i32, Kept>, fresh: Option<std::time::Instant>, /// interpret everything, never translate
+    pub store: Option<std::path::PathBuf>, old: BTreeMap<i32, Kept>, gone: BTreeMap<i32, Kept>, fresh: Option<std::time::Instant>, told: std::collections::BTreeSet<String>, /// interpret everything, never translate
     pub only_soft: bool }
 
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -64,7 +64,7 @@ extern "C" fn on_stop(_: i32) { STOP.store(true, std::sync::atomic::Ordering::Re
 impl Tracer {
     /// Ctrl-C and SIGTERM end the run in an orderly way. The traced processes end with it.
     pub fn stop_on_signals() { unsafe { let mut a: libc::sigaction = std::mem::zeroed(); a.sa_sigaction = on_stop as extern "C" fn(i32) as *const () as usize; for s in [libc::SIGINT, libc::SIGTERM] { libc::sigaction(s, &a, std::ptr::null_mut()); } } }
-    pub fn new(main: i32) -> Self { let n = unsafe { std::arch::x86_64::__cpuid_count(13, 0) }.ecx as usize; Tracer { th: HashMap::new(), early: HashMap::new(), stats: Stats { profile: std::env::var_os("TRANSPLANT_PROFILE").map(|_| HashMap::new()), ..Default::default() }, xsave: vec![0; n.max(4096)], verbose: false, main, exit: None, spaces: HashMap::new(), pending: vec![], store: None, old: BTreeMap::new(), gone: BTreeMap::new(), fresh: None, native: { let n = std::arch::is_x86_feature_detected!("avx512f"); crate::NATIVE.store(n, std::sync::atomic::Ordering::Relaxed); n }, blob: if std::env::var_os("TRANSPLANT_TRAP").is_some() { None } else { soft::Blob::new().map(std::sync::Arc::new) }, only_soft: std::env::var_os("TRANSPLANT_SOFT").is_some() } }
+    pub fn new(main: i32) -> Self { let n = unsafe { std::arch::x86_64::__cpuid_count(13, 0) }.ecx as usize; Tracer { th: HashMap::new(), early: HashMap::new(), stats: Stats { profile: std::env::var_os("TRANSPLANT_PROFILE").map(|_| HashMap::new()), ..Default::default() }, xsave: vec![0; n.max(4096)], verbose: false, main, exit: None, spaces: HashMap::new(), pending: vec![], store: None, old: BTreeMap::new(), gone: BTreeMap::new(), fresh: None, told: Default::default(), native: { let n = std::arch::is_x86_feature_detected!("avx512f"); crate::NATIVE.store(n, std::sync::atomic::Ordering::Relaxed); n }, blob: if std::env::var_os("TRANSPLANT_TRAP").is_some() { None } else { soft::Blob::new().map(std::sync::Arc::new) }, only_soft: std::env::var_os("TRANSPLANT_SOFT").is_some() } }
     pub fn add(&mut self, tid: i32, pid: i32, sh: Shadow) { self.th.insert(tid, Thread { pid, sh, started: true, area: None, frames: vec![], entering: false }); }
     pub fn seize(tid: i32) -> Result<()> { pt(libc::PTRACE_SEIZE, tid, 0, OPTS).map(|_| ()) }
 
@@ -154,7 +154,7 @@ impl Tracer {
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at, &stops)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
-        let known = func.is_some(); let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start;
+        let known = func.is_some(); let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start;
         // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
         let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
@@ -263,7 +263,7 @@ impl Tracer {
         for x in maps.iter().filter(|x| x.exec) {
             let Some((_, base)) = elf::module(&maps, x.start) else { continue }; let mut b = vec![0u8; (x.end - x.start) as usize]; if m.read(x.start, &mut b).is_err() { continue } let hits = approx::find(&b); if hits.is_empty() { continue }
             if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::load(&mut m, base).unwrap_or_default(); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); } let funcs = self.spaces[&pid].funcs[&base].clone(); let mut done = 0;
-            for h in hits { let at = x.start + h as u64; if at < done { continue } let Some((lo, hi)) = funcs.containing(at) else { unsure += 1; continue }; let Some(ins) = whole(&mut m, lo, hi, lo, &BTreeMap::new()) else { unsure += 1; continue }; for i in ins.iter().filter(|i| approx::is(i.code())) { stops.insert(i.ip(), b[(i.ip() - x.start) as usize]); } done = hi; }
+            for h in hits { let at = x.start + h as u64; if at < done { continue } let Some((lo, hi)) = funcs.containing(at) else { unsure += 1; continue }; let Some(ins) = whole(&mut m, lo, hi, lo, &BTreeMap::new()) else { unsure += 1; continue }; for i in ins.iter().filter(|i| approx::is(i.code()) || approx::inexact(i.code())) { stops.insert(i.ip(), b[(i.ip() - x.start) as usize]); } done = hi; }
         }
         for a in stops.keys() { poke(pid, *a, &[0xcc])? } eprintln!("transplant: keeping the approximations of the CPU before: {} instructions in process {pid}, {:.0} ms{}", stops.len(), t0.elapsed().as_secs_f64() * 1e3, if unsure > 0 { format!("; {unsure} places outside known functions left alone") } else { String::new() });
         { let s = self.spaces.entry(pid).or_default(); s.stops = std::sync::Arc::new(stops); s.kept.searched = true } self.note(); Ok(())
@@ -273,6 +273,13 @@ impl Tracer {
         let pid = self.th[&tid].pid; let Some(s) = self.spaces.get(&pid).map(|s| s.stops.clone()).filter(|s| !s.is_empty()) else { return Ok(false) }; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?;
         if !s.contains_key(&(r.rip - 1)) { return Ok(false) } r.rip -= 1; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; Ok(true)
     }
+    /// Is it an x87 function? Those cannot be reproduced: say so the first time each is used, and let this CPU do it.
+    fn harmless(&mut self, tid: i32) -> Result<bool> {
+        let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut b = [0u8; 2]; if Remote(pid).read(r.rip, &mut b).is_err() { return Ok(false) } let s = self.spaces.get_mut(&pid).unwrap(); unstop(&s.stops, r.rip, &mut b);
+        let i = Decoder::with_ip(64, &b, r.rip, DecoderOptions::NONE).decode(); if !approx::inexact(i.code()) { return Ok(false) } let byte = s.stops[&r.rip]; std::sync::Arc::make_mut(&mut s.stops).remove(&r.rip); poke(pid, r.rip, &[byte])?;
+        self.tell(&i); Ok(true)
+    }
+    fn tell(&mut self, i: &iced_x86::Instruction) { let name = format!("{:?}", i.mnemonic()).to_lowercase(); if self.told.insert(name.clone()) { eprintln!("transplant: the program uses {name}, whose last bit differs between Intel and AMD; from here on its numbers may differ from the CPU before") } }
     /// Execute the one instruction this thread stands on, on a CPU that has everything else. Registers beyond AVX are left as they are.
     fn approximate(&mut self, tid: i32) -> Result<i32> {
         let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?;
@@ -365,7 +372,7 @@ impl Tracer {
                 if !first && matches!(sig, libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) { pt(libc::PTRACE_LISTEN, tid, 0, 0)?; } else { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             }
             _ if sig == libc::SIGTRAP && self.th[&tid].entering => { self.th.get_mut(&tid).unwrap().entering = false; self.entered(tid)?; pt(libc::PTRACE_CONT, tid, 0, 0)?; }
-            _ if sig == libc::SIGTRAP && self.stopped(tid)? => { let s = if self.native { self.approximate(tid)? } else { self.illegal(tid)? }; pt(libc::PTRACE_CONT, tid, 0, s as usize)?; }
+            _ if sig == libc::SIGTRAP && self.stopped(tid)? => { let s = if self.harmless(tid)? { 0 } else if self.native { self.approximate(tid)? } else { self.illegal(tid)? }; pt(libc::PTRACE_CONT, tid, 0, s as usize)?; }
             _ if self.native && ev == 0 && (sig == libc::SIGILL || self.th[&tid].area.is_none()) => { pt(libc::PTRACE_CONT, tid, 0, sig as usize)?; }
             _ if sig == libc::SIGTRAP && self.returning(tid)? => { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             _ => { let s = match sig { libc::SIGILL => self.illegal(tid)?, libc::SIGSEGV | libc::SIGBUS => self.fault(tid, sig)?, s => s }; if s != 0 && self.handled(tid, s) { self.set_aside(tid)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { pt(libc::PTRACE_CONT, tid, 0, s as usize)?; } }
