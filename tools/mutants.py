@@ -184,6 +184,7 @@ HARMLESS = {
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
  "leaving right after a call: LOW taken anew": "nothing falls through from a call any more: the original call is executed, and its return leads to a place of its own",
  "second version: settled registers still thought marked empty": "what counts as marked empty includes a slot that is zero, and that is how they are settled",
+ "begin: bytes that should be 0 left alone": "the byte is only out of date because the register is written again before anything reads it, and a signal handler sees no upper halves",
  "bounded: old forms clear the rest": "the list only names VEX and EVEX forms, so an old one never gets that far",
  "approx: scalar loads sixteen bytes": "only the lowest element counts; what the others hold, or the end of a page, can only send it to the model, which gives the same",
  "model: flags not written back": "nothing that sets flags is left to the model: ktest, kortest and the comparisons all have lowerings",
