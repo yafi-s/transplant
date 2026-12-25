@@ -1,0 +1,104 @@
+% Read levels and what each source supports: see related.md. Accessed 2026-12-24 and 2026-12-25.
+
+% Cross-vendor numerical drift
+@misc{ocallahan2021diverge, author={O'Callahan, Robert}, title={rr Trace Portability: Diverging Behavior of {RSQRTSS} in {AMD} vs {Intel}}, year={2021}, url={https://robert.ocallahan.org/2021/09/rr-trace-portability-diverging-behavior.html}}
+@misc{ocallahan2021emulate, author={O'Callahan, Robert}, title={Emulating {AMD} Approximate Arithmetic Instructions On {Intel}}, year={2021}, url={https://robert.ocallahan.org/2021/09/emulating-amd-rsqrtss-etc-on-intel.html}}
+@misc{ocallahan2026remix, author={O'Callahan, Robert}, title={Releasing rr Remix}, year={2026}, url={https://robert.ocallahan.org/2026/12/rr-remix.html}, note={source: github.com/rr-debugger/rr at 73a7a59}}
+@inproceedings{ocallahan2017rr, author={O'Callahan, Robert and Jones, Chris and Froyd, Nathan and Huey, Kyle and Noll, Albert and Partush, Nimrod}, title={Engineering Record and Replay for Deployability}, booktitle={USENIX ATC}, year={2017}}
+@misc{shadps4_5241, author={{shadPS4 project}}, title={cpu\_patches: Patch (V){RCPPS} and (V){RSQRTPS} on {Intel} (PR 5241)}, year={2026}, url={https://github.com/shadps4-emu/shadPS4/pull/5241}}
+@misc{hakux_316, author={{hakuX-lr project}}, title={Correct {RCPSS}/{RCPPS} register forms in the guest on {AMD} (PR 316)}, year={2026}, url={https://github.com/portare-ch/hakuX-lr/pull/316}}
+@misc{dawson2013, author={Dawson, Bruce}, title={Floating-Point Determinism}, year={2013}, url={https://randomascii.wordpress.com/2013/07/16/floating-point-determinism/}}
+@misc{onemkl_cnr, author={{Intel}}, title={{oneMKL} Developer Guide: Conditional Numerical Reproducibility}, url={https://www.intel.com/content/www/us/en/docs/onemkl/developer-guide-linux/2025-2/get-started-with-conditional-num-reproducibility.html}}
+@misc{bochs_rcp, author={{Bochs project}}, title={cpu/sse\_rcp.cc}, url={https://github.com/bochs-emu/Bochs/blob/master/bochs/cpu/sse_rcp.cc}}
+@misc{qemu_opssse, author={{QEMU project}}, title={target/i386/ops\_sse.h and cpu.c}, url={https://github.com/qemu/qemu/tree/master/target/i386}}
+@misc{vex_isel, author={{Valgrind project}}, title={{VEX}/priv/host\_amd64\_isel.c}, url={https://sourceware.org/git/?p=valgrind.git}}
+@article{ahrens2020repro, author={Ahrens, Willow and Demmel, James and Nguyen, Hong Diep}, title={Algorithms for Efficient Reproducible Floating Point Summation}, journal={ACM Transactions on Mathematical Software}, volume={46}, number={3}, year={2020}, doi={10.1145/3389360}}
+@misc{pytorch_repro, author={{PyTorch}}, title={Reproducibility}, url={https://docs.pytorch.org/docs/2.16/notes/randomness.html}}
+@misc{intel_approx_ref, author={Cornea, Marius}, title={Reference Implementations for {Intel} Architecture Approximation Instructions {VRCP14}, {VRSQRT14}, {VRCP28}, {VRSQRT28}, and {VEXP2}}, year={2015}, url={https://www.intel.com/content/www/us/en/developer/articles/code-sample/reference-implementations-for-ia-approximation-instructions-vrcp14-vrsqrt14-vrcp28-vrsqrt28-vexp2.html}}
+@misc{skiarust_rcp14, author={{CoolBeansStudioOfficial/skia-rust}}, title={Estimate tables and rcp14/rsqrt14 model (PR 27)}, year={2026}, url={https://github.com/CoolBeansStudioOfficial/skia-rust/pull/27}}
+
+% Running AVX-512 programs on CPUs without it
+@inproceedings{tang2026dravx, author={Tang, Yue and Wu, Mianzhi and Li, Yufeng and Liao, Haoyu and Guo, Jianmei and Huang, Bo}, title={{Dr.avx}: A Dynamic Compilation System for Seamlessly Executing Hardware-Unsupported Vectorization Instructions}, booktitle={CGO}, pages={403--415}, year={2026}, doi={10.1109/CGO68049.2026.11394840}}
+@misc{dravx_code, author={{solecnugit}}, title={{Dr.avx} source repository}, year={2026}, url={https://github.com/solecnugit/Dr.avx}, note={commit 5ad5201}}
+@misc{dravx_artifact, author={{Dr.avx authors}}, title={{Dr.avx} Artifact Evaluation Guide}, year={2026}, doi={10.5281/zenodo.17902199}}
+@misc{montage_patent, author={Cai, Yu and Zhang, Chunhui}, title={Method and apparatus for live migration of virtual machine}, howpublished={US Patent 12817653 B2, Montage Technology}, year={2026}}
+@misc{redhat_patent, author={Mehra, Ashutosh and Heidinga, Daniel}, title={Portability of virtual machine checkpoints without affecting the performance of the application}, howpublished={US Patent 12504984 B2, Red Hat}, year={2025}}
+@misc{amazon_patent, author={Gadalin, Alexey and Faust, Ethan John and Valter, Anton}, title={Emulation layer for overcoming incompatibilities in virtual machine instance migration}, howpublished={US Patent 11803407 B1}, year={2023}}
+@misc{intel_patent, author={Sondag, Tyler and Sheffield, David and Pediaditaki, Sofia}, title={Apparatus and method for managing unsupported {ISA} features in a virtualized environment}, howpublished={US Patent 12223318 B2}, year={2025}}
+@misc{ibm_patent, author={Veale, Brian and Flores, Arnold and Albot, Andre and Casas, Juan}, title={Disabling a processor facility on a new processor generation without breaking binary compatibility}, howpublished={US Patent 12436818 B2}, year={2025}}
+@misc{undo_avx512, author={{Undo}}, title={{AVX-512} recording portability; release notes}, url={https://docs.undo.io/GlibcAVX512.html}}
+@inproceedings{he2026chimera, author={He, Jiatai and Pan, Qinglin and Zhao, Ruilin and Qi, Ji and Liang, Kaiwen and Xu, Jiahao and Li, Zhiyuan and Wang, Yuexiang and Yu, Jiageng and Wu, Yanjun}, title={Chimera: Transparent and High-Performance {ISAX} Heterogeneous Computing via Binary Rewriting}, booktitle={EuroSys}, pages={279--295}, year={2026}, doi={10.1145/3767295.3769323}}
+@inproceedings{georgakoudis2014, author={Georgakoudis, Giorgis and Nikolopoulos, Dimitrios S. and Vandierendonck, Hans and Lalis, Spyros}, title={Fast Dynamic Binary Rewriting for Flexible Thread Migration on Shared-{ISA} Heterogeneous {MPSoC}s}, booktitle={SAMOS}, pages={156--163}, year={2014}, doi={10.1109/SAMOS.2014.6893207}}
+@inproceedings{li2010, author={Li, Tong and Brett, Paul and Knauerhase, Rob and Koufaty, David and Reddy, Dheeraj and Hahn, Scott}, title={Operating System Support for Overlapping-{ISA} Heterogeneous Multi-Core Architectures}, booktitle={HPCA}, year={2010}, doi={10.1109/HPCA.2010.5416660}}
+@mastersthesis{brantsch2019, author={Brantsch, Peter}, title={Core Specialization for {AVX-512} Using Fault-and-Migrate}, school={Karlsruhe Institute of Technology}, year={2019}}
+@misc{dynamo543, author={{ai-dynamo/snapshot}}, title={Issue 543 and PR 547: refuse a restore onto a {CPU} missing an instruction set}, year={2026}, url={https://github.com/ai-dynamo/snapshot/issues/543}}
+@inproceedings{bapat2024dapper, author={Bapat, Abhishek and Shastri, Jaidev and Wang, Xiaoguang and Sundarasamy, Abilesh and Ravindran, Binoy}, title={Dapper: A Lightweight and Extensible Framework for Live Program State Rewriting}, booktitle={ICDCS}, pages={738--749}, year={2024}, doi={10.1109/ICDCS60910.2024.00074}}
+@inproceedings{barbalace2015popcorn, author={Barbalace, Antonio and Sadini, Marina and Ansary, Saif and Jelesnianski, Christopher and Ravichandran, Akshay and Kendir, Cagil and Murray, Alastair and Ravindran, Binoy}, title={Popcorn: Bridging the Programmability Gap in Heterogeneous-{ISA} Platforms}, booktitle={EuroSys}, year={2015}, doi={10.1145/2741948.2741962}}
+@inproceedings{barbalace2017, author={Barbalace, Antonio and Lyerly, Robert and Jelesnianski, Christopher and Carno, Anthony and Chuang, Ho-Ren and Legout, Vincent and Ravindran, Binoy}, title={Breaking the Boundaries in Heterogeneous-{ISA} Datacenters}, booktitle={ASPLOS}, year={2017}, doi={10.1145/3037697.3037738}}
+@article{xing2021hcontainer, author={Xing, Tong and Barbalace, Antonio and Olivier, Pierre and Karaoui, Mohamed L. and Wang, Wei and Ravindran, Binoy}, title={{H-Container}: Enabling Heterogeneous-{ISA} Container Migration in Edge Computing}, journal={ACM Transactions on Computer Systems}, year={2021}, doi={10.1145/3524452}}
+@misc{opemu_linux, author={{opemu-linux contributors}}, title={{OPEMU} for {Linux}}, url={https://github.com/mirh/opemu-linux}}
+@misc{arm64_legacy, author={{Linux kernel}}, title={Legacy instructions (arm64)}, url={https://docs.kernel.org/arch/arm64/legacy_instructions.html}}
+@misc{phi_avx512, author={{Lasimeri}}, title={{Intel-Phi-AVX512}}, url={https://github.com/Lasimeri/Intel-Phi-AVX512}}
+@inproceedings{jacobs2024lazypoline, author={Jacobs, Adriaan and G{\"u}lmez, Merve and Andries, Alicia and Volckaert, Stijn and Voulimeneas, Alexios}, title={System Call Interposition Without Compromise}, booktitle={DSN}, pages={183--194}, year={2024}, doi={10.1109/DSN58291.2024.00030}}
+@inproceedings{yasukata2023zpoline, author={Yasukata, Kenichi and Tazaki, Hajime and Aublin, Pierre-Louis and Ishiguro, Kenta}, title={zpoline: a system call hook mechanism based on binary rewriting}, booktitle={USENIX ATC}, year={2023}}
+@article{buck2000, author={Buck, Bryan and Hollingsworth, Jeffrey K.}, title={An {API} for Runtime Code Patching}, journal={International Journal of High Performance Computing Applications}, pages={317--329}, year={2000}, doi={10.1177/109434200001400404}}
+@misc{dmtcp_faq, author={{DMTCP project}}, title={{FAQ}}, url={https://dmtcp.sourceforge.io/FAQ.html}}
+
+% Emulators
+@misc{box64_3843, author={{Box64}}, title={PR 3843}, url={https://github.com/ptitSeb/box64/pull/3843}}
+@misc{fex_6238, author={{FEX-Emu}}, title={PR 6238}, url={https://github.com/FEX-Emu/FEX/pull/6238}}
+@misc{rosetta, author={{Apple}}, title={About the {Rosetta} translation environment}, url={https://developer.apple.com/documentation/apple-silicon/about-the-rosetta-translation-environment}}
+@misc{prism, author={{Microsoft}}, title={How x86 emulation works on {Arm}}, url={https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation}}
+@misc{intel_sde, author={{Intel}}, title={{Intel} Software Development Emulator}, url={https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html}}
+@misc{unicorn, author={{Unicorn project}}, title={Unicorn Engine source}, url={https://github.com/unicorn-engine/unicorn}}
+@misc{valgrind383010, author={{Valgrind}}, title={Bug 383010: {AVX-512} support}, url={https://bugs.kde.org/show_bug.cgi?id=383010}}
+@misc{dr_deploy, author={{DynamoRIO}}, title={Deployment}, url={https://dynamorio.org/page_deploy.html}}
+@misc{miri_avx512, author={{Miri}}, title={intrinsics/x86/avx512.rs}, url={https://github.com/rust-lang/miri/blob/master/src/intrinsics/x86/avx512.rs}}
+
+% Current practice at providers
+@misc{criu_src, author={{CRIU project}}, title={{CRIU} source and documentation (criu-dev)}, url={https://github.com/checkpoint-restore/criu}}
+@misc{firecracker, author={{Firecracker project}}, title={Snapshot support; {CPU} templates}, url={https://github.com/firecracker-microvm/firecracker/tree/main/docs}}
+@misc{qemu_cpu, author={{QEMU project}}, title={x86 {CPU} models}, url={https://www.qemu.org/docs/master/system/i386/cpu.html}}
+@techreport{intel_flex, author={{Intel}}, title={{Intel} Virtualization Technology {FlexMigration} Application Note}, number={323850-002}, institution={Intel}, year={2011}}
+@techreport{amd_extmig, author={{AMD}}, title={Live Migration with {AMD-V} Extended Migration Technology}, number={43781 Rev. 3.00}, institution={AMD}, year={2008}}
+@misc{vmware_evc, author={{VMware}}, title={{EVC} Explained}, url={https://www.vmware.com/docs/enhanced-vmotion-compatibility-evc-explained}}
+@misc{hyperv, author={{Microsoft}}, title={Processor compatibility mode for {Hyper-V}}, url={https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/processor-compatibility-mode}}
+@misc{gvisor_cr, author={{gVisor authors}}, title={Checkpoint/Restore}, url={https://gvisor.dev/docs/user_guide/checkpoint_restore/}}
+@misc{crac_cpu, author={{CRaC project}}, title={{CPU} features}, url={https://github.com/CRaC/docs/blob/master/cpu-features.md}}
+@misc{azul_cpu, author={{Azul}}, title={{CRaC} {CPU} features}, url={https://docs.azul.com/core/crac/cpu-features}}
+@misc{modal_docs, author={{Modal}}, title={Memory Snapshots}, url={https://modal.com/docs/guide/memory-snapshots}}
+@misc{modal_blog, author={Belotti, Jonathon}, title={Modal blog on memory snapshots}, year={2025}, url={https://modal.com/blog/mem-snapshots}}
+@misc{modal_gpu, author={Frye, Charles and Belotti, Jonathon and Bernhardsson, Erik and Bubna, Akshat}, title={Modal blog on serverless {GPUs}}, year={2026}, url={https://modal.com/blog/truly-serverless-gpus}}
+@misc{cerebrium, author={Hamdulay, Yaseen}, title={Reducing {GPU} Cold Starts with Memory Snapshots}, year={2026}, url={https://cerebrium.ai/blog/reducing-gpu-cold-starts-with-memory-snapshots-restoring-cuda-workloads-in-second}}
+@misc{gke_snap, author={{Google Cloud}}, title={{GKE} Pod snapshots}, url={https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots}}
+@misc{dynamo_guide, author={{NVIDIA}}, title={Dynamo Snapshot guide v1.1.1}, url={https://docs.nvidia.com/dynamo/v1.1.1/kubernetes-deployment/deployment-guide/snapshot}}
+@misc{cudackpt, author={{NVIDIA}}, title={cuda-checkpoint}, url={https://github.com/NVIDIA/cuda-checkpoint}}
+@misc{fly, author={{Fly.io}}, title={Suspend and resume}, url={https://docs.fly.io/reference/suspend-resume}}
+@misc{koyeb, author={B{\k{e}}za, Pawe{\l} and Broshar, Alisdair and Person, Jen}, title={Koyeb blog on Light Sleep}, year={2025}, url={https://koyeb.com/blog/scale-to-zero-wake-vms-in-200-ms-with-light-sleep-ebpf-and-snapshots}}
+@misc{snapstart, author={{AWS}}, title={{Lambda SnapStart}}, url={https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html}}
+@inproceedings{ishiguro2026migcheck, author={Ishiguro, Kenta and Fonyuy-Asheri, Caleb and Barraud, Elouan and Lachaize, Renaud and Bromberg, Y{\'e}rom-David and Tchana, Alain}, title={Everything You Need to Know About Virtual Machine Live Migration Between Heterogeneous Processors}, booktitle={EuroSys}, pages={1399--1413}, year={2026}, doi={10.1145/3767295.3803609}}
+@misc{glibc_hwcaps, author={{GNU C Library}}, title={Hardware Capability Tunables}, url={https://sourceware.org/glibc/manual/latest/html_node/Hardware-Capability-Tunables.html}}
+
+% Techniques
+@inproceedings{chamith2017, author={Chamith, Buddhika and Svensson, Bo Joel and Dalessandro, Luke and Newton, Ryan R.}, title={Instruction Punning: Lightweight Instrumentation for x86-64}, booktitle={PLDI}, year={2017}, doi={10.1145/3062341.3062344}}
+@inproceedings{chamith2016, author={Chamith, Buddhika and Svensson, Bo Joel and Dalessandro, Luke and Newton, Ryan R.}, title={Living on the Edge: Rapid-Toggling Probes with Cross-Modification on x86}, booktitle={PLDI}, year={2016}, doi={10.1145/2908080.2908084}}
+@inproceedings{duck2020, author={Duck, Gregory J. and Gao, Xiang and Roychoudhury, Abhik}, title={Binary Rewriting without Control Flow Recovery}, booktitle={PLDI}, year={2020}, doi={10.1145/3385412.3385972}}
+@inproceedings{bruening2003, author={Bruening, Derek and Garnett, Timothy and Amarasinghe, Saman}, title={An Infrastructure for Adaptive Dynamic Optimization}, booktitle={CGO}, year={2003}, doi={10.1109/CGO.2003.1191551}}
+@inproceedings{luk2005, author={Luk, Chi-Keung and Cohn, Robert and Muth, Robert and Patil, Harish and Klauser, Artur and Lowney, Geoff and Wallace, Steven and Reddi, Vijay Janapa and Hazelwood, Kim}, title={Pin: Building Customized Program Analysis Tools with Dynamic Instrumentation}, booktitle={PLDI}, year={2005}, doi={10.1145/1065010.1065034}}
+@inproceedings{nethercote2007, author={Nethercote, Nicholas and Seward, Julian}, title={Valgrind: A Framework for Heavyweight Dynamic Binary Instrumentation}, booktitle={PLDI}, year={2007}, doi={10.1145/1250734.1250746}}
+@inproceedings{martignoni2009, author={Martignoni, Lorenzo and Paleari, Roberto and Fresi Roglia, Giampaolo and Bruschi, Danilo}, title={Testing {CPU} Emulators}, booktitle={ISSTA}, year={2009}, doi={10.1145/1572272.1572303}}
+@inproceedings{martignoni2012, author={Martignoni, Lorenzo and McCamant, Stephen and Poosankam, Pongsin and Song, Dawn and Maniatis, Petros}, title={Path-Exploration Lifting: Hi-Fi Tests for Lo-Fi Emulators}, booktitle={ASPLOS}, year={2012}, doi={10.1145/2150976.2151012}}
+@inproceedings{jiang2022, author={Jiang, Muhui and Xu, Tianyi and Zhou, Yajin and Hu, Yufeng and Zhong, Ming and Wu, Lei and Luo, Xiapu and Ren, Kui}, title={{EXAMINER}: Automatically Locating Inconsistent Instructions between Real Devices and {CPU} Emulators for {ARM}}, booktitle={ASPLOS}, year={2022}, doi={10.1145/3503222.3507736}}
+@inproceedings{oleksenko2022, author={Oleksenko, Oleksii and Fetzer, Christof and K{\"o}pf, Boris and Silberstein, Mark}, title={Revizor: Testing Black-Box {CPU}s against Speculation Contracts}, booktitle={ASPLOS}, year={2022}, doi={10.1145/3503222.3507729}}
+@inproceedings{kim2017, author={Kim, Soomin and Faerevaag, Markus and Jung, Minkyu and Jung, Seungll and Oh, DongYeop and Lee, JongHyup and Cha, Sang Kil}, title={Testing Intermediate Representations for Binary Analysis}, booktitle={ASE}, year={2017}, doi={10.1109/ASE.2017.8115648}}
+@inproceedings{lopes2021, author={Lopes, Nuno P. and Lee, Juneyoung and Hur, Chung-Kil and Liu, Zhengyang and Regehr, John}, title={Alive2: Bounded Translation Validation for {LLVM}}, booktitle={PLDI}, year={2021}, doi={10.1145/3453483.3454030}}
+@inproceedings{engelke2021, author={Engelke, Alexis and Okwieka, Dominik and Schulz, Martin}, title={Efficient {LLVM}-Based Dynamic Binary Translation}, booktitle={VEE}, year={2021}, doi={10.1145/3453933.3454022}}
+@inproceedings{meng2026, author={Meng, Xiangwei and Gao, Chen and Li, Wei and Ren, Fengyuan}, title={Low-Compilation-Cost Register Allocation in {LLVM}-Based Binary Translation}, booktitle={EuroSys}, year={2026}, doi={10.1145/3767295.3803591}}
+@article{liu2019, author={Liu, Yu-Ping and Hong, Ding-Yong and Wu, Jan-Jan and Fu, Sheng-Yu and Hsu, Wei-Chung}, title={Exploiting {SIMD} Asymmetry in {ARM}-to-x86 Dynamic Binary Translation}, journal={ACM Transactions on Architecture and Code Optimization}, year={2019}, doi={10.1145/3301488}}
+@inproceedings{wu2021, author={Wu, Jin and Dong, Jian and Fang, Ruili and Zhao, Ziyi and Gong, Xiaoli and Wang, Wenwen and Zuo, Decheng}, title={Effective Exploitation of {SIMD} Resources in Cross-{ISA} Virtualization}, booktitle={VEE}, year={2021}, doi={10.1145/3453933.3454016}}
+@misc{glibc_ifunc, author={{GNU C Library}}, title={sysdeps/x86\_64/multiarch/ifunc-impl-list.c}, url={https://github.com/bminor/glibc/blob/master/sysdeps/x86_64/multiarch/ifunc-impl-list.c}}
+@misc{openblas, author={{OpenBLAS}}, title={{OpenBLAS}}, url={https://github.com/OpenMathLib/OpenBLAS}}
+@misc{blis_hw, author={{BLIS}}, title={Hardware Support}, url={https://github.com/flame/blis/blob/master/docs/HardwareSupport.md}}
+@misc{numpy_simd, author={{NumPy}}, title={{CPU} build options}, url={https://numpy.org/doc/stable/reference/simd/build-options.html}}
+@misc{pytorch_dispatch, author={{PyTorch}}, title={{ATen} DispatchStub.cpp}, url={https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/DispatchStub.cpp}}
+@misc{onednn_isa, author={{oneDNN}}, title={{CPU} dispatcher control}, url={https://github.com/uxlfoundation/oneDNN/blob/main/doc/performance/dispatcher_control.md}}

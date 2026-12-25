@@ -171,7 +171,8 @@ impl Tracer {
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at, &stops)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
-        let known = func.is_some(); let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::new(&ins);
+        let mut part = false; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; func = Some(near(all, at, |a| s.map.contains_key(&a))); part = true }
+        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::new(&ins);
         // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
         let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
@@ -278,9 +279,14 @@ impl Tracer {
         if let Some(k) = self.old.get(&pid).filter(|k| k.searched) { let mut m = Remote(pid); let mut b = [0u8]; if k.stops.iter().all(|(a, x)| m.read(*a, &mut b).is_ok() && b[0] == *x) { for (a, _) in &k.stops { poke(pid, *a, &[0xcc])? } let v = std::sync::Arc::new(k.stops.iter().map(|(a, x)| (*a, (*x, 0xcc))).collect()); let s = self.spaces.entry(pid).or_default(); s.stops = v; s.kept.searched = true; return Ok(()) } }
         let t0 = std::time::Instant::now(); let maps = elf::maps(pid)?; let mut stops = BTreeMap::new(); let mut m = Remote(pid); let mut unsure = 0u64;
         for x in maps.iter().filter(|x| x.exec) {
-            let Some((_, base)) = elf::module(&maps, x.start) else { continue }; let mut b = vec![0u8; (x.end - x.start) as usize]; if m.read(x.start, &mut b).is_err() { continue } let hits = approx::find(&b); if hits.is_empty() { continue }
-            if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::of(&mut m, base, &x.name); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); } let funcs = self.spaces[&pid].funcs[&base].clone(); let mut done = 0;
-            for h in hits { let at = x.start + h as u64; if at < done { continue } let Some((lo, hi)) = funcs.containing(at) else { unsure += 1; continue }; let Some(ins) = whole(&mut m, lo, hi, lo, &BTreeMap::new()) else { unsure += 1; continue }; for i in ins.iter().filter(|i| approx::is(i.code()) || approx::inexact(i.code())) { stops.insert(i.ip(), (b[(i.ip() - x.start) as usize], 0xcc)); } done = hi; }
+            let Some((_, base)) = elf::module(&maps, x.start) else { continue }; let t = std::time::Instant::now(); let mut b = vec![0u8; (x.end - x.start) as usize]; if m.read(x.start, &mut b).is_err() { continue } self.timed("search: read", t); let t = std::time::Instant::now(); let hits = approx::find(&b); self.timed("search: scan", t); if hits.is_empty() { continue } let t = std::time::Instant::now();
+            if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::of(&mut m, base, &x.name); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); } let funcs = self.spaces[&pid].funcs[&base].clone(); self.timed("search: function table", t); let t = std::time::Instant::now();
+            let mut todo: Vec<(u64, u64)> = vec![]; for h in hits { let at = x.start + h as u64; if todo.last().is_some_and(|t| at < t.1) { continue } match funcs.containing(at).filter(|(lo, hi)| *lo >= x.start && *hi <= x.end) { Some(f) => todo.push(f), None => unsure += 1 } }
+            // Decoding all functions with a possible hit is the slow part: share it out.
+            let next = std::sync::atomic::AtomicUsize::new(0); let n = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8); let (b, todo, next) = (&b, &todo, &next);
+            let found: Vec<(Vec<u64>, u64)> = std::thread::scope(|s| { let t: Vec<_> = (0..n).map(|_| s.spawn(move || { let (mut v, mut bad) = (vec![], 0); loop { let k = next.fetch_add(16, std::sync::atomic::Ordering::Relaxed); if k >= todo.len() { return (v, bad) } for (lo, hi) in &todo[k..(k + 16).min(todo.len())] {
+                match clean(&b[(lo - x.start) as usize..(hi - x.start) as usize], *lo, *lo) { Some(ins) => v.extend(ins.iter().filter(|i| approx::is(i.code()) || approx::inexact(i.code())).map(|i| i.ip())), None => bad += 1 } } } })).collect(); t.into_iter().map(|t| t.join().unwrap()).collect() });
+            self.timed("search: decode", t); for (v, bad) in found { unsure += bad; for a in v { stops.insert(a, (b[(a - x.start) as usize], 0xcc)); } }
         }
         for a in stops.keys() { poke(pid, *a, &[0xcc])? } eprintln!("transplant: keeping the approximations of the CPU before: {} instructions in process {pid}, {:.0} ms{}", stops.len(), t0.elapsed().as_secs_f64() * 1e3, if unsure > 0 { format!("; {unsure} places outside known functions left alone") } else { String::new() });
         { let s = self.spaces.entry(pid).or_default(); s.stops = std::sync::Arc::new(stops); s.kept.searched = true } self.note(); Ok(())
@@ -408,8 +414,20 @@ fn poke(pid: i32, a: u64, b: &[u8]) -> Result<()> { use std::os::unix::fs::FileE
 
 /// Every instruction of a function whose bounds are known. `None` if it does not decode cleanly.
 fn whole(m: &mut Remote, lo: u64, hi: u64, at: u64, stops: &BTreeMap<u64, (u8, u8)>) -> Option<Vec<iced_x86::Instruction>> {
-    let mut b = vec![0u8; (hi - lo) as usize]; m.read(lo, &mut b).ok()?; unstop(stops, lo, &mut b); let mut ins = vec![]; let mut d = Decoder::with_ip(64, &b, lo, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.is_invalid() { return None } ins.push(i) }
+    let mut b = vec![0u8; (hi - lo) as usize]; m.read(lo, &mut b).ok()?; unstop(stops, lo, &mut b); clean(&b, lo, at)
+}
+/// The instructions of a function, if it decodes to its end and no jump in it goes between them.
+fn clean(b: &[u8], lo: u64, at: u64) -> Option<Vec<iced_x86::Instruction>> {
+    let hi = lo + b.len() as u64; let mut ins = Vec::with_capacity(b.len() / 4); let mut d = Decoder::with_ip(64, b, lo, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.is_invalid() { return None } ins.push(i) }
     let starts: std::collections::HashSet<u64> = ins.iter().map(|i| i.ip()).collect(); if !starts.contains(&at) || ins.iter().any(|i| i.near_branch_target() != 0 && (lo..hi).contains(&i.near_branch_target()) && !starts.contains(&i.near_branch_target())) { return None } Some(ins)
+}
+/// Of a huge function (numerical kernels have tens of thousands of instructions) only the part around `at` is translated: what is reached first
+/// from there, without what has been translated before. The rest follows when the program gets there.
+const REACH: usize = 3000;
+fn near(all: &[iced_x86::Instruction], at: u64, done: impl Fn(u64) -> bool) -> Vec<iced_x86::Instruction> {
+    use iced_x86::FlowControl::*; let find = |a: u64| all.binary_search_by_key(&a, |i| i.ip()).ok(); let mut seen = std::collections::BTreeSet::new(); let mut todo = std::collections::VecDeque::from([at]);
+    while let Some(mut a) = todo.pop_front() { while seen.len() < REACH { let Some(k) = find(a).filter(|k| !seen.contains(k) && (all[*k].ip() == at || !done(all[*k].ip()))) else { break }; seen.insert(k); let i = &all[k]; match i.flow_control() { ConditionalBranch => { todo.push_back(i.near_branch_target()); a = i.next_ip() } UnconditionalBranch => a = i.near_branch_target(), Return | IndirectBranch | Exception => break, _ => a = i.next_ip() } } }
+    seen.into_iter().map(|k| all[k]).collect()
 }
 /// Every instruction reachable from `at` through direct jumps, up to a limit.
 fn reach(m: &mut Remote, at: u64, stops: &BTreeMap<u64, (u8, u8)>) -> Option<Vec<iced_x86::Instruction>> {
