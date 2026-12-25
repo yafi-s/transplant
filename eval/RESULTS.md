@@ -16,38 +16,42 @@ Tool: 18f6a0c, src/ as in main at 18f6a0c. Written by `generate.py` from the rec
 
 Speed against a fresh start on the same machine: geometric mean of the medians of 26 real programs **0.50**, from 0.16 to 1.00. Programs without a passing wake have none.
 
-| Program | Snapshots | Plain CRIU | transplant | Other outcomes | Second wakes | Lines checked, fewest | Speed (lowest to highest) | First line, s: woken, again, fresh |
-|---|---:|---:|---:|---|---:|---:|---:|---|
-| bash_loop | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 430,330 | 0.64 (0.61 to 0.73) | 0.08, 0.06, 0.01 |
-| perl_text | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 167,727 | 0.62 (0.62 to 0.63) | 0.06, 0.05, 0.01 |
-| py_idle | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 598 | 1.00 (1.00 to 1.01) | 0.10, 0.07, 0.01 |
-| py_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 32,350 | 0.53 (0.51 to 0.54) | 0.13, 0.07, 0.02 |
-| py_sqlite | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 52,913 | 0.42 (0.38 to 0.45) | 0.14, 0.07, 0.02 |
-| np_blas | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 15,189 | 0.40 (0.40 to 0.40) | 0.26, 0.10, 0.08 |
-| np_blas_mt | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 369 | 0.23 (0.22 to 0.24) | 0.26, 0.13, 0.13 |
-| np_sort | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 4,478 | 0.16 (0.16 to 0.16) | 0.36, 0.15, 0.08 |
-| np_ufunc | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 7,485 | 0.19 (0.19 to 0.20) | 0.11, 0.10, 0.08 |
-| torch_mlp | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 81,977 | 0.88 (0.87 to 0.89) | 0.33, 0.17, 1.12 |
-| torch_tf | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 336 | 0.62 (0.27 to 1.03) | 1.02, 0.31, 4.35 |
-| torch_conv | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 897 | 0.26 (0.24 to 0.29) | 1.04, 0.22, 1.13 |
-| node_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 101,398 | 0.61 (0.61 to 0.63) | 0.21, 0.09, 0.03 |
-| java | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 43,705 | 0.47 (0.37 to 0.54) | 0.27, 0.19, 0.11 |
-| redis | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 166,390 | 0.68 (0.64 to 0.72) | 0.18, 0.10, 0.13 |
-| sqlite_cli | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 64,949 | 0.66 (0.64 to 0.67) | 0.12, 0.08, 0.01 |
-| gzip | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 6,790 | 0.99 (0.98 to 1.00) | 0.14, 0.11, 0.07 |
-| zstd | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 9,527 | 1.00 (0.97 to 1.02) | 0.18, 0.13, 0.06 |
-| xz | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 10,413 | 0.79 (0.78 to 0.79) | 0.19, 0.11, 0.11 |
-| openssl | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 13,726 | 0.47 (0.47 to 0.47) | 0.10, 0.08, 0.01 |
-| x264 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 3,201 | 0.54 (0.53 to 0.55) | 0.85, 0.23, 0.19 |
-| x265 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 1,352 | 0.40 (0.39 to 0.40) | 0.93, 0.30, 0.23 |
-| ffmpeg_av1 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 2,929 | 0.23 (0.23 to 0.23) | 0.49, 0.24, 0.06 |
-| llama | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 68 | 0.43 (0.40 to 0.43) | 0.30, 0.23, 0.28 |
-| llama_avx512 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 66 | 0.43 (0.41 to 0.48) | 0.33, 0.27, 0.30 |
-| go_hash | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 130,421 | 0.98 (0.90 to 0.99) | 0.07, 0.07, 0.01 |
-| regs (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 30,272 | - | 0.07, 0.06, - |
-| regs_vex (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 26,737 | - | 0.07, 0.05, - |
-| in_handler (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 36,863 | - | 0.07, 0.06, - |
-| throw (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 69,553 | 0.40 (0.37 to 0.41) | 0.10, 0.06, 0.01 |
+The last three columns: seconds from starting the program, or the wake with CRIU's restore included, to its first whole new line. Medians.
+
+| Program | Snapshots | Plain CRIU | transplant | Other outcomes | Second wakes | Lines checked, fewest | Speed (lowest to highest) | Start: fresh | first wake | second wake |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| bash_loop | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 430,330 | 0.64 (0.61 to 0.73) | 0.01 | 0.08 | 0.06 |
+| perl_text | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 167,727 | 0.62 (0.62 to 0.63) | 0.01 | 0.06 | 0.05 |
+| py_idle | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 598 | 1.00 (1.00 to 1.01) | 0.01 | 0.10 | 0.07 |
+| py_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 32,350 | 0.53 (0.51 to 0.54) | 0.02 | 0.13 | 0.07 |
+| py_sqlite | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 52,913 | 0.42 (0.38 to 0.45) | 0.02 | 0.14 | 0.07 |
+| np_blas | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 15,189 | 0.40 (0.40 to 0.40) | 0.08 | 0.26 | 0.10 |
+| np_blas_mt | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 369 | 0.23 (0.22 to 0.24) | 0.13 | 0.26 | 0.13 |
+| np_sort | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 4,478 | 0.16 (0.16 to 0.16) | 0.08 | 0.36 | 0.15 |
+| np_ufunc | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 7,485 | 0.19 (0.19 to 0.20) | 0.08 | 0.11 | 0.10 |
+| torch_mlp | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 81,977 | 0.88 (0.87 to 0.89) | 1.12 | 0.33 | 0.17 |
+| torch_tf | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 336 | 0.62 (0.27 to 1.03) | 4.35 | 1.02 | 0.31 |
+| torch_conv | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 897 | 0.26 (0.24 to 0.29) | 1.13 | 1.04 | 0.22 |
+| node_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 101,398 | 0.61 (0.61 to 0.63) | 0.03 | 0.21 | 0.09 |
+| java | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 43,705 | 0.47 (0.37 to 0.54) | 0.11 | 0.27 | 0.19 |
+| redis | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 166,390 | 0.68 (0.64 to 0.72) | 0.13 | 0.18 | 0.10 |
+| sqlite_cli | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 64,949 | 0.66 (0.64 to 0.67) | 0.01 | 0.12 | 0.08 |
+| gzip | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 6,790 | 0.99 (0.98 to 1.00) | 0.07 | 0.14 | 0.11 |
+| zstd | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 9,527 | 1.00 (0.97 to 1.02) | 0.06 | 0.18 | 0.13 |
+| xz | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 10,413 | 0.79 (0.78 to 0.79) | 0.11 | 0.19 | 0.11 |
+| openssl | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 13,726 | 0.47 (0.47 to 0.47) | 0.01 | 0.10 | 0.08 |
+| x264 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 3,201 | 0.54 (0.53 to 0.55) | 0.19 | 0.85 | 0.23 |
+| x265 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 1,352 | 0.40 (0.39 to 0.40) | 0.23 | 0.93 | 0.30 |
+| ffmpeg_av1 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 2,929 | 0.23 (0.23 to 0.23) | 0.06 | 0.49 | 0.24 |
+| llama | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 68 | 0.43 (0.40 to 0.43) | 0.28 | 0.30 | 0.23 |
+| llama_avx512 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 66 | 0.43 (0.41 to 0.48) | 0.30 | 0.33 | 0.27 |
+| go_hash | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 130,421 | 0.98 (0.90 to 0.99) | 0.01 | 0.07 | 0.07 |
+| regs (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 30,272 | - | - | 0.07 | 0.06 |
+| regs_vex (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 26,737 | - | - | 0.07 | 0.05 |
+| in_handler (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 36,863 | - | - | 0.07 | 0.06 |
+| throw (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 69,553 | 0.40 (0.37 to 0.41) | 0.01 | 0.10 | 0.06 |
+
+First wakes start at very different times depending on where the program was frozen (on AMD, on Intel): `py_idle` 0.08 s, 0.13 s; `torch_tf` 0.53 s, 1.67 s; `redis` 0.13 s, 0.23 s; `xz` 0.15 s, 0.27 s; `ffmpeg_av1` 0.24 s, 0.75 s.
 
 ### Failures of transplant (first and second wakes): none
 
@@ -143,9 +147,15 @@ transplant passed every wake.
 
 The version 3a82c9e had failed all 18 wakes of the six snapshots frozen outside the handler on machines without AVX-512.
 
-# The runs before it
+## The second registered run
 
-These runs came before the one registered in [`PLAN.md`](PLAN.md), each with another version of the tool, so they must not be added up.
+<!-- second registered run: begin -->
+Not made yet. Its plan is in [`PLAN.md`](PLAN.md).
+<!-- second registered run: end -->
+
+# The runs before them
+
+These runs came before the first registered one, each with another version of the tool, so they must not be added up.
 None of these versions was tried on all 30 programs.
 
 **Words.** A *snapshot* is one freezing of a program. A *wake* is one attempt to go on from it; one snapshot can be woken several times, on several machines, with several

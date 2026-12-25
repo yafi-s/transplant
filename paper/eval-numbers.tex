@@ -1,4 +1,5 @@
-% Written by eval/generate.py from the records of runs 51795011144, 51797554668, 51800569157, 51806956217. Do not edit.
+% Written by eval/generate.py. Do not edit.
+% runs 51795011144, 51797554668, 51800569157, 51806956217
 \newcommand{\EvalTool}{18f6a0c}  % commit of the tool
 \newcommand{\EvalPrograms}{26}  % real programs
 \newcommand{\EvalConstructed}{4}  % constructed programs
@@ -25,9 +26,24 @@
 \newcommand{\EvalSpeedOf}{26}  % programs in that mean
 \newcommand{\EvalSpeedMin}{0.16}  % slowest program
 \newcommand{\EvalSpeedMax}{1.00}  % fastest program
-\newcommand{\EvalFirstLine}{0.20}  % median over programs, s to the first new line, first wake
+\newcommand{\EvalFirstLine}{0.20}  % s to the first new line, median over real programs, first wake
 \newcommand{\EvalFirstLineAgain}{0.11}  % second wake
 \newcommand{\EvalFirstLineFresh}{0.079}  % fresh start
+\newcommand{\EvalStartFreshMin}{0.005}  % s to the first new line, fresh start: the program with the lowest median
+\newcommand{\EvalStartFreshMax}{4.35}  % the highest
+\newcommand{\EvalStartWokenMin}{0.059}  % s to the first new line, first wake: the program with the lowest median
+\newcommand{\EvalStartWokenMax}{1.04}  % the highest
+\newcommand{\EvalStartAgainMin}{0.054}  % s to the first new line, second wake: the program with the lowest median
+\newcommand{\EvalStartAgainMax}{0.31}  % the highest
+\newcommand{\EvalStartTorchTfFresh}{4.35}  % torch_tf, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchTfWoken}{1.02}  % torch_tf, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchTfAgain}{0.31}  % torch_tf, s to the first new line, median, second wake
+\newcommand{\EvalStartTorchMlpFresh}{1.12}  % torch_mlp, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchMlpWoken}{0.33}  % torch_mlp, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchMlpAgain}{0.17}  % torch_mlp, s to the first new line, median, second wake
+\newcommand{\EvalStartTorchConvFresh}{1.13}  % torch_conv, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchConvWoken}{1.04}  % torch_conv, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchConvAgain}{0.22}  % torch_conv, s to the first new line, median, second wake
 \newcommand{\EvalDriftAmdIntelCriu}{0 of 30}  % torch_tf, AMD to Intel, both with AVX-512, criu
 \newcommand{\EvalDriftAmdIntelOurs}{30 of 30}  % torch_tf, AMD to Intel, both with AVX-512, transplant
 \newcommand{\EvalDriftIntelAmdCriu}{15 of 15}  % torch_tf, Intel to AMD, both with AVX-512, criu

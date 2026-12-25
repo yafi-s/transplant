@@ -21,6 +21,8 @@ prints the tables in the run's summary. If no machine without AVX-512 turns up a
 | `reuse_run` | number of an earlier run whose snapshots are woken again, with the tool of the commit that is pushed |
 | `tool` | full commit of the tool, never a branch; default: the commit that is pushed |
 | `fresh` | `false`: no fresh starts, so no speeds |
+| `vendors` | `true`: freeze every program on one AMD and one Intel machine if both turn up |
+| `controls` | the programs that `transplant+trap` and `transplant+soft` wake; default: all |
 | `repeat` | wake every snapshot this many times |
 | `window` | seconds a woken program is watched (30) |
 | `only`, `every_machine` | restrict to snapshots like `snap-7/torch_tf/1`; do not share the work but give all of it to every machine |
@@ -43,7 +45,7 @@ the program's archive at `/`, copy `snapN/live` over `/opt/t/run/PROGRAM/live`, 
 | `rivals.sh` | unpacks Dr.avx, which `build_dravx.sh` builds on Ubuntu 20.04 with GCC 9.4. Intel SDE is written in but switched off: its licence has an indemnity clause that everyone must decide on for themselves. To use it: `gh workflow run eval.yml -f sde=true -f request=sde` |
 | `table.py` | tables from the records |
 
-## The registered run
+## The registered runs
 
-[`full.py`](full.py) writes the request of each step and explains them; [`save.sh`](save.sh) keeps the records of a finished run; [`generate.py`](generate.py) turns them into the section of
-[`RESULTS.md`](RESULTS.md) and into `paper/eval-numbers.tex`. No number is copied by hand.
+[`full.py`](full.py) writes the request of each step and explains them; [`save.sh`](save.sh) keeps the records of a finished run; [`runs.json`](runs.json) lists the runs that belong to each registered one;
+[`generate.py`](generate.py) turns their records into the sections of [`RESULTS.md`](RESULTS.md) and into `paper/eval-numbers.tex`. No number is copied by hand.

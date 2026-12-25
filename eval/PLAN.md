@@ -119,6 +119,31 @@ Written down before it started, on 2026-12-25.
 - No repeat replaces a first wake. If a job is lost or runs out of time, the wakes it did not make are made by another run with the same commit, and that is said.
 - `llama` is expected to fail when frozen on a CPU with AMX.
 
+## Second registered run
+
+Written before it started, and after the results of the first run were known. A faster version of the tool gets an evaluation of its own. Its results are never added to those of the first run. Both are reported whatever
+comes out: if the newer version fails where the older one passed, that stands in the same place as a better result would.
+
+- **The tool:** commit *(filled in before the run starts)*. Every step uses it, and it does not change.
+- **The same as in the first run:** the 30 programs, the outcomes and the definition of success, 30 s per wake, snapshots at random moments, two captures of three snapshots for every program (180 snapshots), first and second
+  wakes, one fresh start after every first wake on the same machine, plain CRIU on machines with AVX-512 as the control, and the rule that no repeat replaces a first wake.
+- **The steps:** freezing and the first half of the wakes; the second half; the moves of `torch_tf` and `in_handler` between machines with AVX-512, plain CRIU beside transplant. `full.py --second` writes their requests.
+- **What is new:**
+  1. *Snapshots.* All 180 are new. Every program is frozen on one AMD and on one Intel machine if both turn up; in the first run chance decided. If one vendor is missing, there are two machines of the other, and the results
+     say so.
+  2. *`in_handler`.* In the first run all six snapshots were, by chance, frozen inside the signal handler and on Intel. Now the capture looks at each snapshot: whether SIGALRM is blocked shows whether the handler was
+     running. Of the three snapshots on each machine the first has to be inside the handler, the second outside, and the third is taken as it comes. A snapshot in the wrong state is thrown away and another one taken 0.05 to
+     0.4 s later, up to 80 times; the records hold the number of tries. The choice depends only on this state, before anything is woken. For the other 29 programs nothing is chosen.
+  3. *Controls.* `transplant+trap` and `transplant+soft` wake only the first snapshots of `bash_loop`, `perl_text`, `redis`, `np_ufunc`, `regs` and `regs_vex`. The software-only control gave wrong numbers in `np_ufunc` and
+     `regs_vex` in the first run and is expected to do so again.
+  4. *Records.* The tool's account of where the time of a wake goes is kept for every wake, not only for failures.
+- **Not repeated:** Dr.avx and Intel SDE. They do not depend on the version of transplant; their results stand beside the first run, on its snapshots.
+- **Compared with the first run:** the speed of each program, which is the median over its snapshots of woken against fresh, and the geometric mean over the 26 real programs. All 26 are listed, the slower ones too. The two
+  runs differ in more than the tool: other snapshots, other machines, and the vendor each program was frozen on. A small difference in one program therefore proves little.
+- **Also reported:** per program the median time to the first new line for a fresh start, a first and a second wake. Medians over snapshots from both vendors can hide two different cases, as with `torch_tf` in the first run,
+  where 0.5 s from AMD and 1.6 s from Intel gave 1.0 s; where the two differ much, both are given.
+- **Expected failure:** `llama` frozen on a CPU with AMX.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.
