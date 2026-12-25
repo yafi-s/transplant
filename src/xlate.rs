@@ -217,7 +217,7 @@ impl Gen<'_> {
         if own.is_none() { self.st(gs(SPILL + 32 * t as i64), y(t))? }
         for n in 0..32usize { if set >> n & 1 == 0 { continue }
             let mut zero = self.a.create_label(); let mut ok = self.a.create_label(); self.i(Instruction::with2(Code::Cmp_rm8_imm8, gs(V + n as i64), 0u32))?; self.a.je(zero)?;
-            if n < 16 { let cur: Src = if n == t && own.is_none() { gs(SPILL + 32 * t as i64).into() } else { y(n).into() }; self.ld(y(t), gs(LOW + 32 * n as i64))?; self.i3(Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256, y(t), y(t), cur)?; self.i(Instruction::with2(Code::VEX_Vpmovmskb_r32_ymm, Register::EAX, y(t)))?; self.a.cmp(eax, -1)?; self.a.je(ok)?; } else { self.a.jmp(ok)? }
+            if n < 16 { let cur: Src = if n == t { gs(SPILL + 32 * t as i64).into() } else { y(n).into() }; self.ld(y(t), gs(LOW + 32 * n as i64))?; self.i3(Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256, y(t), y(t), cur)?; self.i(Instruction::with2(Code::VEX_Vpmovmskb_r32_ymm, Register::EAX, y(t)))?; self.a.cmp(eax, -1)?; self.a.je(ok)?; } else { self.a.jmp(ok)? }
             self.a.set_label(&mut zero)?; self.zero_slots(1 << n)?; self.valid(1 << n, 0)?; self.a.set_label(&mut ok)?; self.a.nop()?; }
         if own.is_none() { self.ld(y(t), gs(SPILL + 32 * t as i64))? }
         self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))
