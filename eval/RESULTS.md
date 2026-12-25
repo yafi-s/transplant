@@ -102,7 +102,8 @@ has not been measured yet. `torch_tf` ran at 0.76 (0.74 to 0.81) of its speed un
 be judged and were left alone. `torch_ops`, a diagnostic that hashes one PyTorch operation after another, showed the same picture and is not counted.
 
 **2. Signal frames differ.** `in_handler` frozen inside its handler: plain CRIU from EPYC 9V45 to Xeon 6975P-C, 0 of 5 snapshots pass; frozen outside the handler, 1 of 1; AMD to AMD 3 of 3, Intel to Intel 3 of 3
-(run 51745540040). The interrupted loop goes on with wrong registers. The likely reason is that the frame on the stack holds the registers in the layout of the first CPU. Intel to AMD was not drawn, and transplant has not been
+(run 51745540040). The interrupted loop goes on with wrong registers. The frame on the stack holds the registers in the layout of the first CPU, and
+the two layouts differ: the AVX-512 parts lie 256 bytes further on for Intel ([`vendor/README.md`](vendor/README.md)). Intel to AMD was not drawn, and transplant has not been
 tried between two machines with AVX-512 here.
 
 ## Beyond AVX-512

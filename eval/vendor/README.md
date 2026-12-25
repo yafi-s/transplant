@@ -59,5 +59,15 @@ mainly `long double` arithmetic, because glibc's `libm` computes several `long d
 ## A signal frame from the other vendor
 
 `in_handler` was frozen while a signal handler ran. Under plain CRIU, AMD EPYC 9V45 to Intel Xeon 6975P-C, both with AVX-512, the interrupted loop went on with wrong registers in 5 of 5 snapshots;
-frozen outside the handler, in 0 of 1 (run 51745540040). The kernel saves the registers of the interrupted code on the stack with XSAVE, in a layout that the CPU determines, and [`xsave.c`](xsave.c)
-prints that layout. That the difference in layout is the cause is likely, but not proven yet.
+frozen outside the handler, in 0 of 1 (run 51745540040). The kernel saves the registers of the interrupted code on the stack with XSAVE, in a layout that the CPU
+determines. [`xsave.c`](xsave.c) prints it (run 51749962441):
+
+| Offset of | EPYC 9V45 | Xeon 6975P-C |
+|---|---:|---:|
+| masks k0 to k7 | 832 | 1088 |
+| upper halves of zmm0 to zmm15 | 896 | 1152 |
+| zmm16 to zmm31 | 1408 | 1664 |
+| whole area | 2432 | 11008 |
+
+So the kernel of the second machine reads the AVX-512 state from the wrong places when the handler returns. That fits what we saw: only the AVX-512 registers of the interrupted code suffer, and only
+for a frame that was on the stack during the move. We have not traced a single wrong register back to its wrong place, and the other direction is still to be measured.
