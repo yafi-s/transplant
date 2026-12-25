@@ -1,0 +1,36 @@
+{"file":"/tmp/v/lib/libmkl_avx10.so.3","mb":76,"functions":12068,"sure":{},"in_functions":0,"likely":{"fcos": 3, "fsin": 1},"bytes":16698}
+{"file":"/tmp/v/lib/libmkl_vml_def.so.3","mb":8,"functions":0,"sure":{},"in_functions":0,"likely":{"rcpps": 185, "rsqrtps": 60},"bytes":2127}
+{"file":"/tmp/v/lib/libmkl_vml_avx10.so.3","mb":15,"functions":0,"sure":{},"in_functions":0,"likely":{"fsin": 3, "rcpps": 2, "vrsqrtps": 9},"bytes":3642}
+{"file":"/tmp/v/lib/libmkl_vml_avx2.so.3","mb":14,"functions":0,"sure":{},"in_functions":0,"likely":{"rcpps": 3, "vrcpps": 377, "vrcpss": 15, "vrsqrtps": 171, "vrsqrtss": 12},"bytes":1446}
+{"file":"/tmp/v/lib/libmkl_vml_avx512.so.3","mb":15,"functions":0,"sure":{},"in_functions":0,"likely":{"rcpps": 2, "vrsqrtps": 9},"bytes":674}
+{"file":"/tmp/v/lib/libmkl_avx2.so.3","mb":56,"functions":11587,"sure":{"vrcpps": 90, "vrsqrtps": 8, "vrsqrtss": 44},"in_functions":26,"likely":{},"bytes":192}
+{"file":"/tmp/v/lib/libmkl_def.so.3","mb":47,"functions":9901,"sure":{"rcpps": 56, "rsqrtps": 12, "rsqrtss": 44},"in_functions":25,"likely":{},"bytes":670}
+{"file":"/tmp/v/lib/python3.12/site-packages/_soundfile_data/libsndfile_x86_64.so","mb":3,"functions":3431,"sure":{"rcpps": 5, "rsqrtps": 1},"in_functions":2,"likely":{},"bytes":1}
+{"file":"/tmp/v/lib/python3.12/site-packages/imagecodecs.libs/libavif-db7cb030.so.16.4.2","mb":4,"functions":2328,"sure":{"rcpss": 1},"in_functions":1,"likely":{"rcpps": 16, "vrcpps": 26},"bytes":154}
+{"file":"/tmp/v/lib/python3.12/site-packages/imagecodecs.libs/libjxl-e81758c2.so.0.13.0","mb":4,"functions":2976,"sure":{"rcpps": 14, "vrcpps": 7},"in_functions":9,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/python3.12/site-packages/imagecodecs.libs/libmeshoptimizer-391f53b3.so","mb":0,"functions":199,"sure":{"rcpps": 1, "rsqrtps": 1},"in_functions":2,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/python3.12/site-packages/hf_xet/hf_xet.abi3.so","mb":11,"functions":13354,"sure":{},"in_functions":0,"likely":{"vrcpss": 2},"bytes":36}
+{"file":"/tmp/v/lib/python3.12/site-packages/clang/native/libclang.so","mb":60,"functions":73864,"sure":{},"in_functions":0,"likely":{"f2xm1": 3, "fcos": 1, "fpatan": 2, "fptan": 4, "fsin": 4, "fyl2x": 3, "fyl2xp1": 6, "rcpps": 1, "vrcpss": 1},"bytes":262}
+{"file":"/tmp/v/lib/python3.12/site-packages/tensorflow/libtensorflow_cc.so.2","mb":776,"functions":762488,"sure":{"vrcpps": 138, "vrsqrtps": 241},"in_functions":127,"likely":{},"bytes":4246}
+{"file":"/tmp/v/lib/python3.12/site-packages/tensorflow/lite/python/libpywrap_tflite_common.so","mb":15,"functions":21064,"sure":{"rsqrtps": 8, "vrcpps": 18, "vrsqrtps": 28},"in_functions":10,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/python3.12/site-packages/pillow.libs/libavif-c6062d5f.so.16.4.2","mb":4,"functions":5044,"sure":{},"in_functions":0,"likely":{"rcpps": 16, "vrcpps": 26},"bytes":154}
+{"file":"/tmp/v/lib/python3.12/site-packages/_polars_runtime_32/_polars_runtime.abi3.so","mb":163,"functions":119267,"sure":{},"in_functions":0,"likely":{"vrcpss": 2},"bytes":37}
+{"file":"/tmp/v/lib/python3.12/site-packages/cv2/cv2.abi3.so","mb":78,"functions":50208,"sure":{"rsqrtps": 2},"in_functions":2,"likely":{"fpatan": 2, "rcpps": 15, "rsqrtps": 103, "vrcpps": 20, "vrcpss": 4, "vrsqrtps": 10},"bytes":3967}
+{"file":"/tmp/v/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2","mb":189,"functions":9135,"sure":{},"in_functions":0,"likely":{"f2xm1": 76, "fcos": 89, "fpatan": 100, "fptan": 79, "fsin": 82, "fsincos": 98, "fyl2x": 107, "fyl2xp1": 91, "rcpps": 109, "rsqrtps": 69, "vrcpps": 4, "vrcpss": 21, "vrsqrtss": 24},"bytes":28819}
+{"file":"/tmp/v/lib/python3.12/site-packages/av.libs/libx265-8033038c.so.217","mb":19,"functions":5627,"sure":{"rcpps": 14, "rsqrtps": 3},"in_functions":6,"likely":{},"bytes":14613}
+{"file":"/tmp/v/lib/python3.12/site-packages/av.libs/libx264-3d1f6fe9.so.165","mb":2,"functions":1359,"sure":{},"in_functions":0,"likely":{"vrcpps": 2},"bytes":197}
+{"file":"/tmp/v/lib/python3.12/site-packages/av.libs/libopus-114e2b1a.so.0.11.1","mb":0,"functions":409,"sure":{"rcpps": 2, "rsqrtps": 1},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/python3.12/site-packages/av.libs/libdav1d-7a1d7e67.so.7.0.0","mb":1,"functions":831,"sure":{},"in_functions":0,"likely":{"rcpps": 16, "vrcpps": 28},"bytes":153}
+{"file":"/tmp/v/lib/python3.12/site-packages/opencv_python_headless.libs/libavif-24bb8032.so.16.4.2","mb":1,"functions":2104,"sure":{"rcpss": 1},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/python3.12/site-packages/opencv_python_headless.libs/libdav1d-38d127d7.so.7.0.0","mb":2,"functions":830,"sure":{},"in_functions":0,"likely":{"rcpps": 16, "vrcpps": 29},"bytes":149}
+{"file":"/tmp/v/lib/python3.12/site-packages/opencv_python_headless.libs/libavcodec-e863e0e1.so.63.1.102","mb":17,"functions":11505,"sure":{},"in_functions":0,"likely":{"rsqrtps": 4},"bytes":274}
+{"file":"/tmp/v/lib/libmkl_intel_thread.so.3","mb":42,"functions":17322,"sure":{"rcpps": 48, "rsqrtss": 18},"in_functions":34,"likely":{},"bytes":1}
+{"file":"/tmp/v/lib/libmkl_core.so.3","mb":69,"functions":18892,"sure":{"rcpps": 2, "rsqrtss": 7},"in_functions":7,"likely":{},"bytes":26}
+{"file":"/tmp/v/lib/libmkl_sequential.so.3","mb":24,"functions":9174,"sure":{"rcpps": 38, "rsqrtss": 2},"in_functions":24,"likely":{},"bytes":43}
+{"file":"/tmp/v/lib/libmkl_scalapack_lp64.so.2","mb":6,"functions":1658,"sure":{"rcpps": 10, "rsqrtps": 5, "rsqrtss": 17},"in_functions":19,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/libmkl_tbb_thread.so.3","mb":32,"functions":15394,"sure":{"rcpps": 38, "rsqrtss": 2},"in_functions":24,"likely":{},"bytes":43}
+{"file":"/tmp/v/lib/libmkl_scalapack_ilp64.so.2","mb":6,"functions":1406,"sure":{"rcpps": 10, "rsqrtps": 5, "rsqrtss": 17},"in_functions":19,"likely":{},"bytes":0}
+{"file":"/tmp/v/lib/libmkl_gnu_thread.so.3","mb":29,"functions":16694,"sure":{"rcpps": 2},"in_functions":2,"likely":{},"bytes":1}
+{"file":"/tmp/v/lib/libmkl_mc3.so.3","mb":57,"functions":11753,"sure":{"rcpps": 60, "rsqrtps": 12, "rsqrtss": 57},"in_functions":35,"likely":{},"bytes":879}
+{"file":"/tmp/v/lib/libmkl_vml_mc3.so.3","mb":12,"functions":0,"sure":{},"in_functions":0,"likely":{"rcpps": 329, "rsqrtps": 132},"bytes":3109}
+{"file":"/tmp/v/lib/libiomp5.so","mb":2,"functions":3844,"sure":{},"in_functions":0,"likely":{"fcos": 1},"bytes":7}
