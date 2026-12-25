@@ -179,3 +179,11 @@ They alter the text of the translator but nothing a program can observe, as far 
 | --- | --- |
 | rewind: flags of the abandoned attempt stay | xlate.rs |
 | second version: way out by what was known before the instruction | xlate.rs |
+
+## Added later
+
+Tried by itself on commit 43af623, run [51793503060](https://github.com/yafi-s/transplant/actions/runs/51793503060), and not in the numbers above.
+
+| Bug | File | Programs | Seen as |
+| --- | --- | ---: | --- |
+| a gather writes its destination early although it may fault | opt.rs | 1,817 | state at a real fault |
