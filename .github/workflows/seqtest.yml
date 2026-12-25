@@ -1,6 +1,6 @@
 name: seqtest
 # Random programs through the translator, compared with the model. Needs AVX2 only, so any runner will do.
-on: { workflow_dispatch: { inputs: { count: { description: 'programs per job', default: '60000' } } }, push: { branches: [dev/lower, dev/opt], paths: ['src/**', 'tests/seq.txt', '.github/workflows/seqtest.yml'] } }
+on: { workflow_dispatch: { inputs: { count: { description: 'programs per job', default: '60000' } } }, push: { branches: [dev/lower, dev/opt, dev/next], paths: ['src/**', 'tests/seq.txt', '.github/workflows/seqtest.yml'] } }
 concurrency: { group: 'seqtest-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   seq:
