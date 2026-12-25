@@ -204,6 +204,7 @@ M = [
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
  "(unmodified)": "this is the translator as it is",
+ "(unmodified, every state put back)": "and so is this",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
@@ -226,8 +227,10 @@ def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
     # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
-    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
-        if not any(q in name for q in part.split("|")) and name != "(unmodified)" or at % n != k: continue
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1), ("(unmodified, every state put back)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
+        if not any(q in name for q in part.split("|")) and not name.startswith("(unmodified") or at % n != k: continue
+        # What only a signal handler gets to see shows only in programs that are walked through.
+        now = dict(env, SEQ_STEP="2") if name.startswith(("(unmodified,", "begin:", "dress:")) else env
         shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A, B)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break
@@ -235,10 +238,10 @@ def main():
         else:
             open(p, "w").write(t); r = subprocess.run(["nice", "-n", "15", "cargo", "build", "--release", "-j3", "--target", "x86_64-unknown-linux-musl", "--bin", "seqtest"], cwd=src, env=env, capture_output=True, text=True)
             if r.returncode: print(f"NOBUILD {name}: " + "".join(re.findall(r"^error.*\n(?:.*\n){4}", r.stderr, re.M)[:1])); continue
-            t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=env, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
+            t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=now, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
-            elif not r.returncode and name != "(unmodified)" and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]", flush=True)
+            elif not r.returncode and not name.startswith("(unmodified") and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]", flush=True)
             elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
             else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
     print(f"{alive} survived")
