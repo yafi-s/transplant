@@ -1,6 +1,6 @@
 name: vendor
 # Why does the same program print other numbers on AMD and Intel machines that both have AVX-512? See eval/vendor/.
-on: { push: { paths: ['eval/vendor/**', '.github/workflows/vendor.yml'] } }
+on: { push: { paths: ['eval/vendor/**', '!eval/vendor/*.md', '.github/workflows/vendor.yml'] } }
 permissions: { contents: read, actions: read }
 env: { GH_TOKEN: '${{ github.token }}', PREFIX_RUN: '51726200319' }
 jobs:

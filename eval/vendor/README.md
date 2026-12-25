@@ -47,5 +47,9 @@ A fresh start differs between vendors for this reason and for others: MKL then p
 | Flags the manuals call undefined, after `imul`, `mul`, `div`, shifts, rotates, `shld`, `shrd`, `tzcnt`, `lzcnt`, `bextr`, `bzhi`, `blsr`, `andn` | differ |
 | Undefined flags after `and`, `bsf`, `bsr`, `bt`; the destination of `bsf` with source 0; `bswap` of 16 bits | same |
 
+How many of 20,000 results differ (run 51732947298, three AMD models equal to each other, Xeon 8573C): `fsin`, `fcos`, `fsincos` 0.5 % for small and 3 % for large arguments,
+`fpatan` 1.6 %, `fptan` 6 %, `fyl2x` 6 % (20 % near 1), `f2xm1` 9 %, `fyl2xp1` 13 %. Always by one unit in the last of 64 places. Rounded to `double` almost all of these
+disappear.
+
 A compiler does not read undefined flags, so those matter only to code that is wrong anyway. The x87 functions do matter, but only to programs that use them: on x86-64 that is
 mainly `long double` arithmetic, because glibc's `libm` computes several `long double` functions with them, but not the `float` and `double` ones.
