@@ -127,7 +127,8 @@ comes out: if the newer version fails where the older one passed, that stands in
 - **The tool:** commit `de3feb8e49615056e01f90d5ee86f59b4bc60e4d`, on `dev/next`. Named on 2026-12-25, before anything of this run started. Every step uses it, and it does not change.
 - **Its tests.** They ran on commits whose `src/` is the same as that of de3feb8 except for the test program `src/bin/seqtest.rs`. Passed: seqtest 51816269048 (1,056,485 generated programs, 0 failures), hwtest 51816272041, approx
   51816432877, native 51816429926. **Failed:** `arrive` 51816427405, on all three EPYC 7763 it drew: in two test programs that compare the C library's functions with those a fresh program would use, 41 of 42 agreed and `strstr` did
-  not. No result of these programs was wrong. The programs only choose another version of the function than a fresh program would. The developers also report that `arrive` and `vendor` passed on a Ryzen 7 5800X.
+  not. No result of these programs was wrong. The programs only choose another version of the function than a fresh program would. This was accepted. Another run on
+  such a commit, 51816947499, drew two EPYC 7763; `arrive` and `vendor` had no failure there. `arrive` passed on de3feb8 itself on four machines, one of them an EPYC 7763 (51817196060). The developers also report that both passed on a Ryzen 7 5800X.
 - **Rehearsal:** the changed capture is tried first on three programs, with the tool of the first run. It counts for nothing.
 - **The same as in the first run:** the 30 programs, the outcomes and the definition of success, 30 s per wake, snapshots at random moments, two captures of three snapshots for every program (180 snapshots), first and second
   wakes, one fresh start after every first wake on the same machine, plain CRIU on machines with AVX-512 as the control, and the rule that no repeat replaces a first wake.
