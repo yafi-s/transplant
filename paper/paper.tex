@@ -182,7 +182,7 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 the original code. The next wake puts them in place before the program runs. Over the programs of our evaluation the median time from
 starting the wake to the first new line of output is \EvalFirstLine\,s for a first wake and \EvalFirstLineAgain\,s for a second. Half of these programs, started from scratch, print
 their first line within \EvalFirstLineFresh\,s, and gain nothing. The PyTorch training run takes \EvalStartTorchTfFresh\,s from scratch, \EvalStartTorchTfWoken\,s for a first wake and
-\EvalStartTorchTfAgain\,s for a second. In the earlier version a second wake took \EvalFirstFirstLineAgain\,s; asking the library again is not free, and is done for every process.
+\EvalStartTorchTfAgain\,s for a second. In the earlier version a second wake took \EvalFirstFirstLineAgain\,s; asking the library again is not free, and is done for every process. (Our clock looked every 50\,ms, so single times can be that much too long.)
 
 \section{Same features, other results}\label{sec:drift}
 \paragraph{Numbers.} While checking that our snapshots also survive between two machines with AVX-512, we found one that survived and was wrong. PyTorch, training a small
@@ -232,7 +232,8 @@ In a part of these programs every such state is put back and the program goes on
 places the state is not known, and a signal is held back until the next one.
 
 \paragraph{Does the test notice?} We put \Mutants{} deliberate bugs into the translator, one at a time. The tests caught \MutantsCaught{}. The other \MutantsNone{} change nothing that a program could
-see, for reasons we checked one by one.
+see, for reasons we checked one by one. On the way there, bugs that survived showed two holes in the test: generated code was never entered in the middle of a function, and hardly ever at a
+place that is reached with an upper half set on one way and cleared on the other. Both are part of the numbers above now; the translator had no fault there.
 
 \paragraph{The supervisor} is what \ins{seqtest} does not run. It is tested by \ArriveTests{} small programs that do one unkind thing each: throw exceptions, replace libraries, fork in handlers,
 die during a translation, use hundreds of threads. \ArriveFailed{} of them were seen to fail on a version before their fix; the others are kept although we could not make them fail.

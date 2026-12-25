@@ -109,7 +109,7 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), the tool as in de3feb8). In one of six the
   test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too. In another sixth it changes the
   program's code while it runs; all 35,693 changes were noticed.
-- 157 deliberate bugs in the translator (`tools/mutants.py`): 141 were caught, the other 16 have no visible effect, each for a reason that is written down
+- 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
 - What random programs cannot see has 75 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
   translation, threads that end, code that changes, libraries that replace each other. 70 of them were seen to fail on a version before their fix.
