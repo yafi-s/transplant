@@ -1,6 +1,6 @@
 name: mutants
 # Does seqtest notice deliberate bugs in the translator? One at a time, see tools/mutants.py.
-# Only by hand: `third` runs one third of them (1, 2 or 3) on six machines, for others to get in between. `part` picks some by their names (a|b), in a single job.
+# Only by hand: `third` runs one third of them (1, 2 or 3) on six machines, for others to get in between. `part` picks some by their names (a|b), in a single job, or with `third` = six in six.
 on: { workflow_dispatch: { inputs: { part: { default: '' }, third: { default: '1' } } } }
 concurrency: { group: 'mutants-${{ github.ref }}', cancel-in-progress: true }
 jobs:
@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        i: ${{ fromJSON(inputs.part != '' && '["0/1"]' || inputs.third == '1' && '["0/18","1/18","2/18","3/18","4/18","5/18"]' || inputs.third == '2' && '["6/18","7/18","8/18","9/18","10/18","11/18"]' || '["12/18","13/18","14/18","15/18","16/18","17/18"]') }}
+        i: ${{ fromJSON(inputs.part != '' && inputs.third == 'six' && '["0/6","1/6","2/6","3/6","4/6","5/6"]' || inputs.part != '' && '["0/1"]' || inputs.third == '1' && '["0/18","1/18","2/18","3/18","4/18","5/18"]' || inputs.third == '2' && '["6/18","7/18","8/18","9/18","10/18","11/18"]' || '["12/18","13/18","14/18","15/18","16/18","17/18"]') }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add x86_64-unknown-linux-musl; python3 -u tools/mutants.py . /tmp/mut "$PART" 100000 ${{ matrix.i }}

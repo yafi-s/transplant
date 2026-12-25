@@ -52,7 +52,7 @@ M = [
  ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;", "self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;")),
  ("red zone overwritten when flags are saved", X, "self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
  # generated code is compared with a copy
- ("comparison: red zone overwritten", X, "self.a.lea(rsp, rsp - 128)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 128)?;", "self.a.call(same)?; self.a.set_label(&mut l)?;", 1, ("self.a.lea(rsp, rsp + 136)?; self.a.set_label(stale)?", "self.a.lea(rsp, rsp + 8)?; self.a.set_label(stale)?")),
+ ("comparison: red zone overwritten", X, "self.a.lea(rsp, rsp - 128)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 128)?;", "self.a.lea(rsp, rsp + 0)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 0)?;", 1, ("self.a.lea(rsp, rsp + 136)?; self.a.set_label(stale)?", "self.a.lea(rsp, rsp + 8)?; self.a.set_label(stale)?")),
  ("comparison: changes the flags", X, "self.i(Instruction::with1(Not_rm32, Register::ECX))?; self.a.jrcxz(fine)?;", "self.i(Instruction::with2(Xor_rm32_imm8, Register::ECX, -1i32))?; self.a.jrcxz(fine)?;", 1),
  ("comparison: rcx not brought back", X, "self.a.set_label(&mut fine)?; self.i(Instruction::with2(Mov_r64_rm64, c, gs(GPR)))?;", "self.a.set_label(&mut fine)?;", 1),
  ("comparison: rcx not brought back where the code has changed", X, "gs(BUF), c))?; self.i(Instruction::with2(Mov_r64_rm64, c, gs(GPR)))?;", "gs(BUF), c))?;", 1),
@@ -243,10 +243,13 @@ def main():
             open(p, "w").write(t); r = subprocess.run(["nice", "-n", "15", "cargo", "build", "--release", "-j3", "--target", "x86_64-unknown-linux-musl", "--bin", "seqtest"], cwd=src, env=env, capture_output=True, text=True)
             if r.returncode: print(f"NOBUILD {name}: " + "".join(re.findall(r"^error.*\n(?:.*\n){4}", r.stderr, re.M)[:1])); continue
             t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=now, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
+            # A function that the changed translator refuses is not tested. That happens to one program in a hundred without any change.
+            q = re.search(r"(\d+) programs with a function the translator refuses", r.stdout); refused = int(q[1]) if q else 0; tried = f"  {{{refused} of {most} programs refused}}"
+            if not m and not r.returncode and refused * 40 > int(most): print(f"REFUSES {name}{tried}", flush=True); alive += 1; continue
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
-            elif not r.returncode and not name.startswith("(unmodified") and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]", flush=True)
-            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
-            else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
+            elif not r.returncode and not name.startswith("(unmodified") and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]{tried}", flush=True)
+            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]{tried}", flush=True)
+            else: alive += 1; print(f"SURVIVED {name} after {most} programs{tried}", flush=True)
     print(f"{alive} survived")
 main()

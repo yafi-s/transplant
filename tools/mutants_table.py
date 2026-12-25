@@ -16,8 +16,10 @@ for run, where in runs:
             if m:
                 for n in (n for n in names if m[2].startswith(n + "  [")): found[n] = (m[1], m[2][len(n) + 3:].rstrip("]"), run)
                 if m[2].startswith("(unmodified"): control[(m[2].split("  [")[0], run)] = m[1]
-            m = re.match(r"SURVIVED (.*) after \d+ programs$", l)
+            m = re.match(r"SURVIVED (.*) after \d+ programs(?:  \{.*\})?$", l)
             if m: found[m[1]] = ("SURVIVED", "", run); control.update({(m[1], run): "SURVIVED"} if m[1].startswith("(unmodified") else {})
+            m = re.match(r"REFUSES (.*)  \{", l)
+            if m: found[m[1]] = ("REFUSED", "", run)
             m = re.match(r"(NOBUILD|STALE) +([^:]*(?:: [^:]*)?):", l)
             if m and m[2] in names: found[m[2]] = (m[1], "", run)
 found = {n: ("equal",) + v[1:] if v[0] == "SURVIVED" and n in g["HARMLESS"] else v for n, v in found.items()} # explained after the run
