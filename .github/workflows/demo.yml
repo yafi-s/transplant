@@ -1,6 +1,6 @@
 name: demo
 on: { workflow_dispatch: {}, push: { paths: ['demo/**', '.github/workflows/demo.yml'] } }
-concurrency: { group: demo, cancel-in-progress: true }
+concurrency: { group: 'demo-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -22,3 +22,24 @@ jobs:
       - run: bash demo/freeze.sh
       - uses: actions/upload-artifact@v4
         with: { name: 'frozen-${{ matrix.i }}', path: out, retention-days: 14, compression-level: 0, if-no-files-found: ignore }
+  wake:
+    needs: freeze
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: cpu
+        run: grep -m1 'model name' /proc/cpuinfo; grep -q avx512f /proc/cpuinfo || echo "ok=1" >> $GITHUB_OUTPUT
+      - if: steps.cpu.outputs.ok
+        uses: actions/download-artifact@v4
+        with: { name: demo-files }
+      - if: steps.cpu.outputs.ok
+        uses: actions/download-artifact@v4
+        with: { pattern: 'frozen-*', path: frozen }
+      - if: steps.cpu.outputs.ok
+        run: bash demo/race.sh
+      - if: steps.cpu.outputs.ok
+        uses: actions/upload-artifact@v4
+        with: { name: 'woken-${{ matrix.i }}', path: res, retention-days: 30 }

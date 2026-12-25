@@ -135,7 +135,7 @@ fn main() {
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
-        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let (mut slow, mut rewound) = (0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
+        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let (mut slow, mut rewound, mut declined) = (0u64, 0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
         for _ in 0..n {
             let Some(mut ins) = build(code, &mut r) else { noenc += 1; break }; let mem = ins.op_kinds().any(|k| k == OpKind::Memory); if faults && !mem { continue }
             let vsib = ins.memory_index().is_vector_register();
@@ -164,7 +164,7 @@ fn main() {
             if jit.is_none() && !native { ran += 1; continue }
             if let Some(j) = &mut jit {
                 if gs { continue } // programs that use gs themselves are not translated
-                match j.run(&mut c, &ins, page as u64) { None => { slow += 1; continue } Some(0) => {} Some(_) => { rewound += 1; if !soft_fault && ins.op_mask() == Register::None && !vsib { bad += 1; if bad == 1 { first = format!("{ins}: the translation faulted") } } if mem { set(&mem0) } continue } }
+                match j.run(&mut c, &ins, page as u64) { None => { slow += 1; continue } Some(libc::SIGILL) => { declined += 1; if mem { set(&mem0) } continue } Some(0) => {} Some(_) => { rewound += 1; if !soft_fault && ins.op_mask() == Register::None && !vsib { bad += 1; if bad == 1 { first = format!("{ins}: the translation faulted") } } if mem { set(&mem0) } continue } }
                 if soft_fault { bad += 1; if bad == 1 { first = format!("{ins}: the translation should have faulted") } continue }
             } else {
             unsafe {
@@ -185,7 +185,7 @@ fn main() {
         }
         let st = if jit.is_some() && slow > 0 && ran == 0 && bad == 0 { "software" } else if jit.is_some() && bad > 0 { "WRONG" } else if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if ran == 0 { "no-memory-form" } else if bad > 0 { "WRONG" } else if native || jit.is_some() { "ok" } else { "runs" }; let _ = rewound;
         *tot.entry(st).or_default() += 1;
-        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"software\":{slow},\"rewound\":{rewound},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
+        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"software\":{slow},\"rewound\":{rewound},\"declined\":{declined},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
     }
     eprintln!("native={native} seed={seed} {tot:?}");
 }

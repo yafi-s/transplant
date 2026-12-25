@@ -58,7 +58,7 @@ extern "C" fn on_signal(sig: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void)
         let m = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext;
         if sig == libc::SIGALRM { TICKS += 1; if TICKS < 5 || !GUEST { return } }
         if !GUEST { let s = format!("seqtest: signal {sig} outside guest code, program seed {} index {}\n", NOW.0, NOW.1); libc::write(2, s.as_ptr() as _, s.len()); libc::_exit(3) }
-        GUEST = false; (*(&raw mut CTX)).0.copy_from_slice(&m.gregs[..23]); std::ptr::copy_nonoverlapping(m.fpregs as *const u8, (&raw mut CTX.1) as *mut u8, 832);
+        GUEST = false; (*(&raw mut CTX)).0.copy_from_slice(&m.gregs[..23]); std::ptr::copy_nonoverlapping(*((&raw const *m as *const u8).add(23 * 8) as *const *const u8), (&raw mut CTX.1) as *mut u8, 832);
         m.gregs[libc::REG_RIP as usize] = seq_out as *const () as i64; m.gregs[libc::REG_RSP as usize] = SQ_RSP as i64; m.gregs[libc::REG_RAX as usize] = sig as i64; m.gregs[libc::REG_EFL as usize] = 0x202;
     }
 }
@@ -196,14 +196,14 @@ fn strays(c: &Cpu, i: &Instruction) -> bool {
 /// Step the whole program. `None` if it is not a sensible one: endless, jumps into nowhere, or reads stack that holds nothing defined.
 fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16]) -> Option<Trace> {
     set_ram(m); let mut t = Trace { steps: vec![], rams: vec![Box::new(*m)], stop: Stop::End, skipped: 0 }; let mut known = vec![false; 4096]; let top = (c.gpr[4] - STACK) as usize; known[top..].fill(true);
-    let mut unit: Option<usize> = None; let mut before = false; let mut callers: Vec<Option<usize>> = vec![]; // whose translation is running
+    let mut unit: Option<usize> = None; let mut before = false; let mut callers: Vec<(Option<usize>, u64)> = vec![]; // whose translation is running
     loop {
         let mut q = [0u64; 8]; for a in 0..512 { if known[a * 8..a * 8 + 8].iter().all(|k| *k) { q[a / 64] |= 1 << (a % 64) } } t.steps.push(Step { c: c.clone(), ram: t.rams.len() - 1, skip: false, known: q, tr: false, exits: false }); if c.rip == END { t.steps.last_mut().unwrap().exits = before; return if c.gpr[4] == STACK + top as u64 + 8 { Some(t) } else { None } } if t.steps.len() > 700 { return None }
         let (n, k) = p.at(c.rip)?; let x = &p.f[n].ins[k];
         // Which of the two runs it: translated code is entered at a patched first instruction or at any AVX-512 instruction.
         let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry; if !listed || unit != Some(n) { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && needs_avx512(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
-        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push(unit); unit = None } FlowControl::Return => { unit = callers.pop().flatten(); before |= unit.is_some() } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
-        if i.memory_base() == Register::RSP && !x.writes { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
+        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push((unit, x.i.next_ip())); unit = None } FlowControl::Return => { let (u, to) = callers.pop().unwrap_or((None, END)); if peek(c.gpr[4]) != Some(to) { return None } unit = u; before |= unit.is_some() } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
+        if i.memory_base() == Register::RSP && i.op0_kind() != OpKind::Memory { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
         if strays(&c, i) { return None }
         if i.mnemonic() == Mnemonic::Popfq && peek(sp).is_none_or(|v| v & !0x8d5 != 0x202) { return None } // no single-stepping, no alignment checks
@@ -221,7 +221,7 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
             let mut hide = false; for (r, sse) in &x.vec { let r = *r as usize; let same = c.z[r][..32] == old.z[r][..32]; if quiet { if !zero(&old.z[r]) && *sse != same { hide = true } if zero(&old.z[r]) && pend[r].is_some_and(|q| q == c.z[r][..32]) { hide = true } } if !sse { if quiet && !zero(&old.z[r]) { pend[r] = Some(old.z[r][..32].try_into().unwrap()) } c.z[r][32..].fill(0) } }
             if hide { if x.writes { return None } c = old; t.steps.last_mut().unwrap().skip = true; t.skipped += 1; c.rip = i.next_ip(); continue } c.rip = i.next_ip();
         }
-        if x.writes || is_branch(i) { let now = ram(); if x.writes && i.memory_base() == Register::RSP { let a = sp.wrapping_add(i.memory_displacement64()).wrapping_sub(STACK) as usize; let s = i.memory_size().size(); if a + s > 4096 { return None } known[a..a + s].fill(true) } if now[..] != t.rams.last().unwrap()[..] { t.rams.push(now) } }
+        if x.writes || is_branch(i) { let now = ram(); if i.op0_kind() == OpKind::Memory && i.memory_base() == Register::RSP { let a = sp.wrapping_add(i.memory_displacement64()).wrapping_sub(STACK) as usize; let s = i.memory_size().size(); if a + s > 4096 { return None } known[a..a + s].fill(true) } if now[..] != t.rams.last().unwrap()[..] { t.rams.push(now) } }
         match i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { let q = (sp - STACK) as usize; known[..q].fill(false) } FlowControl::Return => { let q = (sp - STACK) as usize; known[..q + 8].fill(false) } _ => if c.gpr[4] < sp { known[(c.gpr[4] - STACK) as usize..(sp - STACK) as usize].fill(true) } else if c.gpr[4] > sp { known[..(c.gpr[4] - STACK) as usize - 128].fill(false) } }
     }
 }
