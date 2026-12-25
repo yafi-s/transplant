@@ -134,6 +134,9 @@ None of them counts towards the registered run. "main at" is the commit of `main
 | 51738930868 | a344c11 | the snapshots of the second pilot with a newer version |
 | 51744362233 | 20c38aa | `java` with its crash report, on every kind of machine |
 | 51745540040 | 20c38aa | third pilot: `llama_avx512`, `in_handler`, `throw`, 36 snapshots |
+| 51748540480 | 679d187 | Dr.avx on Ubuntu 22.04, the snapshots of the first pilot |
+| 51749962414, 51752251449 | f622d90 | `torch_tf`, `torch_ops`, `in_handler` between vendors |
+| 51766654791, 51767913151 | 3a82c9e (`dev/rc`) | `in_handler`, `regs_vex`, `java`; then the snapshots of 51749962414 again |
 
 Their results are in [`RESULTS.md`](RESULTS.md).
 

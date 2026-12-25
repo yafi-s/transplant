@@ -12,6 +12,7 @@ H = os.path.dirname(os.path.abspath(__file__)); arg = {"main": [], "--rivals": [
 for x in sys.argv[1:]:
     if x in arg: at = x
     elif x != "--check": arg[at].append(x)
+if not arg["main"] or not all(re.fullmatch(r"\d+", r) and os.path.isdir(f"{H}/records/{r}") for r in sum(arg.values(), [])): sys.exit(__doc__ + "\n\nEvery RUN must be a number with records in eval/records/ (save.sh puts them there).")
 runs = arg["main"]; out = tempfile.mkdtemp() if check else None
 def read(runs):
     with tempfile.TemporaryDirectory() as t:

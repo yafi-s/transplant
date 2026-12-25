@@ -14,7 +14,7 @@ No version has been tried on all 30 programs.
 **Words.** A *snapshot* is one freezing of a program. A *wake* is one attempt to go on from it; one snapshot can be woken several times, on several machines, with several
 methods. A wake *passes* if every new line equals what the original went on to print and the program is still alive at the end.
 
-**Where.** Every wake on a CPU without AVX-512 took place on an AMD EPYC 7763, the only such model we have been given. Other models are untested.
+**Where.** Every wake on a CPU without AVX-512 took place on an AMD EPYC 7763, with one exception: in run 51767913151 one machine of five was an EPYC 9V74 whose virtual machine hides AVX-512. Other models are untested.
 
 **Records.** [`records/`](records) holds the raw results and a complete table for each run. `python3 eval/table.py eval/records/RUN` makes the table again.
 
@@ -36,16 +36,23 @@ First wakes with transplant, one per snapshot. "main at" is the commit of `main`
 | [51749962414](records/51749962414/table.md) | f622d90 | `torch_tf` | 18 new ones | 0 | 17 | 1 death |
 | 51749962414 | f622d90 | `in_handler` | 18 new ones | 0 | 16 | `in_handler` 2 |
 
-Run [51752251449](records/51752251449/table.md) (f622d90) woke the last two rows' snapshots again, each on two machines, with the same outcome for every snapshot.
+| [51766654791](records/51766654791/table.md) | 3a82c9e of `dev/rc` | `java` | 8 new ones | 0 | 8 | none |
+| 51766654791 | 3a82c9e | `regs_vex` | 8 new ones | 0 | 8 | none |
+| 51766654791 | 3a82c9e | `in_handler` | 8 new ones | 0 | 4 | `in_handler` 4 |
+| [51767913151](records/51767913151/table.md) | 3a82c9e | `torch_tf` | the same 18 as in 51749962414 | 0 | 18 | none |
+| 51767913151 | 3a82c9e | `in_handler` | the same 18 | 0 | 16 | `in_handler` 2 |
+
+In the last two runs each snapshot was woken on several machines, 2 and 5 of them without AVX-512, with the same outcome for every snapshot. Run [51752251449](records/51752251449/table.md) (f622d90) woke the snapshots of 51749962414 again, each on two machines, with the same outcome for every snapshot.
 
 The 12 programs of the first two runs are bash, perl, three of Python, four of NumPy and three of PyTorch.
 
 **Wrong results**, where a program went on with wrong numbers and nothing warned of it:
 
-- `regs_vex`, 2 of 2 snapshots with both versions. A VEX instruction clears the upper half of a register between the wake and the first trap, without changing the lower half.
-  Nothing outside the program can see that. The tool keeps the old upper half.
-- `in_handler`: all 3 snapshots that were *not* frozen inside the signal handler (1 of 12 in run 51745540040, 2 of 18 in run 51749962414). The interrupted loop is wrong from its first line.
-  Probably the signal arrives between the wake and the first trap; not confirmed. The 27 frozen inside the handler passed.
+- `regs_vex`, 2 of 2 snapshots with ba9832f and a344c11; 0 of 8 other snapshots with 3a82c9e. A VEX instruction clears the upper half of a register between the wake and the first trap, without changing the lower half.
+  Nothing outside the program can see that. The tool kept the old upper half.
+- `in_handler`: all 7 snapshots that were *not* frozen inside the signal handler (1 of 12 in run 51745540040, 2 of 18 in run 51749962414 and again in 51767913151, 4 of 8 in run 51766654791), in every wake. The interrupted
+  loop is wrong from its first line. The developers' explanation: CRIU lets an expired timer through before the tool is attached, and the frame the new kernel then writes has no upper halves. They report a fix after
+  3a82c9e; it has not been run here. The 31 frozen inside the handler passed.
 - No real program has gone on with wrong numbers on a CPU without AVX-512 so far. That is an observation about these runs, not a guarantee.
 
 **Hangs and deaths**
@@ -56,11 +63,12 @@ The 12 programs of the first two runs are bash, perl, three of Python, four of N
   snapshots pass (run 51748540480).
 - A death with main at f622d90: one of 18 `torch_tf` snapshots, frozen on an EPYC 9V45, crashes with a segmentation fault 0.3 s after the wake, before its first line, each of the 3 times it was woken, on three machines.
   Two of 18 snapshots of the diagnostic `torch_ops`, from an EPYC 9V45 and a 9V74, die in the same way, after the same 6 traps in the C library. All three come from AMD machines (3 of 15 snapshots; from
-  Intel 0 of 21). The cause is not known.
+  Intel 0 of 21). The thread that does the work after the wake had no memory area of its own. With 3a82c9e all 36 snapshots passed, on 5 machines each (run 51767913151).
 - `node_json`: translations were placed too far away from the program. Changed in 26cd2fa, not repeated here yet.
 - `java`: 1,357 and 468 correct lines, then the virtual machine reports a crash. It executes `serialize`, which Xeon 6975P-C has and the EPYC models do not. Plain CRIU from that Xeon to an
   EPYC 9V74 *with* AVX-512 dies at the same instruction, after 1,357 and 863 correct lines (run [51744362233](records/51744362233/table.md), main at 20c38aa). The report goes to standard output,
-  so by our definitions these wakes are "wrong", not "dead".
+  so by our definitions these wakes are "wrong", not "dead". With 3a82c9e it passes (run 51766654791): from a Xeon 8573C, where plain CRIU dies at `serialize` on every EPYC with AVX-512 (0 of 8 wakes),
+  transplant passed 8 of 8 there and 4 of 4 on the EPYC 7763. That is 2 snapshots; none came from a Xeon 6975P-C this time.
 - `llama`: used AMX, and does not survive CRIU between two machines with AMX either.
 
 **How much was checked.** Fast programs were compared over hundreds of thousands of lines, slow ones over few: `openssl` 48, `llama_avx512` 30, `torch_tf` 12 in the first run. The tables give the number for
@@ -115,6 +123,7 @@ Nothing is missing here, nothing crashes, and the numbers change. Two causes wer
 | [51733020734](records/51733020734/table.md) | fd0ec33 | transplant, not told where the snapshot came from | the same | **0 of 36** | 36 of 36 |
 | [51735874323](records/51735874323/table.md) | ba9832f | transplant, told by hand (`TRANSPLANT_SOURCE`) | the same | **8 of 8** | 16 of 16 |
 | [51752251449](records/51752251449/table.md) | f622d90 | transplant, told nothing | 6 from AMD, 12 from Intel | **30 of 30** | 96 of 96 |
+| [51767913151](records/51767913151/table.md) | 3a82c9e | transplant, told nothing | the same | **42 of 42** | 192 of 192 |
 
 In the second run the snapshots lacked `cpuinfo.img`, which CRIU writes only with `--cpu-cap=cpu`, and the tool said nothing. It warns now. The fourth run is the normal case: the snapshots have that file and
 the tool is told nothing. The same wakes with plain CRIU: 0 of 30 from AMD to Intel, 96 of 96 in the other directions.
@@ -136,9 +145,29 @@ transplant gave the same outcome in every wake:
 | Xeon 6975P-C | Xeon 8573C | **0 of 8** | go on with wrong registers |
 | Xeon 6975P-C | Xeon 6973P-C | **0 of 16** | die |
 
-The two snapshots frozen outside the handler passed in every pairing. The layouts of the EPYC 9V45 and the Xeon 6975P-C are measured: the AVX-512 parts lie 256 bytes further on for the Xeon, and the whole area has
-11,008 bytes instead of 2,432 ([`vendor/README.md`](vendor/README.md)). The three Xeons report different features: the 6975P-C has AMX and protection keys, the 6973P-C AMX only, the 8573C neither.
-That these differences are the reason for the last two rows is likely but not traced.
+The two snapshots frozen outside the handler passed in every pairing. The layouts are measured: the AVX-512 parts lie 256 bytes further on for the Xeons than for the
+EPYCs ([`vendor/README.md`](vendor/README.md)). The Intel machines differ in size and in the parts they know: a frame from a Xeon 6975P-C has 2,816 bytes and names protection keys and AMX, while the 8573C and 8370C we woke on
+know 2,688 bytes and neither. The 6973P-C has not been measured. That these differences are the reason for the last two rows is likely but not traced.
+
+The candidate 3a82c9e rewrites every frame whose size or parts differ from those of the new kernel. Frozen inside the handler, 4 snapshots of run [51766654791](records/51766654791/table.md) and the 16 of the table above again, run
+[51767913151](records/51767913151/table.md), between machines with AVX-512:
+
+| From | To | Plain CRIU, wakes | transplant, wakes |
+|---|---|---:|---:|
+| EPYC 9V45, 9V74 | EPYC 9V45, 9V74 | 56 of 56 | 56 of 56 |
+| EPYC 9V45, 9V74 | Xeon 6975P-C | 0 of 44 | 44 of 44 |
+| EPYC 9V45, 9V74 | Xeon 8370C | 0 of 8 | 8 of 8 |
+| EPYC 9V45, 9V74 | Xeon 8573C | 0 of 10 | 10 of 10 |
+| Xeon 6975P-C | EPYC 9V45, 9V74 | 0 of 52 | 52 of 52 |
+| Xeon 6975P-C | Xeon 6975P-C | 42 of 42 | 42 of 42 |
+| Xeon 6975P-C | Xeon 8370C | 0 of 8 | 8 of 8 |
+| Xeon 6975P-C | Xeon 8573C | 0 of 9 | 9 of 9 |
+| Xeon 8573C | EPYC 9V45, 9V74 | 0 of 4 | 4 of 4 |
+| Xeon 8573C | Xeon 6975P-C | 2 of 2 | 2 of 2 |
+| Xeon 8573C | another Xeon 8573C | **0 of 1** | 1 of 1 |
+
+The last row is the same model twice: the machine that froze the program had AMX and protection keys in its frames, the other one did not. No Xeon 6973P-C was drawn, so the pairing that dies with plain CRIU has not been tried with
+the candidate. AMX tiles and protection keys are not carried over.
 
 ## Beyond AVX-512
 
