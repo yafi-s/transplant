@@ -386,6 +386,18 @@ impl Run<'_> {
     fn mend(&mut self, mut c: Cpu, s: usize) -> Cpu {
         c.rip = self.t.steps[s].c.rip; open(true); set_ram(&self.t.rams[self.t.steps[s + 1].ram]); for a in xlate::covering(&self.jumps, c.rip) { self.jumps.remove(&a); unsafe { std::ptr::write_bytes(a as *mut u8, 0xcc, 5) } self.hit("jump taken out again") } self.cur = s + 1; self.hit("fault mended, instruction repeated"); c
     }
+    /// Does anything look at one of these flags from step `s` on, before it is written? What the program did decides, not what it might have done.
+    /// Control that leaves the translation, and a fault, show all of them.
+    fn flags_wanted(&self, s: usize, mut flags: u64) -> Option<String> {
+        let real = |b: u32| [(RflagsBits::CF, 0), (RflagsBits::PF, 2), (RflagsBits::AF, 4), (RflagsBits::ZF, 6), (RflagsBits::SF, 7), (RflagsBits::DF, 10), (RflagsBits::OF, 11)].iter().fold(0u64, |a, x| a | ((b & x.0 != 0) as u64) << x.1);
+        for (k, t) in self.t.steps.iter().enumerate().skip(s) {
+            let Some((n, j)) = self.p.at(t.c.rip) else { return Some(format!("the program ends with them (step {k})")) }; let i = &self.p.f[n].ins[j].i; let last = k + 1 == self.t.steps.len();
+            if !t.tr { return Some(format!("{i} is executed outside (step {k})")) } if t.mended || last { return Some(format!("a fault shows them at {i} (step {k})")) } if real(i.rflags_read()) & flags != 0 { return Some(format!("{i} reads them (step {k})")) }
+            // A shift by zero leaves them as they are.
+            let none = i.op_count() > 1 && i.op_kinds().zip(0..).any(|x| x.0 == OpKind::Register && x.1 > 0 && i.op_register(x.1) == Register::CL) && t.c.gpr[1] & if i.op0_register().is_gpr64() || i.memory_size().size() == 8 { 63 } else { 31 } == 0;
+            if !none { flags &= !real(i.rflags_modified()) } if flags == 0 { return None }
+        } Some("nothing has written them".into())
+    }
     /// Translated code stands in front of an original instruction. Is everything there that a signal handler can see? `Tracer::come_out`.
     /// Sometimes the thread is put there, and goes on: in what state and where. `Tracer::go_in`.
     fn arrived(&mut self, c: &Cpu) -> Result<Option<(Cpu, u64)>, Verdict> {
@@ -397,7 +409,7 @@ impl Run<'_> {
         for n in 0..16 { if v.gpr[n] != w.gpr[n] { return bad("walk: general register", format!("{:?} is {:x} instead of {:x}", Register::RAX + n as u32, v.gpr[n], w.gpr[n])) } } for n in 0..16 { if v.z[n][..32] != w.z[n][..32] { return bad("walk: lower half", format!("ymm{n} is {:x?} instead of {:x?}", &v.z[n][..32], &w.z[n][..32])) } }
         for n in 0..8 { if v.k[n] != w.k[n] { return bad("walk: mask", format!("k{n} is {:x} instead of {:x}", v.k[n], w.k[n])) } } if v.mxcsr != w.mxcsr { return bad("walk: mxcsr", format!("{:x} instead of {:x}", v.mxcsr, w.mxcsr)) }
         // These may be wrong if nothing uses them any more. Whether that is so shows when the program goes on with them.
-        let flags = (v.rflags ^ w.rflags) & 0xcd5; if flags != 0 { self.hit("walk: flags differ") } if (0..16).any(|n| v.z[n][32..] != w.z[n][32..]) { self.hit("walk: upper halves differ") } if (16..32).any(|n| v.z[n] != w.z[n]) { self.hit("walk: zmm16-31 differ") }
+        let flags = (v.rflags ^ w.rflags) & 0xcd5; if flags != 0 { if let Some(why) = self.flags_wanted(s, flags) { return bad("walk: flags", format!("{:x} instead of {:x}, and {why}", v.rflags & 0xcd5, w.rflags & 0xcd5)) } self.hit("walk: flags differ, and are written before anything can see them") } if (0..16).any(|n| v.z[n][32..] != w.z[n][32..]) { self.hit("walk: upper halves differ") } if (16..32).any(|n| v.z[n] != w.z[n]) { self.hit("walk: zmm16-31 differ") }
         let all = self.p.step == 2; if all { self.hit("walk: in front of an instruction, in programs where all is put back") } else if !self.r.one_in(4) { return Ok(None) } push(&v); let to = if self.r.one_in(if all { 64 } else { 4 }) { self.hit("walk: put back into the first version"); self.u[n].as_ref().unwrap().t.map[&b.ip] } else { self.hit("walk: put back where it was"); at }; Ok(Some((v, to)))
     }
     /// Run translated code from `at` until it leaves for original code, handling traps and faults as the supervisor does.
