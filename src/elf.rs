@@ -21,7 +21,11 @@ pub fn module(maps: &[Map], addr: u64) -> Option<(&Map, u64)> {
 }
 
 /// Where the dynamic linker is loaded.
-pub fn linker_base(pid: i32) -> Option<u64> { let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == 7).map(|x| x.1).filter(|b| *b != 0) }
+pub fn linker_base(pid: i32, m: &mut dyn Mem) -> Option<u64> {
+    let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; let get = |k: u64| aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == k).map(|x| x.1).filter(|b| *b != 0);
+    // Started as `ld-linux-x86-64.so.2 PROGRAM`, the linker itself is what the kernel has loaded; its program headers follow the file header.
+    get(7).or_else(|| { let b = get(3)? - 64; let mut h = [0u8; 4]; m.read(b, &mut h).ok()?; (h == *b"\x7fELF").then_some(b) })
+}
 /// A symbol that a loaded module defines for others: its kind is 2 for a function, 10 for one that chooses a function.
 pub struct Exported { pub name: String, pub at: u64, pub kind: u8 }
 pub fn exported(m: &mut dyn Mem, base: u64) -> Option<Vec<Exported>> {
@@ -32,7 +36,7 @@ pub fn exported(m: &mut dyn Mem, base: u64) -> Option<Vec<Exported>> {
     Some(s.chunks_exact(24).filter(|e| e[6..8] != [0, 0]).filter_map(|e| { let r = t.get(u32::from_le_bytes(e[..4].try_into().unwrap()) as usize..)?; Some(Exported { name: String::from_utf8_lossy(&r[..r.iter().position(|x| *x == 0)?]).into_owned(), at: base + u64::from_le_bytes(e[8..16].try_into().unwrap()), kind: e[4] & 15 }) }).collect())
 }
 /// The function that the dynamic linker calls whenever it has changed what is loaded, made for debuggers. `None` for a program without one.
-pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> { exported(m, linker_base(pid)?)?.into_iter().find(|s| s.name == "_dl_debug_state").map(|s| s.at) }
+pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> { let b = linker_base(pid, m)?; exported(m, b)?.into_iter().find(|s| s.name == "_dl_debug_state").map(|s| s.at) }
 
 /// Function bounds of one loaded module, from `.eh_frame_hdr`.
 #[derive(Default)]

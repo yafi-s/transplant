@@ -138,8 +138,8 @@ jump, written over the place where the call returns, leads in again. Every addre
 
 \paragraph{Patching.} A jump takes five bytes and may cover several instructions. We place one only where nothing is known to arrive at a covered instruction: no
 branch, inside the function or from another one, no return, no address that code names, no landing pad. If a fault or a handler nevertheless sends the program there, the
-jump is taken out first. Generated code may be replaced at any time without notice, so its translations compare it with a copy at every entry, and constants
-inside it are read from the original place. When libraries come and go, the dynamic linker calls an empty function for the benefit of debuggers; we listen there and
+jump is taken out first. Generated code may be replaced at any time without notice, so its translations compare it with a copy at every entry and after every call, as far as it can run before the
+next comparison, and constants inside it are read from the original place. When libraries come and go, the dynamic linker calls an empty function for the benefit of debuggers; we listen there and
 forget what we knew about addresses that belong to another file now.
 
 \paragraph{Signals.} A signal can arrive between any two machine instructions, in translated code or in the model. Handlers look at what they interrupted: profilers
@@ -162,6 +162,13 @@ real registers to the rest, borrowing where none is free. A result may move to a
 On \Kernels{} loops, written in C and compiled once for AVX2 and once for AVX-512, the translated AVX-512 build takes \KernelMean{} times as long as the AVX2 build (geometric mean,
 from \KernelMin{} to \KernelMax{}). That flatters us: several of the loops are sums that the compiler does not split over several registers for AVX2. Against a build that
 does so, it is \KernelUnrolled{} times. One of the loops, a filter, is written with intrinsics in the AVX-512 build.
+
+\paragraph{Asking the library again.} Most programs in our evaluation have no AVX-512 code of their own; what they use is in the C library. That library still contains
+the other versions of its string functions, and the small functions that choose between them, which look at a table of CPU features. After the restore, while the process stands still,
+\sys{} has it call all of them twice, once as things are and once with the table reduced to what this CPU has. Where the answers differ, a jump at the beginning of the first
+version leads to the second. Both do the same by contract, and the second is what a fresh start would use. Threads that were frozen inside the first version finish it in its
+translation. This exchanges about forty functions, and programs that need nothing else run at the speed of a fresh start. It works because the choice is made by a function
+without other inputs; NumPy and PyTorch keep theirs in private tables, and we translate what they chose.
 
 \paragraph{Whole programs} are another matter. They spend their time in hand-written kernels for cryptography and video, with instructions such as
 52-bit multiply-accumulate or two-table byte permutations that have no short equivalent in AVX2, and start-up is not free. Section~\ref{sec:eval} gives each program's speed.

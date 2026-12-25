@@ -11,7 +11,7 @@ use crate::{elf::{self, Map}, state::Mem};
 pub struct Choosers { pub table: u64, /// address and name
     pub all: Vec<(u64, String)> }
 pub fn choosers(pid: i32, maps: &[Map], m: &mut dyn Mem) -> Option<Choosers> {
-    let table = elf::linker_base(pid).and_then(|b| elf::exported(m, b)).and_then(|v| v.into_iter().find(|s| s.name == "_dl_x86_get_cpu_features"))?.at; let mut all = vec![];
+    let table = elf::linker_base(pid, m).and_then(|b| elf::exported(m, b)).and_then(|v| v.into_iter().find(|s| s.name == "_dl_x86_get_cpu_features"))?.at; let mut all = vec![];
     for x in maps.iter().filter(|x| x.off == 0) { let n = x.name.rsplit('/').next().unwrap_or(""); if n.starts_with("libc.so.") || n.starts_with("libm.so.") { all.extend(elf::exported(m, x.start).unwrap_or_default().into_iter().filter(|s| s.kind == 10).map(|s| (s.at, s.name))) } } all.sort(); all.dedup_by_key(|x| x.0); (!all.is_empty() && all.len() <= 400).then_some(Choosers { table, all })
 }
 /// Call every function in a list that ends with 0 (`rbx`), store what they return (`r12`), and stop.
