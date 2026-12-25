@@ -16,12 +16,13 @@ cp "$E"/w/* /opt/t/w/; cd /opt/t/w
 cmake -S "$T/llama" -B "$T/lb" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DBUILD_SHARED_LIBS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF >/dev/null
 cmake --build "$T/lb" -j"$(nproc)" >"$T/lb.log" 2>&1 || { tail -30 "$T/lb.log"; exit 1; }; mkdir /opt/t/llama; cp -L "$T"/lb/bin/*.so* /opt/t/llama/
 g++ -O2 -std=c++17 llm.cpp -I "$T/llama/include" -I "$T/llama/ggml/include" -L /opt/t/llama -lllama -lggml -lggml-base -o /opt/t/bin/llm
+g++ -O3 -std=c++17 -ffp-contract=off throw.cpp -pthread -o /opt/t/bin/throw
 gcc -O2 ossl.c -lcrypto -o /opt/t/bin/ossl; openssl genrsa -out key.pem 2048 2>/dev/null; gcc -O2 -mno-red-zone -masm=intel -mavx512f -mavx512bw -mavx512dq -mavx512vl regs.c -o /opt/t/bin/regs
 JH=$(ls -d "$JAVA_HOME_21_X64" /usr/lib/jvm/temurin-21* 2>/dev/null | head -1); "$JH/bin/javac" -d . Loop.java
 cp gohash.go "$T/main.go"; (cd "$T" && CGO_ENABLED=0 go build -o /opt/t/bin/gohash main.go)
 ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=25 -frames:v 100 -pix_fmt yuv420p -c:v libsvtav1 -preset 8 clip.ivf
 for b in bash perl redis-server sqlite3 gzip xz zstd x264 x265 ffmpeg; do cp "$(readlink -f "$(command -v $b)")" /opt/t/bin/$b; done
-bins="$PY /opt/t/jre/bin/java"; for b in bash perl redis-server sqlite3 gzip xz zstd x264 x265 ffmpeg node llm ossl regs; do bins="$bins /opt/t/bin/$b"; done
+bins="$PY /opt/t/jre/bin/java"; for b in bash perl redis-server sqlite3 gzip xz zstd x264 x265 ffmpeg node llm ossl regs throw; do bins="$bins /opt/t/bin/$b"; done
 for b in $bins /opt/t/llama/*.so*; do LD_LIBRARY_PATH=/opt/t/llama ldd "$b" | awk '/=> \//{print $3}' | grep -v '^/opt/t' || true; done | sort -u | while read -r l; do cp -Ln "$l" /opt/t/lib/; done
 cp -Ln /lib64/ld-linux-x86-64.so.2 /opt/t/lib/; for l in libm.so.6 libstdc++.so.6 libgcc_s.so.1 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libgomp.so.1; do cp -Ln /lib/x86_64-linux-gnu/$l /opt/t/lib/ || true; done
 for b in ${bins/\/opt\/t\/bin\/node/}; do patchelf --set-interpreter /opt/t/lib/ld-linux-x86-64.so.2 --force-rpath --set-rpath /opt/t/lib:/opt/t/python/lib:/opt/t/llama:/opt/t/jre/lib "$b"; done

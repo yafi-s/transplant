@@ -1,3 +1,3 @@
-{ "note": "second pilot: the 15 programs that have not been frozen and woken yet, with every method once, to find problems of the programs and the scripts before the full run",
-  "programs": ["node_json", "java", "redis", "sqlite_cli", "gzip", "zstd", "xz", "openssl", "x264", "x265", "ffmpeg_av1", "llama", "go_hash", "regs", "regs_vex"],
+{ "note": "second pilot: the 16 programs that have not been frozen and woken yet, with every method once, to find problems of the programs and the scripts before the full run",
+  "programs": ["node_json", "java", "redis", "sqlite_cli", "gzip", "zstd", "xz", "openssl", "x264", "x265", "ffmpeg_av1", "llama", "go_hash", "regs", "regs_vex", "throw"],
   "snapshots": 2, "machines_per_program": 1, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft,dravx" }

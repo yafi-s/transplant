@@ -33,6 +33,7 @@ ALL = [
     P("go_hash", [f"{B}/gohash"], "static Go program without libc"),
     P("regs", [f"{B}/regs"], "constructed: every AVX-512 register live across a loop", 2, constructed=True, fresh=[]),
     P("regs_vex", [f"{B}/regs", "x"], "constructed: also clears upper halves without changing lower halves", 2, constructed=True, fresh=[]),
+    P("throw", [f"{B}/throw"], "constructed: C++ exceptions thrown through AVX-512 functions, 2 threads", 2, constructed=True),
 ]
 # Tools for finding causes. Never in the results; run only when a request names them.
 DIAGNOSTIC = [P("torch_ops", py("torch_ops"), "one hash per PyTorch operation", 8, dict(OMP_NUM_THREADS="4"))]

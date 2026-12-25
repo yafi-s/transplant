@@ -7,7 +7,7 @@ what the original printed?
 
 ## Programs
 
-All 27 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last two are constructed and
+All 28 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last three are constructed and
 never enter the totals of the others. Exact commands: [`programs.py`](programs.py).
 
 | | Program | What it is | Warm-up |
@@ -39,6 +39,7 @@ never enter the totals of the others. Exact commands: [`programs.py`](programs.p
 | 25 | `go_hash` | static Go program without libc | 4 s |
 | 26 | `regs` | constructed: every AVX-512 register live across a loop | 2 s |
 | 27 | `regs_vex` | constructed: also clears upper halves without changing lower halves | 2 s |
+| 28 | `throw` | constructed: C++ exceptions thrown through AVX-512 functions, 2 threads | 2 s |
 
 `go_hash` and `py_idle` are there because they may well survive without help. `regs` keeps all 32 zmm registers and 7 masks live across a loop.
 `regs_vex` also rewrites registers with a VEX instruction that clears the upper half without changing the lower half, a case we expect to be hard
@@ -51,7 +52,7 @@ every later line. `/opt/t` holds the same bytes on both machines.
 
 | | |
 |---|---|
-| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **162 in all** (150 of real programs, 12 constructed) |
+| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **168 in all** (150 of real programs, 18 constructed) |
 | Moment of a snapshot | after warm-up and 3 printed lines, then a random pause of 0.3 to 4 s before each |
 | The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
 | A wake is watched for | **30 s** after the restore, or until the first process is gone |
@@ -138,3 +139,8 @@ first result.
 - Freezing: the program's output is copied by CRIU's `post-dump` hook while all its processes are still stopped, so the copy always fits the snapshot. In the 734 wakes before
   this entry CRIU never refused a restore.
 - Two programs were repaired before they had ever been frozen: `node_json` stopped with an error in its first step, and `llama` did not find its own libraries.
+- `throw` was added as a constructed program after exceptions through translated functions were found to abort a program.
+- Freezing now writes `cpuinfo.img` (`--cpu-cap=cpu`), from which transplant learns the vendor of the first CPU. Without it, and without a word, it kept the new CPU's
+  `rsqrtps`: 72 wakes from AMD to Intel were wrong in run 51733020734.
+- In that run 15 wakes of `torch_tf` on machines without AVX-512 were refused because our script did not wait for the crashed process of the wake before to disappear.
+  They are listed as refused there, and say nothing about the tool. The script now waits.
