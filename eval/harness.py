@@ -99,7 +99,7 @@ def compare(truth, got, off):
 SDE, DRAVX = "/opt/rivals/sde/sde64", "/opt/rivals/dravx/bin64/dravx"
 def attach(method, pids, log):
     """Attach a rival to stopped processes. It gets 10 s with them stopped; then they are let go while it is still attaching, if need be."""
-    ps = [subprocess.Popen([SDE, "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
+    ps = [subprocess.Popen([SDE, "-future", "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
     while time.time() - t < 10 and any(q.poll() is None for q in ps): time.sleep(0.1)
     r = dict(attach_exit=[q.poll() for q in ps], attach_seconds=round(time.time() - t, 1))
     for p in pids:
@@ -162,15 +162,18 @@ def wake(snaps, o, methods, names):
                     out(o, "wake", artifact=src, **r)
             shutil.rmtree(d, ignore_errors=True)
 def selftest(o, methods):
+    """On this machine: does the tool run an AVX-512 program that it starts itself, and can it attach to an ordinary running or stopped process?"""
     for method in methods:
+        live = f"{RUN}/selftest/live"; c = launch(BY["regs"], live, ([SDE, "-future", "--"] if method == "sde" else [DRAVX, "--"]) + BY["regs"]["cmd"]); time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
+        out(o, "selftest", method=method, test="starts regs itself", alive=up, lines=len(g), first_line=g[0] if g else None, tool=tail(read(f"{live}/err"), 3000))
         for stopped in (False, True):
-            p = BY["bash_loop"]; live = f"{RUN}/selftest/live"; c = launch(p, live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
+            c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
             if stopped: os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
             ps, a = attach(method, [c.pid], log); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = c.poll() is None; more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
             for q in ps:
                 try: os.killpg(q.pid, signal.SIGKILL)
                 except OSError: pass
-            out(o, "selftest", method=method, stopped_first=stopped, alive=up, more_output=more, tool_mapped=mapped, tool=tail(read(log.name)), **a)
+            out(o, "selftest", method=method, test="attaches to bash, " + ("stopped" if stopped else "running"), alive=up, more_output=more, tool_mapped=mapped, tool=tail(read(log.name), 3000), **a)
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "hook": hook(a[1], a[2])

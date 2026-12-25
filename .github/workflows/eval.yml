@@ -17,8 +17,13 @@ jobs:
         with: { path: "prefix.tar.zst\ndravx.tar.zst", key: "eval-${{ hashFiles('eval/build_prefix.sh', 'eval/build_dravx.sh', 'eval/w/**') }}" }
       - if: steps.c.outputs.cache-hit != 'true'
         run: bash eval/build_prefix.sh && bash eval/build_dravx.sh
+      - id: k
+        uses: actions/cache@v4
+        with: { path: criu.tar, key: "criu-${{ hashFiles('eval/fetch_criu.sh') }}" }
+      - if: steps.k.outputs.cache-hit != 'true'
+        run: bash eval/fetch_criu.sh
       - uses: actions/upload-artifact@v4
-        with: { name: prefix, path: prefix.tar.zst, retention-days: 30, compression-level: 0 }
+        with: { name: prefix, path: "prefix.tar.zst\ncriu.tar", retention-days: 30, compression-level: 0 }
       - uses: actions/upload-artifact@v4
         with: { name: dravx, path: dravx.tar.zst, retention-days: 30, compression-level: 0 }
       - id: t
@@ -59,7 +64,7 @@ jobs:
     if: ${{ !cancelled() && needs.clock.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] } }
     env: { RUN: "${{ needs.prefix.outputs.reuse || github.run_id }}" }
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +79,7 @@ jobs:
           eval $(python3 eval/ticket.py $K-${{ github.run_attempt }} $K-${{ github.run_attempt }}-${{ matrix.i }} ${{ needs.clock.outputs.t }}); echo "$K rank $rank of $total"; [ "$rank" -ge 0 ] || exit 0
           for a in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' | grep '^snap-'); do gh run download $RUN -n $a -D /mnt/snaps/$a; done; df -h /mnt; mkdir -p res; sudo chown $USER res; cat /mnt/snaps/*/capture.jsonl > res/capture.jsonl || true
           P=$(python3 eval/plan.py wake $rank $total /mnt/snaps); echo "$P"; [ -n "$P" ] || exit 0; M=criu; export EVAL_MINUTES=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("minutes", 60))')
-          if [ $K = tgt ]; then gh run download ${{ github.run_id }} -n dravx; bash eval/rivals.sh; cargo build --release --bin transplant 2>&1 | tail -3; sudo cp target/release/transplant /usr/local/bin/; M=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("methods", "criu,transplant,sde,dravx"))'); sudo -E python3 eval/harness.py selftest res sde,dravx; fi
+          if [ $K = tgt ]; then cargo build --release --bin transplant 2>&1 | tail -3; sudo cp target/release/transplant /usr/local/bin/; M=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("methods", "criu,transplant,sde,dravx"))'); case $M in *sde*) gh run download ${{ github.run_id }} -n dravx; bash eval/rivals.sh; sudo -E python3 eval/harness.py selftest res sde,dravx;; esac; fi
           git rev-parse HEAD > res/commit; sudo -E python3 eval/harness.py wake /mnt/snaps res $M $P
       - if: always()
         uses: actions/upload-artifact@v4

@@ -43,7 +43,8 @@ print("\n## How the other tools failed (most common last words)\n")
 for m in ("criu", "sde", "dravx"):
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
-print("\n## Can the attaching tools attach to an ordinary process on these machines?\n"); [print(f"- {r['method']}, process {'stopped' if r['stopped_first'] else 'running'}: alive={r['alive']}, further output {r['more_output']} bytes, attach exit {r['attach_exit']}, libraries mapped {r['tool_mapped']}, said {r['tool'][-300:]!r}") for r in selft]
+print("\n## Self-test of the other tools on these machines\n"); 
+for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said=r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
 print("\n## Not captured, not woken\n"); [print(f"- {json.dumps(r)}") for r in list(cap) if r.get("error") or r.get("original_alive_at_end") is False]
 seen = {(r["artifact"], r["prog"], r["snap"], r["method"]) for r in T}
 for r in skipped: print(f"- time limit: {r['src']}/{r['prog']} {r['methods']} on {r['res']}")
