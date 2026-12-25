@@ -3,18 +3,145 @@
 ## The registered run
 
 <!-- registered run: begin -->
-Not made yet. `generate.py` fills in this section from the records.
+Tool: 18f6a0c, src/ as in main at 18f6a0c. Written by `generate.py` from the records of [51795011144](records/51795011144/table.md), [51797554668](records/51797554668/table.md); the plan is [`PLAN.md`](PLAN.md).
+
+156 snapshots of 26 real programs and 24 of 4 constructed ones, frozen on AMD EPYC 9V45, AMD EPYC 9V74, Intel Xeon Platinum 8573C, woken on AMD EPYC 7763, AMD EPYC 9V74 with AVX-512 hidden (7 machines), watched for 30 s.
+
+| First wakes that pass | criu | transplant | transplant+cached | transplant+trap | transplant+soft | control |
+|---|---:|---:|---:|---:|---:|---:|
+| real programs | 0 of 156 | 156 of 156 | 156 of 156 | 52 of 52 | 32 of 52 | 153 of 156 |
+| constructed programs | 0 of 24 | 24 of 24 | 24 of 24 | 8 of 8 | 4 of 8 | 24 of 24 |
+
+`transplant+cached` are second wakes. Failures of transplant among real programs: 0 with a wrong line, 0 dead, 0 hung, 0 not restored.
+
+Speed against a fresh start on the same machine: geometric mean of the medians of 26 real programs **0.50**, from 0.16 to 1.00. Programs without a passing wake have none.
+
+| Program | Snapshots | Plain CRIU | transplant | Other outcomes | Second wakes | Lines checked, fewest | Speed (lowest to highest) | First line, s: woken, again, fresh |
+|---|---:|---:|---:|---|---:|---:|---:|---|
+| bash_loop | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 430,330 | 0.64 (0.61 to 0.73) | 0.08, 0.06, 0.01 |
+| perl_text | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 167,727 | 0.62 (0.62 to 0.63) | 0.06, 0.05, 0.01 |
+| py_idle | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 598 | 1.00 (1.00 to 1.01) | 0.10, 0.07, 0.01 |
+| py_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 32,350 | 0.53 (0.51 to 0.54) | 0.13, 0.07, 0.02 |
+| py_sqlite | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 52,913 | 0.42 (0.38 to 0.45) | 0.14, 0.07, 0.02 |
+| np_blas | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 15,189 | 0.40 (0.40 to 0.40) | 0.26, 0.10, 0.08 |
+| np_blas_mt | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 369 | 0.23 (0.22 to 0.24) | 0.26, 0.13, 0.13 |
+| np_sort | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 4,478 | 0.16 (0.16 to 0.16) | 0.36, 0.15, 0.08 |
+| np_ufunc | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 7,485 | 0.19 (0.19 to 0.20) | 0.11, 0.10, 0.08 |
+| torch_mlp | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 81,977 | 0.88 (0.87 to 0.89) | 0.33, 0.17, 1.12 |
+| torch_tf | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 336 | 0.62 (0.27 to 1.03) | 1.02, 0.31, 4.35 |
+| torch_conv | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 897 | 0.26 (0.24 to 0.29) | 1.04, 0.22, 1.13 |
+| node_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 101,398 | 0.61 (0.61 to 0.63) | 0.21, 0.09, 0.03 |
+| java | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 43,705 | 0.47 (0.37 to 0.54) | 0.27, 0.19, 0.11 |
+| redis | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 166,390 | 0.68 (0.64 to 0.72) | 0.18, 0.10, 0.13 |
+| sqlite_cli | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 64,949 | 0.66 (0.64 to 0.67) | 0.12, 0.08, 0.01 |
+| gzip | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 6,790 | 0.99 (0.98 to 1.00) | 0.14, 0.11, 0.07 |
+| zstd | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 9,527 | 1.00 (0.97 to 1.02) | 0.18, 0.13, 0.06 |
+| xz | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 10,413 | 0.79 (0.78 to 0.79) | 0.19, 0.11, 0.11 |
+| openssl | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 13,726 | 0.47 (0.47 to 0.47) | 0.10, 0.08, 0.01 |
+| x264 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 3,201 | 0.54 (0.53 to 0.55) | 0.85, 0.23, 0.19 |
+| x265 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 1,352 | 0.40 (0.39 to 0.40) | 0.93, 0.30, 0.23 |
+| ffmpeg_av1 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 2,929 | 0.23 (0.23 to 0.23) | 0.49, 0.24, 0.06 |
+| llama | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 68 | 0.43 (0.40 to 0.43) | 0.30, 0.23, 0.28 |
+| llama_avx512 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 66 | 0.43 (0.41 to 0.48) | 0.33, 0.27, 0.30 |
+| go_hash | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 130,421 | 0.98 (0.90 to 0.99) | 0.07, 0.07, 0.01 |
+| regs (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 30,272 | - | 0.07, 0.06, - |
+| regs_vex (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 26,737 | - | 0.07, 0.05, - |
+| in_handler (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 36,863 | - | 0.07, 0.06, - |
+| throw (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 69,553 | 0.40 (0.37 to 0.41) | 0.10, 0.06, 0.01 |
+
+### Every failure of transplant
+
+- **np_blas_mt** `snap-8/np_blas_mt.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V74 80-Core Processor (`51795011144/res-tgt-11`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **regs_vex** `snap-4/regs_vex.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V74 80-Core Processor (`51795011144/res-tgt-11`): different, 0 good lines; first bad: {"line": 0, "got": "3119 eb6b0fdead3e1496", "want": "3119 865f5ea6d7c4ed2a"}; stats {"traps": 518980, "executed": 3642960, "cleared": 4128, "ambiguous": 8274144, "rewound": 0}; kernel [];  
+- **torch_tf** `snap-11/torch_tf.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 9V74 80-Core Processor (`51795011144/res-tgt-11`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **llama** `snap-1/llama.tar.zst` snap0, from AMD EPYC 9V45 96-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-17`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **np_sort** `snap-1/np_sort.tar.zst` snap0, from AMD EPYC 9V45 96-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-17`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **x264** `snap-6/x264.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-17`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **llama_avx512** `snap-1/llama_avx512.tar.zst` snap0, from AMD EPYC 9V45 96-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-4`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **np_ufunc** `snap-1/np_ufunc.tar.zst` snap0, from AMD EPYC 9V45 96-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-4`): different, 2 good lines; first bad: {"line": 2, "got": "14076 5172ec834930bade", "want": "14076 2eb2613f05123ccc"}; stats {"traps": 431252, "executed": 4188641, "cleared": 141845, "ambiguous": 5143238, "rewound": 0}; kernel [];  
+- **x265** `snap-7/x265.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-4`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **openssl** `snap-4/openssl.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-7`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **torch_conv** `snap-4/torch_conv.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-7`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **in_handler** `snap-6/in_handler.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51795011144/res-tgt-9`): stalled, 0 good lines; first bad: null; stats {"traps": 522405, "executed": 3741799, "cleared": 24432, "ambiguous": 8175120, "rewound": 0}; kernel [];  
+- **in_handler** `snap-7/in_handler.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): stalled, 0 good lines; first bad: null; stats {"traps": 527379, "executed": 3777462, "cleared": 24672, "ambiguous": 8252944, "rewound": 0}; kernel [];  
+- **llama** `snap-9/llama.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **np_blas_mt** `snap-9/np_blas_mt.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **np_ufunc** `snap-10/np_ufunc.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): different, 9 good lines; first bad: {"line": 9, "got": "10999 1ebed8976da98afd", "want": "10999 b1c527ef399dd42e"}; stats {"traps": 432297, "executed": 4201245, "cleared": 142345, "ambiguous": 5155247, "rewound": 0}; kernel [];  
+- **regs_vex** `snap-6/regs_vex.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): different, 0 good lines; first bad: {"line": 0, "got": "3635 6836d567f9caa41e", "want": "3635 6f60568827a6b668"}; stats {"traps": 533690, "executed": 3746254, "cleared": 4240, "ambiguous": 8508848, "rewound": 0}; kernel [];  
+- **x264** `snap-7/x264.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-10`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **llama_avx512** `snap-10/llama_avx512.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **np_sort** `snap-9/np_sort.tar.zst` snap0, from AMD EPYC 9V74 80-Core Processor, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **openssl** `snap-6/openssl.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **torch_conv** `snap-6/torch_conv.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **torch_tf** `snap-4/torch_tf.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+- **x265** `snap-8/x265.tar.zst` snap0, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 7763 64-Core Processor (`51797554668/res-tgt-18`): harness_error, 0 good lines; first bad: null; stats null; kernel None; NameError("name 'states' is not defined") 
+
+### Other tools, on the same snapshots
+
+| Run | Wakes of real programs that pass |
+|---|---|
+| [51800569157](records/51800569157/table.md) | criu 0 of 156, transplant 156 of 156, dravx 5 of 156 |
+
+### Moves between two CPUs that both have AVX-512
+
+| Run | Program | Direction | Plain CRIU | transplant |
+|---|---|---|---:|---:|
+| [51806956217](records/51806956217/table.md) | in_handler frozen inside | Intel to AMD | 0 of 30 | 30 of 30 |
+| [51806956217](records/51806956217/table.md) | in_handler frozen inside | Intel to Intel | 51 of 60 | 60 of 60 |
+| [51806956217](records/51806956217/table.md) | torch_tf | AMD to AMD | 15 of 15 | 15 of 15 |
+| [51806956217](records/51806956217/table.md) | torch_tf | AMD to Intel | 0 of 30 | 30 of 30 |
+| [51806956217](records/51806956217/table.md) | torch_tf | Intel to AMD | 15 of 15 | 15 of 15 |
+| [51806956217](records/51806956217/table.md) | torch_tf | Intel to Intel | 30 of 30 | 30 of 30 |
 <!-- registered run: end -->
+
+### What these numbers do and do not say
+
+Written by hand; the runs are those named above and here.
+
+- **Where.** Of the 7 machines without AVX-512 in the two halves, 6 were AMD EPYC 7763 and one an EPYC 9V74 whose virtual machine hides AVX-512. No Intel CPU without AVX-512 was among them. The programs were frozen on EPYC
+  9V45, 9V74 and Xeon 8573C.
+- **The interval** treats 180 snapshots as independent. They come from 60 starts of 30 programs, three snapshots each.
+- **A wake is not faster than a fresh start here.** The programs start in 0.08 s (median to the first new line); a first wake takes 0.20 s, a second 0.11 s.
+- **`llama`** passes because no CPU with AMX happened to freeze it. On one that has AMX it is expected to fail (run 51735888117).
+- **Software only** (`transplant+soft`, a control and not the normal mode): 36 of 60 snapshots pass (32 of 52 real, 4 of 8 constructed). Four go on with wrong numbers, `np_ufunc` and `regs_vex` twice each; probably because VEX instructions between two traps clear upper
+  halves unseen, which is not proven. 20 stall, which means fewer than three lines in 30 s. In 18 of these our own script failed and recorded "harness error"; repeated in run
+  [51808555735](records/51808555735/table.md), all 18 stalled again. They were still executing, only very slowly.
+- **Dr.avx** (run 51800569157): 5 of 156, all `perl_text`; 0 of 24 constructed ones. The sixth `perl_text` went on with a wrong number. 106 of the 180 left a report of an internal crash of DynamoRIO. In 33 it could attach to no process of the
+  program and in 25 to only some; those are failures to attach, not to translate. It had one attempt per process, before the program ran on. bash, frozen and restored on the same machines and attached in the same way, went on in 3 of 3
+  trials.
+- **Between machines with AVX-512**, `in_handler` was frozen inside its handler in all six snapshots, by chance, and only on Xeon 8573C. The registered run therefore says nothing about the other cases.
+
+### Extra runs for `in_handler`, not part of the registered run
+
+Decided before their results were known, with the same commit of the tool, on older snapshots: runs [51809543547](records/51809543547/table.md) and [51810587626](records/51810587626/table.md), 26 snapshots, every one on 18 machines.
+transplant passed every wake.
+
+| Frozen | From | To | Plain CRIU, wakes | transplant, wakes |
+|---|---|---|---:|---:|
+| inside the handler | AMD | AMD | 68 of 68 | 68 of 68 |
+| inside the handler | AMD | EPYC 7763, no AVX-512 | 0 of 12 | 12 of 12 |
+| inside the handler | AMD | Intel | 0 of 100 | 100 of 100 |
+| inside the handler | Intel | AMD | 0 of 68 | 68 of 68 |
+| inside the handler | Intel | EPYC 7763, no AVX-512 | 0 of 12 | 12 of 12 |
+| inside the handler | Intel | Intel | 40 of 100 | 100 of 100 |
+| outside the handler | AMD | AMD | 19 of 19 | 19 of 19 |
+| outside the handler | AMD | EPYC 7763, no AVX-512 | 0 of 5 | 5 of 5 |
+| outside the handler | AMD | Intel | 30 of 30 | 30 of 30 |
+| outside the handler | Intel | AMD | 19 of 19 | 19 of 19 |
+| outside the handler | Intel | EPYC 7763, no AVX-512 | 0 of 5 | 5 of 5 |
+| outside the handler | Intel | Intel | 30 of 30 | 30 of 30 |
+
+The version 3a82c9e had failed all 18 wakes of the six snapshots frozen outside the handler on machines without AVX-512.
 
 # The runs before it
 
 These runs came before the one registered in [`PLAN.md`](PLAN.md), each with another version of the tool, so they must not be added up.
-No version has been tried on all 30 programs.
+None of these versions was tried on all 30 programs.
 
 **Words.** A *snapshot* is one freezing of a program. A *wake* is one attempt to go on from it; one snapshot can be woken several times, on several machines, with several
 methods. A wake *passes* if every new line equals what the original went on to print and the program is still alive at the end.
 
-**Where.** Every wake on a CPU without AVX-512 took place on an AMD EPYC 7763, with one exception: in run 51767913151 one machine of five was an EPYC 9V74 whose virtual machine hides AVX-512. Other models are untested.
+**Where.** Every wake on a CPU without AVX-512 took place on an AMD EPYC 7763, with one kind of exception: in runs 51767913151 and 51786725099 one machine of five each was an EPYC 9V74 whose virtual machine hides AVX-512. Other models are untested.
 
 **Records.** [`records/`](records) holds the raw results and a complete table for each run. `python3 eval/table.py eval/records/RUN` makes the table again.
 
@@ -51,8 +178,8 @@ The 12 programs of the first two runs are bash, perl, three of Python, four of N
 - `regs_vex`, 2 of 2 snapshots with ba9832f and a344c11; 0 of 8 other snapshots with 3a82c9e. A VEX instruction clears the upper half of a register between the wake and the first trap, without changing the lower half.
   Nothing outside the program can see that. The tool kept the old upper half.
 - `in_handler`: all 7 snapshots that were *not* frozen inside the signal handler (1 of 12 in run 51745540040, 2 of 18 in run 51749962414 and again in 51767913151, 4 of 8 in run 51766654791), in every wake. The interrupted
-  loop is wrong from its first line. The developers' explanation: CRIU lets an expired timer through before the tool is attached, and the frame the new kernel then writes has no upper halves. They report a fix after
-  3a82c9e; it has not been run here. The 31 frozen inside the handler passed.
+  loop is wrong from its first line. The developers' explanation: CRIU lets an expired timer through before the tool is attached, and the frame the new kernel then writes has no upper halves. The fix after
+  3a82c9e passed all 6 of these snapshots that were woken again (see the extra runs above). The 31 frozen inside the handler passed.
 - No real program has gone on with wrong numbers on a CPU without AVX-512 so far. That is an observation about these runs, not a guarantee.
 
 **Hangs and deaths**
@@ -177,7 +304,7 @@ stopped by one: `java` (`serialize`) and `llama` (AMX). Which libraries contain 
 ## Other tools
 
 - **Plain CRIU** on the EPYC 7763: no wake has passed in any run.
-- **Dr.avx**, attached to restored programs. The result to quote will come from the registered run; two rehearsals show what to expect.
+- **Dr.avx**, attached to restored programs. The result to quote is that of the registered run, above. These were two rehearsals.
   - Runs [51786725099](records/51786725099/table.md) and [51788521052](records/51788521052/table.md), the same 18 snapshots of three programs (`bash_loop`, `py_idle`, `np_blas`), Ubuntu 22.04: **0 of 18 in both**. Dr.avx attached to
     17 of 18 programs each time, and all of them ended before printing a line. 15 of the 17 left a report of an internal crash of DynamoRIO, the framework Dr.avx is built on. transplant (3a82c9e) passed 18 of 18 in the first run.
   - The control: bash, started, frozen and restored on a machine without AVX-512 and attached in exactly the same way, went on printing in 4 of 4 trials (run 51788521052). So neither CRIU nor our way of attaching is enough to
