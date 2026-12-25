@@ -3,12 +3,12 @@
 \newcommand{\pending}[1]{{\color{red}#1}}
 \newcommand{\GateDead}{0 of 79}            % gate/results.md, run 51633819204
 \newcommand{\GateAlive}{181 of 181}        % same
-\newcommand{\ModelForms}{1{,}526}          % hwtest, six server CPU models, again with 18f6a0c in run 51794402336: 1,520 on every CPU with AVX-512, 6 (vp2intersect) only on some; de3feb8 in run 51816272041
-\newcommand{\FlagForms}{358}               % hwtest on dev/lower before the first fix, commit 1acb106
+\newcommand{\ModelForms}{1{,}526}          % hwtest: all 1,526 on EPYC 9V45 (run 51789797961); without the 6 of vp2intersect on Xeon 6975P-C, 6973P-C, 8573C and EPYC 9V74 (51816272041, 51837698525); 1,511 on Xeon 8370C, which has no BF16 either (51790326897)
+\newcommand{\FlagForms}{358}               % hwtest, commit 1acb106, before the first fix, run 51731379244
 \newcommand{\Lowered}{1{,}500}    % translation suite at de3feb8; 26 more are left to the model
-\newcommand{\SeqPrograms}{1{,}058{,}437}    % seqtest run 51831370173, tool as in de3feb8
-\newcommand{\CodeChanges}{35{,}693}    % same run
-\newcommand{\WalkPlaces}{6.4 million}    % same run: 6,364,965
+\newcommand{\SeqPrograms}{1{,}058{,}495}    % seqtest run 51837574255, translator as in e36101c; 1,058,437 in run 51831370173 with de3feb8
+\newcommand{\CodeChanges}{35{,}693}    % run 51831370173
+\newcommand{\WalkPlaces}{6.1 million}    % run 51831370173: 6,364,965 less the 265,274 of the next line; at 5,017 of them flags differ that are overwritten before they are read
 \newcommand{\WalkVague}{4.2\,\%}    % same run: 265,274 of 6,364,965
 \newcommand{\Mutants}{185}    % tests/MUTANTS.md, runs 51824544695, 51827068354, 51830495586, 51833207215
 \newcommand{\MutantsCaught}{167}    % same: 165 by random programs, 2 only by a recorded one
@@ -18,9 +18,9 @@
 \newcommand{\ArriveFailed}{71}    % seen to fail before a fix: 55, 12 and 4
 \newcommand{\Kernels}{16}                  % bench/kernels.c
 \newcommand{\KernelMean}{1.00}    % workflow bench, run 51837697999, code of de3feb8, four machines without AVX-512, three rounds each: 0.99 to 1.00
-\newcommand{\KernelMin}{0.51}    % same, single loops
-\newcommand{\KernelMax}{1.96}    % same
+\newcommand{\KernelMin}{0.53}    % same, single loops, median of the twelve rounds; single rounds from 0.51
+\newcommand{\KernelMax}{1.71}    % same; single rounds to 1.96
 \newcommand{\KernelUnrolled}{1.14}    % same: against the build with -funroll-loops -fvariable-expansion-in-unroller, 1.14 to 1.15
 \newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process, eval run 51752251449
 \newcommand{\TorchUnsure}{1{,}293}         % same run
-\newcommand{\SignalCost}{400}    % bench/signals.c, 18f6a0c, Ryzen 7 5800X under WSL 2: 372 to 497, median of nine rounds each
+\newcommand{\SignalCost}{300}    % bench/signals.c, e36101c, Ryzen 7 5800X under WSL 2: 230 to 337, medians of nine rounds, three runs; 372 to 497 with 18f6a0c

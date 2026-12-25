@@ -102,7 +102,7 @@ in 13 of the 26 programs; those that start within a few milliseconds are faster 
 **Language model.** SmolLM2-360M in llama.cpp, frozen in mid-sentence on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
 ([run](https://github.com/yafi-s/transplant/actions/runs/51824521210)).
 
-**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.51 to 1.96 for single loops); 1.14 times if the AVX2 build
+**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.53 to 1.71 for single loops); 1.14 times if the AVX2 build
 unrolls its loops, which compilers do not do by default ([`bench`](bench), [run](https://github.com/yafi-s/transplant/actions/runs/51837697999)).
 
 **What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each of the first two runs. Thirty correct seconds
@@ -114,7 +114,7 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   identical. (Six more forms exist only on Knights Mill, which we could not get.) Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
 - Each translation against the model, on any CPU.
 - Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. More than a million
-  without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), and another million with today's version, [51837574255](https://github.com/yafi-s/transplant/actions/runs/51837574255)). In one of six the
+  without a difference in each of the last two complete runs ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), and [51837574255](https://github.com/yafi-s/transplant/actions/runs/51837574255) with today's translator; only the supervisor has changed since). In one of six the
   test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too. In another sixth it changes the
   program's code while it runs; all 35,693 changes were noticed.
 - 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
@@ -123,8 +123,8 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   translation, threads that end, code that changes, libraries that replace each other. 71 of them were seen to fail on a version before their fix.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; for
-some hours the tool silently used the wrong vendor's table; and four races, which had survived everything else, showed only when each of these tests ran dozens of times with ten at a time.
-Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times under load ([4,320 of 4,320](https://github.com/yafi-s/transplant/actions/runs/51846802459)).
+some hours the tool silently used the wrong vendor's table; and four races, which had survived everything else, showed when each of these tests ran dozens of times with ten at a time (one had shown before, as a single hang).
+Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times under load on each of three machines ([4,320 of 4,320](https://github.com/yafi-s/transplant/actions/runs/51846802459)).
 
 ## Limits
 
@@ -132,8 +132,8 @@ Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times und
   track of that exactly. In other code it sees it only if the lower half has changed; if not, the program goes on with a wrong upper half and no message.
 - Instructions outside AVX-512 that the new CPU lacks end the program, except `serialize`. So does AMX.
 - Not handled: AVX512-FP16, AMX, programs that use the `gs` register, what a signal handler reads from the saved AVX-512 state, Node.js with `io_uring` (CRIU cannot
-  freeze it), a program that may not map any more memory. A signal with a handler costs about 0.4 ms
-  ([`bench/signals.c`](bench/signals.c), Ryzen 7 5800X in a virtual machine), so a timer much faster than 2 kHz leaves no time for the program.
+  freeze it), a program that may not map any more memory. A signal with a handler costs about 0.3 ms
+  ([`bench/signals.c`](bench/signals.c), Ryzen 7 5800X in a virtual machine), so a timer faster than about 3 kHz leaves no time for the program.
 - Code without unwind information or symbols is followed from where it is entered. `rcpps` in such code is not found; the tool counts the places it left alone.
 - It needs root, because CRIU does, and it stays attached to the program.
 

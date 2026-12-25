@@ -51,7 +51,7 @@ its work, on a CPU that cannot hold all of its registers, and then being right a
 does not exist, nothing traps, and nobody clears the copy we keep in memory (\S\ref{sec:state}).
 \item \textbf{Anywhere, any time.} Threads were frozen in the middle of loops. Functions are entered from the side, left by exceptions, interrupted by signals,
 and fault half way through an instruction (\S\ref{sec:live}).
-\item \textbf{Speed.} Emulation by trapping costs tens of microseconds per instruction, a factor of ten thousand (\S\ref{sec:fast}).
+\item \textbf{Speed.} Emulation by trapping costs tens of microseconds per instruction, where the CPU takes about a nanosecond (\S\ref{sec:fast}).
 \item \textbf{Trust.} A woken program can look healthy and be wrong. One of our early builds wrote ``able'' where the original wrote ``unable''
 (\S\ref{sec:test}).
 \end{itemize}
@@ -67,7 +67,7 @@ remedy, are known from replay debugging~\cite{ocallahan2021diverge,ocallahan2021
 \section{How bad is it?}\label{sec:problem}
 We started eight ordinary programs, among them bash, Perl, Python, NumPy and PyTorch, on machines with AVX-512, froze each after about four seconds, and restored the
 48 snapshots on other machines with CRIU alone~\cite{criu_src}, its CPU check switched off. Of 288 attempts CRIU completed 260. On machines with AVX-512,
-\GateAlive{} of these wakes were alive three seconds later. On machines without (AMD EPYC 7763), \GateDead{} were. None of the programs was
+\GateAlive{} of these wakes were alive three seconds later. On machines without (AMD EPYC 7763, and EPYC 9V74 with the feature hidden), \GateDead{} were. None of the programs was
 built for AVX-512: the instructions come from the C library's string functions~\cite{glibc_ifunc} and from numerical libraries that select kernels at run
 time. In every sample some thread held non-zero AVX-512 registers. Much of that is probably left over and never read again, but nothing in a snapshot says
 which part. CRIU skips it on a CPU that has no place for it.
@@ -159,8 +159,8 @@ accumulator in a loop pays the latency of a store and a load in every round. Low
 and a second pass decides. It gives the slots that loops use most a home in vector registers the function never touches, removes copies, and assigns
 real registers to the rest, borrowing where none is free. A result may move to an earlier place only if no instruction that can fault lies between.
 
-On \Kernels{} loops, written in C and compiled once for AVX2 and once for AVX-512, the translated AVX-512 build takes \KernelMean{} times as long as the AVX2 build (geometric mean,
-from \KernelMin{} to \KernelMax{}). That flatters us: several of the loops are sums that the compiler does not split over several registers for AVX2. Against a build that
+On \Kernels{} loops, written in C and compiled once for AVX2 and once for AVX-512, the translated AVX-512 build takes \KernelMean{} times as long as the AVX2 build (geometric mean;
+single loops, in the median of twelve rounds, from \KernelMin{} to \KernelMax{}). That flatters us: several of the loops are sums that the compiler does not split over several registers for AVX2. Against a build that
 does so, it is \KernelUnrolled{} times. One of the loops, a filter, is written with intrinsics in the AVX-512 build.
 
 \paragraph{Asking the library again.} Bash, Perl or Redis have no AVX-512 code of their own; what they use is in the C library. That library still contains
@@ -175,11 +175,11 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 \paragraph{Whole programs} are another matter. They spend their time in hand-written kernels for cryptography and video, with instructions such as
 52-bit multiply-accumulate or two-table byte permutations that have no short equivalent in AVX2, and start-up is not free. Section~\ref{sec:eval} gives each program's speed.
 
-\paragraph{Huge functions.} Kernels in numerical libraries have more than 40{,}000 instructions, of which a program uses a few loops. We translate the
+\paragraph{Huge functions.} Some kernels in numerical libraries have tens of thousands of instructions, of which a program uses a few loops. We translate the
 3{,}000 that are reached first from where the program is, and more when it leaves them.
 
 \paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
-the original code. The next wake puts them in place before the program runs. In the second evaluation, the step that asks the library again was the largest item in the
+the original code. The next wake puts them in place before the program runs. In the second evaluation, the step that looks where threads stand and asks the library again was the largest item in the
 second wakes of several programs. We changed three things: a single function is looked up in the sorted index that every library carries for exceptions, instead of listing all functions of the file, 350{,}000 in the case of
 PyTorch; the answers of the library are worked out once per file and kept beside the snapshot, bound to the files and the features of the CPU; and stored translations are read on several cores. A third registered run woke
 the snapshots of the second once more, with both versions in turn on the same machines (Table~\ref{tab:start}). The median time from starting the wake to the first new line of output fell from \EvalThirdOldWoken{} to
@@ -199,7 +199,7 @@ tables, and 53\,\% of all significands give different results. The kernel refine
 On Intel CPUs MKL picks a kernel with \ins{vrsqrt14ps}, whose results are the same on both. That a moved virtual machine could suffer from these
 instructions was pointed out in 2013~\cite{dawson2013}; we have not found a report of it happening to a training job.
 
-We measured \ins{rcpps} and \ins{rsqrtps} for every significand on eight CPU models. There is one table per vendor, of 2{,}048 to 8{,}192 entries. If a snapshot
+We measured \ins{rcpps} and \ins{rsqrtps} for every significand on seven CPU models. For each of the two there is one table per vendor, of 2{,}048 to 8{,}192 entries. If a snapshot
 comes from the other vendor, \sys{} finds these instructions in the functions of all mapped files, puts a breakpoint
 on each, and translates the functions that are reached, with a table lookup in place of the instruction. In our PyTorch process these are \TorchApprox{} instructions; another
 \TorchUnsure{} places have the right bytes but lie outside known functions, and are counted and left alone. This works on CPUs with AVX-512 as well, where
@@ -219,21 +219,21 @@ what frames look like on this machine. If an old one differs, it is cut down to 
 
 \section{How we know it is right}\label{sec:test}
 \paragraph{The model} is compared with real CPUs. For each of \ModelForms{} instruction forms, at least 2{,}000 random cases with random registers, masks,
-rounding modes and memory operands run natively and in the model. Six server CPUs of both vendors took part. When we added the exception flags to the
+rounding modes and memory operands run natively and in the model. Six server CPU models of both vendors took part; six of the forms (\ins{vp2intersect}) exist on only one of them. When we added the exception flags to the
 comparison, \FlagForms{} forms were wrong, although all values were right. That matters: NumPy prints warnings from these flags.
 
 \paragraph{The translations} are compared with the model, which needs no AVX-512. \Lowered{} forms are translated.
 
 \paragraph{Combinations.} Single instructions did not show the bug that turned ``unable'' into ``able'': an upper half was lost when a function was entered in
 its middle. \ins{seqtest} generates small programs of several functions with loops, calls, tail calls, jumps into the middle and page faults, runs them
-step by step in the model and at full speed in translation, and compares the complete state whenever control leaves translated code. The last complete run had
-\SeqPrograms{} programs without a difference. One program in six is translated as if its code had been generated at run time, and instructions it is about to execute are changed
-behind the translation's back; all \CodeChanges{} changes were noticed. Every failure is reduced to a few instructions and kept.
+step by step in the model and at full speed in translation, and compares the complete state whenever control leaves translated code. A complete run has a million programs; the last had
+\SeqPrograms{} without a difference. One program in six is translated as if its code had been generated at run time, and instructions it is about to execute are changed
+behind the translation's back; in the complete run before it, all \CodeChanges{} changes were noticed. Every failure is reduced to a few instructions and kept.
 
 \paragraph{Between any two instructions.} One program in six runs with the CPU's trap flag set. Wherever an original instruction begins, the test rebuilds the program's
-state from our records as for a signal and compares all general registers, all \ins{ymm} registers, masks and flags with the model: \WalkPlaces{} places, no difference.
-In a part of these programs every such state is put back and the program goes on from there, which also checks the upper halves; they still ended right. At \WalkVague{} of the
-places the state is not known, and a signal is held back until the next one.
+state from our records as for a signal and compares all general registers, all \ins{ymm} registers, masks and flags with the model, at \WalkPlaces{} places in the same run. The only differences were flags that the program overwrites before it can see them.
+In a part of these programs every such state is put back and the program goes on from there, which also checks the upper halves; they still ended right. At another \WalkVague{}
+the state is not known, and a signal is held back until the next one.
 
 \paragraph{Does the test notice?} We put \Mutants{} deliberate bugs into the translator, one at a time. The tests caught \MutantsCaught{}. The other \MutantsNone{} change nothing that a program could
 see, for reasons we checked one by one. On the way there, bugs that survived showed two holes in the test: generated code was never entered in the middle of a function, and hardly ever at a
@@ -246,9 +246,9 @@ die during a translation, use hundreds of threads. \ArriveFailed{} of them were 
 what NumPy reads; a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Four rounds of
 adversarial review, in which a reviewer had to show each fault with a program, found more than fifty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
 children born while their parent's code was being changed. After the second evaluation, one of these small programs hung once on one cloud machine. We had run each of them once, on an idle machine. Running
-all of them dozens of times with ten at a time showed four more races within hours, all of them old: a thread that calls \ins{execve} and changes its number, a system call that was to be repeated when the thread was stopped
+all of them dozens of times with ten at a time showed the cause and three more races within hours, all four of them old: a thread that calls \ins{execve} and changes its number, a system call that was to be repeated when the thread was stopped
 again, an event dropped because the process whose memory the thread shares had just ended, and a timer that rang while nobody was waiting. After these were fixed, \StressRuns{} runs passed.
-The last trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
+A trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
 tests check the state we thought of comparing.
 
 \section{Evaluation}\label{sec:eval}
@@ -265,7 +265,7 @@ truth. A wake passes if the process is alive after \EvalWindow{} seconds and eve
 Table~\ref{tab:eval} shows the result. \sys{} passed \EvalPass{} first wakes of real programs and \EvalPassConstructed{} of constructed ones, and \EvalCached{} second wakes with kept
 translations. CRIU alone passed \EvalCriu. The failure is a snapshot of \ins{llama} from a CPU with matrix tiles (AMX), whose state CRIU does not save. The original died when it was frozen, and the
 snapshot dies at the same address under CRIU alone on a CPU with AVX-512. In the first evaluation chance had not frozen it on such a CPU, and \EvalFirstPass{} passed. Woken by CRIU alone on machines with
-AVX-512, \EvalControl{} passed; the others are this snapshot and the PyTorch runs of \S\ref{sec:drift}.
+AVX-512, \EvalControl{} passed; the others are this snapshot and three of Java, which executes \ins{serialize} on an Intel CPU and dies on an AMD CPU that lacks it.
 
 Speed is \EvalSpeed{} of a fresh start on average (geometric mean), after \EvalFirstSpeed{} in the first evaluation. \ins{torch\_mlp} is slower than before because of where it was frozen: from
 Intel it reaches 0.34, from AMD 0.96, and the first evaluation had it from AMD only. We have not traced why. With all translation switched off, so that every AVX-512 instruction traps, 36 of 60
@@ -300,7 +300,7 @@ whose state CRIU does not save. Programs that use \ins{gs} themselves are only i
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},
-and also keeps the missing registers in thread-local memory. It accompanies a program from its start, sees every instruction, and so has no invisible writes; its authors report 95 to 99\,\% of native tokens per second for llama.cpp, where we reach four fifths. We found no handling of exception flags in its rewriting code. Chimera~\cite{he2026chimera} rewrites
+and also keeps the missing registers in thread-local memory. It accompanies a program from its start, sees every instruction, and so has no invisible writes; its authors report 95 to 99\,\% of native tokens per second for llama.cpp. Our four fifths are measured against a build for AVX2 and not directly comparable. We found no handling of exception flags in its rewriting code. Chimera~\cite{he2026chimera} rewrites
 RISC-V extensions so that threads can move between unequal cores, with registers in memory and a fault handler for what static rewriting missed; the program
 is prepared ahead of time. Emulating missing instructions on a fault is old~\cite{opemu_linux,arm64_legacy,georgakoudis2014}; others move the thread to a
 capable core instead~\cite{li2010,brantsch2019}.

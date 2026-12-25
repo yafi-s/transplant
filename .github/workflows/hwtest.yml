@@ -27,3 +27,7 @@ jobs:
       - if: steps.cpu.outputs.ok
         uses: actions/upload-artifact@v4
         with: { name: 'hw-${{ matrix.i }}', path: res, retention-days: 30 }
+      - if: steps.cpu.outputs.ok # a form that differs fails the run
+        run: |
+          if grep -l -E '"(WRONG|FLAGS)"' res/*.jsonl; then exit 1; fi
+          for f in hwtest jit; do n=$(grep -c '"ok"' res/$f.jsonl); echo "$f: $n forms agree"; [ $n -ge 1400 ]; done
