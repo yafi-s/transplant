@@ -3,3 +3,5 @@
 init=57d221128e68 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c4627d2094d6aafdffff f=11,0,0,0:f3450f5accc3
 # leaving took LOW anew for a register that was only written on a path not taken
 init=a20c793ddb6c start=20000000 side=1 f=00,0,0,0:c4e2d945dae8f62f0000c5f917a17f000000 f=10,0,0,0:c3 f=10,0,0,0:c3 f=10,0,0,0:0f56d9c5fae6cb62f1640859c9c3
+# a lea of a place in the same function gave the translated address, and a jump there skipped the entry code
+init=ed62ab51a642 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:488d0500000000c3

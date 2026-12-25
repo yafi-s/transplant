@@ -168,17 +168,17 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = (dirty[j] | f.wr | f.sse) & !f.clr & !k0[j] & 0xffff; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
-                if !needs_avx512(i.code()) { g.a.add_instruction(*i)? } else {
-                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
+                if !needs_avx512(i.code()) { g.same(i)? } else {
+                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.same(i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
                 }
                 g.valid(f.wr & !k1[j], 1)?; g.valid(f.clr & !k0[j], 0)?; g.zero_slots(f.clr & live_out[j])?;
             }
-            FlowControl::Call | FlowControl::IndirectCall => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; let lv = live_out[j] | both; g.guard(lv, Some(()))?; }
-            FlowControl::Return => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
-            FlowControl::UnconditionalBranch => match idx.get(&i.near_branch_target()) { Some(t) => { let l = lab[*t]; g.a.jmp(l)? } None => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? } },
+            FlowControl::Call | FlowControl::IndirectCall => { g.lows(maybe)?; g.restore_free()?; g.same(i)?; g.save_free()?; let lv = live_out[j] | both; g.guard(lv, Some(()))?; }
+            FlowControl::Return => { g.lows(maybe)?; g.restore_free()?; g.same(i)? }
+            FlowControl::UnconditionalBranch => match idx.get(&i.near_branch_target()) { Some(t) => { let l = lab[*t]; g.a.jmp(l)? } None => { g.lows(maybe)?; g.restore_free()?; g.same(i)? } },
             FlowControl::ConditionalBranch => { let l = match idx.get(&i.near_branch_target()) { Some(t) => lab[*t], None => { let l = g.a.create_label(); exits.push((l, i.near_branch_target(), maybe)); l } }; g.jcc(i, l)? }
             // A jump table or an indirect tail call: go to the original address. If it is inside this function the next AVX-512 instruction traps and re-enters.
-            FlowControl::IndirectBranch => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
+            FlowControl::IndirectBranch => { g.lows(maybe)?; g.restore_free()?; g.same(i)? }
         }
         let falls = !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? }
     }
@@ -193,6 +193,9 @@ pub fn side_entry(free: &[usize], live: u32, valid: u32, target: u64, at: u64, p
 }
 
 impl Gen<'_> {
+    /// Emit an original instruction. Its old address is dropped, or the block encoder would redirect references to places in this function
+    /// (a `lea` of a label, a recursive call) into the middle of the translation.
+    fn same(&mut self, i: &Instruction) -> E { let mut i = *i; i.set_ip(0); self.a.add_instruction(i) }
     fn i(&mut self, i: Result<Instruction, IcedError>) -> E { let i = i?; self.a.add_instruction(i) }
     fn i3(&mut self, c: Code, d: Register, s: Register, t: impl Into<Src>) -> E { match t.into() { Src::R(r) => self.i(Instruction::with3(c, d, s, r)), Src::M(m) => self.i(Instruction::with3(c, d, s, m)) } }
     fn ld(&mut self, d: Register, m: impl Into<Src>) -> E { match m.into() { Src::R(r) if r == d => Ok(()), Src::R(r) => self.i(Instruction::with2(Code::VEX_Vmovdqa_ymm_ymmm256, d, r)), Src::M(m) => self.i(Instruction::with2(Code::VEX_Vmovdqu_ymm_ymmm256, d, m)) } }
