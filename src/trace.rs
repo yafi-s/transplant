@@ -143,16 +143,21 @@ impl Tracer {
     fn patch(&mut self, tid: i32, pid: i32, jumps: &[(u64, u64)]) -> Result<usize> {
         use std::os::unix::fs::FileExt; if jumps.is_empty() { return Ok(0) } let held = self.stop_others(tid); let mut at = vec![]; let mut sure = true;
         for t in self.th.iter().filter(|(t, x)| x.pid == pid && **t != tid).map(|(t, _)| *t) { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { at.push(r.rip) } else if self.th[&t].started { sure = false } }
+        // A thread inside a signal handler will return to where it was interrupted: that is in the frame, at `uc_mcontext.gregs[REG_RIP]`.
+        for f in self.th.values().filter(|x| x.pid == pid).flat_map(|x| &x.frames).filter(|f| f.rsp != 0) { let mut b = [0u8; 8]; if Remote(pid).read(f.rsp + 168, &mut b).is_ok() { at.push(u64::from_le_bytes(b)) } }
         let mut done = vec![]; if sure { let f = std::fs::OpenOptions::new().read(true).write(true).open(format!("/proc/{pid}/mem"))?; for (a, to) in jumps {
-            if at.iter().any(|r| (a + 1..a + 5).contains(r)) { continue } let mut was = [0u8; 5]; f.read_exact_at(&mut was, *a)?; let mut j = [0xe9u8; 5]; j[1..].copy_from_slice(&(to.wrapping_sub(a + 5) as u32).to_le_bytes()); f.write_all_at(&j, *a)?; done.push((*a, *to, was, j)) } }
+            if at.iter().any(|r| (a + 1..a + 5).contains(r)) || xlate::clash(&self.spaces[&pid].jumps, *a) { continue } let mut was = [0u8; 5]; f.read_exact_at(&mut was, *a)?; let mut j = [0xe9u8; 5]; j[1..].copy_from_slice(&(to.wrapping_sub(a + 5) as u32).to_le_bytes()); f.write_all_at(&j, *a)?; done.push((*a, *to, was, j)) } }
         let s = self.spaces.entry(pid).or_default(); { let o = std::sync::Arc::make_mut(&mut s.stops); for (a, _, was, j) in &done { for k in 0..5 { let first = o.get(&(a + k as u64)).map_or(was[k], |x| x.0); o.insert(a + k as u64, (first, j[k])); } } }
         for (a, to, ..) in &done { s.jumps.insert(*a, *to); if let Some(u) = s.kept.units.iter_mut().rev().find(|u| u.from.iter().any(|r| r.0 <= *a && *a < r.1)) { if !u.jumps.contains(&(*a, *to)) { u.jumps.push((*a, *to)) } } }
         for t in held { let _ = pt(libc::PTRACE_CONT, t, 0, 0); } Ok(done.len())
     }
     /// The program is about to continue at `ip` in the original code. If one of our jumps covers that instruction without beginning there, take it out.
-    fn uncover(&mut self, pid: i32, ip: u64) -> Result<()> {
-        let Some(s) = self.spaces.get_mut(&pid) else { return Ok(()) }; let v: Vec<u64> = s.jumps.range(ip.saturating_sub(4)..ip).map(|x| *x.0).collect(); let o = std::sync::Arc::make_mut(&mut s.stops);
-        for a in v { let was: Vec<u8> = (0..5).map(|k| o.remove(&(a + k)).map_or(0x90, |x| x.0)).collect(); poke(pid, a, &was)?; s.jumps.remove(&a); for u in &mut s.kept.units { u.jumps.retain(|j| j.0 != a) } } Ok(())
+    fn uncover(&mut self, tid: i32, ip: u64) -> Result<()> {
+        let pid = self.th[&tid].pid; let v = match self.spaces.get(&pid) { Some(s) => xlate::covering(&s.jumps, ip), None => return Ok(()) }; if v.is_empty() { return Ok(()) }
+        // Five bytes do not change at once for another thread that is executing them, so everyone stands still.
+        let held = self.stop_others(tid); let s = self.spaces.get_mut(&pid).unwrap(); let o = std::sync::Arc::make_mut(&mut s.stops); let mut r = Ok(());
+        for a in v { let was: Vec<u8> = (0..5).map(|k| o.remove(&(a + k)).map_or(0x90, |x| x.0)).collect(); if let Err(e) = poke(pid, a, &was) { r = Err(e) } s.jumps.remove(&a); for u in &mut s.kept.units { u.jumps.retain(|j| j.0 != a) } }
+        for t in held { let _ = pt(libc::PTRACE_CONT, t, 0, 0); } r
     }
     /// Give every thread of the process an area, so that patched code can run in any of them.
     fn equip(&mut self, tid: i32, pid: i32) -> Result<()> {
@@ -171,20 +176,22 @@ impl Tracer {
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at, &stops)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
-        let mut part = false; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; func = Some(near(all, at, |a| s.map.contains_key(&a))); part = true }
-        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::new(&ins);
+        let mut part = false; let mut others: Vec<u64> = vec![]; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; others = all.iter().flat_map(|i| [i.near_branch_target(), if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else { 0 }]).filter(|a| *a != 0).collect(); func = Some(near(all, at, |a| s.map.contains_key(&a))); part = true }
+        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::with(&ins, &others);
         // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
         let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
             let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = if m.name.is_empty() { m.start } else { maps.iter().find(|x| x.name == m.name).unwrap().start }; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; if self.blob.is_some() && self.spaces[&pid].blob.is_none() { let a = self.new_area(tid)?; self.spaces.get_mut(&pid).unwrap().areas.push(a) } // brings the model with it
-        let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
+        let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose, &others) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
         { let mut from: Vec<(u64, u64)> = vec![]; for i in &ins { match from.last_mut() { Some(r) if r.1 == i.ip() => r.1 = i.next_ip(), _ => from.push((i.ip(), i.next_ip())) } } let hash = original(&mut mem, &from, &stops);
             let u = Unit { from, hash: hash.unwrap_or(0), at: dst, code: t.code.clone(), map: t.map.iter().map(|(a, b)| (*a, *b)).collect(), back: t.back.clone(), side: t.live.iter().map(|(a, l)| (*a, (*l, t.valid.get(a).copied().unwrap_or(0), room.fits(*a)))).collect(), free: t.free.clone(), homes: t.homes.clone(), jumps: vec![], loose };
             let s = self.spaces.get_mut(&pid).unwrap(); if hash.is_some() { s.kept.units.push(u) } s.regions[ri].used += (t.code.len() as u64 + 63) & !63; if let Some(d) = std::env::var_os("TRANSPLANT_DUMP") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d) { for (a, b) in &t.back { let _ = writeln!(f, "{a:x} {:x} {:x}", b.end, b.ip); } } } s.map.extend(t.map.iter()); s.back.extend(t.back.into_iter()); let f = std::sync::Arc::new((t.free.clone(), t.homes.clone())); s.side.extend(t.live.iter().map(|(a, l)| (*a, (f.clone(), *l, 0, t.valid.get(a).copied().unwrap_or(0), room.fits(*a))))); }
         self.note();
+        // The new code goes back to the original here and there. An older jump may cover such a place.
+        let inside: std::collections::HashSet<u64> = ins.iter().map(|i| i.ip()).collect(); for a in ins.iter().flat_map(|i| [i.ip(), i.next_ip(), i.near_branch_target()]).filter(|a| *a != 0) { if !inside.contains(&a) || self.spaces[&pid].jumps.range(a.saturating_sub(4)..a).next().is_some() { self.uncover(tid, a)? } }
         // Future calls go straight to the translation.
         let t0 = std::time::Instant::now(); let clear = room.fits(lo); self.equip(tid, pid)?; let mut jumps = t.returns.clone(); if clear { jumps.push((lo, t.entry)) } let ok = self.patch(tid, pid, &jumps)? == jumps.len(); if clear { if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
         if !clear && self.verbose { eprintln!("transplant: {lo:#x}+{:#x}: entry not patchable", hi - lo) } self.timed("patch", t0); Ok(t.map.get(&at).copied())
@@ -200,7 +207,7 @@ impl Tracer {
             pt(libc::PTRACE_CONT, tid, 0, 0)?; let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 != 0 { continue } let sig = libc::WSTOPSIG(st);
             pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if sig == libc::SIGTRAP && r.rip == stop + 1 { r.rip = u64::from_le_bytes(back); r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; break }
             // A bad address: go back to before the instruction. It will fault again, by itself, once the signal has been dealt with.
-            if matches!(sig, libc::SIGSEGV | libc::SIGBUS) && self.in_blob(pid, r.rip) { m.write(a + area::S_RET as u64, &back).map_err(dead)?; if self.native { self.retreat(tid)?; break } let (i, c, _) = self.unmade(tid)?; let mut c = c; self.uncover(pid, i.ip())?; c.rip = i.ip(); self.store(tid, &mut r, &c)?; break } late.push(sig);
+            if matches!(sig, libc::SIGSEGV | libc::SIGBUS) && self.in_blob(pid, r.rip) { m.write(a + area::S_RET as u64, &back).map_err(dead)?; if self.native { self.retreat(tid)?; break } let (i, c, _) = self.unmade(tid)?; let mut c = c; self.uncover(tid, i.ip())?; c.rip = i.ip(); self.store(tid, &mut r, &c)?; break } late.push(sig);
         }
         for s in late { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, s) }; } Ok(())
     }
@@ -216,7 +223,7 @@ impl Tracer {
     fn retreat(&mut self, tid: i32) -> Result<()> {
         let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(self.th[&tid].pid); let mut b = vec![0u8; soft::NATIVE_STATE]; m.read(self.th[&tid].area.unwrap(), &mut b).map_err(dead)?; let (mut r, mut c) = self.load(tid)?; soft::saved_native(&b, &mut c); let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap());
         let mut rec = vec![0u8; std::mem::size_of::<soft::Record>()]; m.read(q(area::S_REC), &mut rec).map_err(dead)?; let g = &c.gpr; (r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi) = (g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]); (r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15) = (g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
-        r.eflags = c.rflags; r.rip = soft::Record::from(&rec).ins.ip(); let pid = self.th[&tid].pid; self.uncover(pid, r.rip)?; r.orig_rax = !0; let high = unsafe { std::arch::x86_64::__cpuid_count(13, 6) }.ebx as usize; let x = &mut self.xsave; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap()) | 0x46; x[512..520].copy_from_slice(&bv.to_le_bytes());
+        r.eflags = c.rflags; r.rip = soft::Record::from(&rec).ins.ip(); self.uncover(tid, r.rip)?; r.orig_rax = !0; let high = unsafe { std::arch::x86_64::__cpuid_count(13, 6) }.ebx as usize; let x = &mut self.xsave; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap()) | 0x46; x[512..520].copy_from_slice(&bv.to_le_bytes());
         for n in 0..16 { x[160 + n * 16..][..16].copy_from_slice(&c.z[n][..16]); x[576 + n * 16..][..16].copy_from_slice(&c.z[n][16..32]); x[high + n * 32..][..32].copy_from_slice(&c.z[n][32..]) }
         let mut io = libc::iovec { iov_base: x.as_mut_ptr() as _, iov_len: x.len() }; pt(libc::PTRACE_SETREGSET, tid, NT_X86_XSTATE, &mut io as *mut _ as usize)?; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; Ok(())
     }
@@ -253,17 +260,17 @@ impl Tracer {
     fn fault(&mut self, tid: i32, sig: i32) -> Result<i32> {
         let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let pid = self.th[&tid].pid;
         if self.native { // nothing to restore in translated code, it is the original with other jumps
-            if self.in_blob(pid, r.rip) { self.retreat(tid)?; } else if self.in_code(pid, r.rip) { if let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()) { self.uncover(pid, b.ip)?; self.give_back(tid, &b)?; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip = b.ip; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } } return Ok(sig);
+            if self.in_blob(pid, r.rip) { self.retreat(tid)?; } else if self.in_code(pid, r.rip) { if let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()) { self.uncover(tid, b.ip)?; self.give_back(tid, &b)?; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip = b.ip; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } } return Ok(sig);
         }
         if self.in_blob(pid, r.rip) { // the model itself touched the bad address: everything it started from is still in the area
-            let (i, mut c, back) = self.unmade(tid)?; self.stats.rewound += 1; let ok = matches!(interp::step(&mut c, &i, &mut Remote(pid)), Ok(true)); c.rip = if ok { back } else { self.uncover(pid, i.ip())?; i.ip() }; self.store(tid, &mut r, &c)?; return Ok(if ok { 0 } else { sig });
+            let (i, mut c, back) = self.unmade(tid)?; self.stats.rewound += 1; let ok = matches!(interp::step(&mut c, &i, &mut Remote(pid)), Ok(true)); c.rip = if ok { back } else { self.uncover(tid, i.ip())?; i.ip() }; self.store(tid, &mut r, &c)?; return Ok(if ok { 0 } else { sig });
         }
         if !self.in_code(pid, r.rip) { return Ok(sig) }
         let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()).filter(|b| r.rip < b.end) else { return Ok(sig) }; let a = self.th[&tid].area.unwrap(); let (mut r, mut c) = self.load(tid)?; let mut m = Remote(pid); let dead = |_| Error::from_raw_os_error(libc::ESRCH);
         let mut st = [0u8; area::USED]; m.read(a, &mut st).map_err(dead)?; b.recover(&mut c, &st);
         let mut code = [0u8; 15]; let mut n = 15; while n > 0 && m.read(b.ip, &mut code[..n]).is_err() { n -= 1 } unstop(&self.spaces[&pid].stops, b.ip, &mut code[..n]); let i = Decoder::with_ip(64, &code[..n], b.ip, DecoderOptions::NONE).decode(); self.stats.rewound += 1;
         if foreign(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut m) { c.rip = b.next; self.store(tid, &mut r, &c)?; return Ok(0) } }
-        self.uncover(pid, b.ip)?; c.rip = b.ip; self.store(tid, &mut r, &c)?; Ok(sig)
+        self.uncover(tid, b.ip)?; c.rip = b.ip; self.store(tid, &mut r, &c)?; Ok(sig)
     }
 
     /// Lower halves live in real registers and change behind our back. If one no longer matches what we saw last, a VEX instruction
