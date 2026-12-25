@@ -22,7 +22,7 @@ roots with AMD's table and 3,362 with Intel's are off. A program started on Inte
 ## Evidence
 
 1. Hashes over every significand (`approx.c`). `rcpps`, `rcpss`, `rsqrtps`, `rsqrtss`, in SSE and VEX form: one result on EPYC 7763, 9V74 and 9V45,
-   another on Xeon 8573C, 6973P-C and 6975P-C. `vrcp14ps`, `vrsqrt14ps`, `vsqrtps`: the same everywhere.
+   another on Xeon 8370C, 8573C, 6973P-C and 6975P-C. `vrcp14ps`, `vrsqrt14ps`, `vsqrtps`: the same everywhere.
 2. Stepping through the operation one instruction at a time (`step.c`) lists the instructions above, with their addresses.
 3. Exchange. MKL's AMD kernel called directly gives hash `40d74407…` on AMD and `553c440b…` on Intel. With AMD's table in place of the instruction, an Intel CPU
    gives `40d74407…`; with Intel's table, an AMD CPU gives `553c440b…`.
@@ -33,3 +33,19 @@ Records: [`../records/vendor`](../records/vendor). A first attempt at step 4 gav
 thread every `rsqrtps` is replaced.
 
 A fresh start differs between vendors for this reason and for others: MKL then picks different kernels for `exp`, `log` and `tanh` too.
+
+## Other instructions
+
+[`x87.c`](x87.c) hashes 3 million results per x87 instruction and 400,000 per integer instruction. Run 51732241922: one result on EPYC 9V74, another on Xeon 8370C,
+8573C, 6973P-C and 6975P-C, where "differs" is written.
+
+| | AMD against Intel |
+|---|---|
+| `fsin`, `fcos`, `fsincos`, `fptan`, `fpatan`, `f2xm1`, `fyl2x`, `fyl2xp1` | **every one differs**, for small and for large arguments |
+| `fsqrt`, `fprem`, `fprem1` | same |
+| Documented results and defined flags of 25 integer instructions | same |
+| Flags the manuals call undefined, after `imul`, `mul`, `div`, shifts, rotates, `shld`, `shrd`, `tzcnt`, `lzcnt`, `bextr`, `bzhi`, `blsr`, `andn` | differ |
+| Undefined flags after `and`, `bsf`, `bsr`, `bt`; the destination of `bsf` with source 0; `bswap` of 16 bits | same |
+
+A compiler does not read undefined flags, so those matter only to code that is wrong anyway. The x87 functions do matter, but only to programs that use them: on x86-64 that is
+mainly `long double` arithmetic, because glibc's `libm` computes several `long double` functions with them, but not the `float` and `double` ones.
