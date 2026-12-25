@@ -4,7 +4,7 @@ Bold: alive at the end of the window with every line identical to what the origi
 
 | Program | Snapshots | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|
-| torch_tf | 0 | 0 / 0 of 0 | **0**/36, 36 dead | **36**/36 | **52**/72, 20 different |
+| torch_tf | 6 | 0 / 0 of 48 | **0**/36, 36 dead | **36**/36 | **52**/72, 20 different |
 
 ## Totals
 
@@ -19,7 +19,7 @@ Brackets: 95 % Wilson interval, treating snapshots as independent although sever
 
 ## transplant in detail
 
-Speed: lines per second of a woken program, from second 5 on, divided by lines per second of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.
+Speed: lines per second of a woken program, in the last third of the time watched, divided by the same of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.
 
 | Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|

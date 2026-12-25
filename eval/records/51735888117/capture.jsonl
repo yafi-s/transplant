@@ -1,0 +1,48 @@
+{"prog": "ffmpeg_av1", "original_alive_at_end": true, "truth_lines": 16833, "snapshots": 2, "err": ""}
+{"prog": "ffmpeg_av1", "snap": 0, "pid": 1443223, "ok": true, "after_start": 6.95, "random_wait": 1.735, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 274696, "where": {"threads": 14, "at": 0, "near": 0}, "mb": 58}
+{"prog": "ffmpeg_av1", "snap": 1, "pid": 1443223, "ok": true, "after_start": 8.41, "random_wait": 1.237, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 328216, "where": {"threads": 14, "at": 0, "near": 0}, "mb": 51}
+{"prog": "go_hash", "original_alive_at_end": true, "truth_lines": 229777, "snapshots": 2, "err": ""}
+{"prog": "go_hash", "snap": 0, "pid": 1485953, "ok": true, "after_start": 7.3, "random_wait": 3.181, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 1146986, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 6}
+{"prog": "go_hash", "snap": 1, "pid": 1485953, "ok": true, "after_start": 7.91, "random_wait": 0.494, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 1233811, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 6}
+{"prog": "gzip", "original_alive_at_end": true, "truth_lines": 8743, "snapshots": 2, "err": ""}
+{"prog": "gzip", "snap": 0, "pid": 1321322, "ok": true, "after_start": 7.79, "random_wait": 3.571, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 39018, "where": {"threads": 4, "at": 0, "near": 0}, "mb": 9}
+{"prog": "gzip", "snap": 1, "pid": 1321322, "ok": true, "after_start": 11.52, "random_wait": 3.518, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 58048, "where": {"threads": 4, "at": 0, "near": 0}, "mb": 9}
+{"prog": "java", "original_alive_at_end": true, "truth_lines": 188234, "snapshots": 2, "err": ""}
+{"prog": "java", "snap": 0, "pid": 1260518, "ok": true, "after_start": 8.68, "random_wait": 0.458, "src": "Intel(R) Xeon(R) 6975P-C", "error": [], "offset": 984307, "where": {"threads": 13, "at": 0, "near": 0}, "mb": 108}
+{"prog": "java", "snap": 1, "pid": 1260518, "ok": true, "after_start": 11.33, "random_wait": 2.482, "src": "Intel(R) Xeon(R) 6975P-C", "error": [], "offset": 1290552, "where": {"threads": 13, "at": 0, "near": 0}, "mb": 108}
+{"prog": "llama", "original_alive_at_end": false, "truth_lines": 53, "snapshots": 1, "err": "..\nllama_context: non-unified KV cache requires ggml_set_rows() - forcing unified KV cache\nllama_context: n_ctx_per_seq (256) < n_ctx_train (8192) -- the full capacity of the model will not be utilized\nllama_kv_cache_unified: LLAMA_SET_ROWS=0, using old ggml_cpy() method for backwards compatibility\n"}
+{"prog": "llama", "snap": 0, "pid": 1465796, "ok": true, "after_start": 7.6, "random_wait": 1.382, "src": "Intel(R) Xeon(R) 6975P-C", "error": [], "offset": 6422, "where": {"threads": 2, "at": 0, "near": 0}, "mb": 177}
+{"prog": "llama", "snap": 1, "pid": 1465796, "ok": false, "after_start": 10.64, "random_wait": 2.976, "src": "Intel(R) Xeon(R) 6975P-C", "error": ["Error (compel/src/lib/infect.c:426): Unable to detach from 1465796: No such process", "Error (criu/cr-dump.c:2005): Dumping FAILED."]}
+{"prog": "node_json", "original_alive_at_end": true, "truth_lines": 257148, "snapshots": 2, "err": ""}
+{"prog": "node_json", "snap": 0, "pid": 1247036, "ok": true, "after_start": 7.16, "random_wait": 2.937, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 1179393, "where": {"threads": 7, "at": 0, "near": 0}, "mb": 37}
+{"prog": "node_json", "snap": 1, "pid": 1247036, "ok": true, "after_start": 9.8, "random_wait": 2.481, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 1610988, "where": {"threads": 7, "at": 0, "near": 0}, "mb": 38}
+{"prog": "openssl", "original_alive_at_end": true, "truth_lines": 83189, "snapshots": 2, "err": ""}
+{"prog": "openssl", "snap": 0, "pid": 1381472, "ok": true, "after_start": 7.63, "random_wait": 3.517, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 397370, "where": {"threads": 1, "at": 1, "near": 0}, "mb": 0}
+{"prog": "openssl", "snap": 1, "pid": 1381472, "ok": true, "after_start": 10.55, "random_wait": 2.805, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 552091, "where": {"threads": 1, "at": 1, "near": 0}, "mb": 0}
+{"prog": "redis", "original_alive_at_end": true, "truth_lines": 590865, "snapshots": 2, "err": ""}
+{"prog": "redis", "snap": 0, "pid": 1285589, "ok": true, "after_start": 6.77, "random_wait": 2.497, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 2542618, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 18}
+{"prog": "redis", "snap": 1, "pid": 1285589, "ok": true, "after_start": 9.12, "random_wait": 2.185, "src": "AMD EPYC 9V45 96-Core Processor", "error": [], "offset": 3475570, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 19}
+{"prog": "regs", "original_alive_at_end": true, "truth_lines": 27688, "snapshots": 2, "err": ""}
+{"prog": "regs", "snap": 0, "pid": 1507259, "ok": true, "after_start": 5.59, "random_wait": 3.424, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 97164, "where": {"threads": 1, "at": 0, "near": 1}, "mb": 0}
+{"prog": "regs", "snap": 1, "pid": 1507259, "ok": true, "after_start": 9.3, "random_wait": 3.539, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 158126, "where": {"threads": 1, "at": 0, "near": 1}, "mb": 0}
+{"prog": "regs_vex", "original_alive_at_end": true, "truth_lines": 39870, "snapshots": 2, "err": ""}
+{"prog": "regs_vex", "snap": 0, "pid": 1520724, "ok": true, "after_start": 5.15, "random_wait": 2.985, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 134410, "where": {"threads": 1, "at": 0, "near": 1}, "mb": 0}
+{"prog": "regs_vex", "snap": 1, "pid": 1520724, "ok": true, "after_start": 7.74, "random_wait": 2.472, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 203204, "where": {"threads": 1, "at": 0, "near": 1}, "mb": 0}
+{"prog": "sqlite_cli", "original_alive_at_end": true, "truth_lines": 160818, "snapshots": 2, "err": ""}
+{"prog": "sqlite_cli", "snap": 0, "pid": 1302646, "ok": true, "after_start": 7.86, "random_wait": 3.37, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 13326272, "where": {"threads": 3, "at": 0, "near": 0}, "mb": 3}
+{"prog": "sqlite_cli", "snap": 1, "pid": 1302646, "ok": true, "after_start": 11.75, "random_wait": 3.724, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 19990131, "where": {"threads": 3, "at": 0, "near": 1}, "mb": 3}
+{"prog": "throw", "original_alive_at_end": true, "truth_lines": 258999, "snapshots": 2, "err": ""}
+{"prog": "throw", "snap": 0, "pid": 1544098, "ok": true, "after_start": 3.7, "random_wait": 1.533, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 712654, "where": {"threads": 2, "at": 0, "near": 0}, "mb": 0}
+{"prog": "throw", "snap": 1, "pid": 1544098, "ok": true, "after_start": 4.42, "random_wait": 0.551, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 840902, "where": {"threads": 1, "at": 0, "near": 1}, "mb": 0}
+{"prog": "x264", "original_alive_at_end": true, "truth_lines": 6950, "snapshots": 2, "err": ""}
+{"prog": "x264", "snap": 0, "pid": 1407830, "ok": true, "after_start": 8.98, "random_wait": 3.749, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 35322, "where": {"threads": 9, "at": 0, "near": 0}, "mb": 76}
+{"prog": "x264", "snap": 1, "pid": 1407830, "ok": true, "after_start": 11.93, "random_wait": 2.737, "src": "INTEL(R) XEON(R) PLATINUM 8573C", "error": [], "offset": 46850, "where": {"threads": 9, "at": 1, "near": 0}, "mb": 76}
+{"prog": "x265", "original_alive_at_end": true, "truth_lines": 5236, "snapshots": 2, "err": ""}
+{"prog": "x265", "snap": 0, "pid": 1421137, "ok": true, "after_start": 7.19, "random_wait": 0.972, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 21044, "where": {"threads": 12, "at": 1, "near": 0}, "mb": 92}
+{"prog": "x265", "snap": 1, "pid": 1421137, "ok": true, "after_start": 10.45, "random_wait": 3.039, "src": "Intel(R) Xeon(R) 6973P-C", "error": [], "offset": 31142, "where": {"threads": 12, "at": 0, "near": 0}, "mb": 92}
+{"prog": "xz", "original_alive_at_end": true, "truth_lines": 20040, "snapshots": 2, "err": ""}
+{"prog": "xz", "snap": 0, "pid": 1361690, "ok": true, "after_start": 6.08, "random_wait": 1.909, "src": "Intel(R) Xeon(R) 6975P-C", "error": [], "offset": 78288, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 27}
+{"prog": "xz", "snap": 1, "pid": 1361690, "ok": true, "after_start": 7.99, "random_wait": 1.746, "src": "Intel(R) Xeon(R) 6975P-C", "error": [], "offset": 102510, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 27}
+{"prog": "zstd", "original_alive_at_end": true, "truth_lines": 14034, "snapshots": 2, "err": ""}
+{"prog": "zstd", "snap": 0, "pid": 1344253, "ok": true, "after_start": 5.92, "random_wait": 1.755, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 51536, "where": {"threads": 6, "at": 0, "near": 0}, "mb": 58}
+{"prog": "zstd", "snap": 1, "pid": 1344253, "ok": true, "after_start": 8.96, "random_wait": 2.868, "src": "AMD EPYC 9V74 80-Core Processor", "error": [], "offset": 77540, "where": {"threads": 6, "at": 0, "near": 1}, "mb": 58}

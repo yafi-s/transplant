@@ -4,7 +4,7 @@ Bold: alive at the end of the window with every line identical to what the origi
 
 | Program | Snapshots | Threads at / near AVX-512 | criu | transplant+source | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|
-| torch_tf | 0 | 0 / 0 of 0 | **0**/18, 18 dead | **18**/18 | **16**/24, 8 different |
+| torch_tf | 6 | 0 / 0 of 48 | **0**/18, 18 dead | **18**/18 | **16**/24, 8 different |
 
 ## Totals
 

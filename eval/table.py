@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from programs import ALL
 D = sys.argv[1]; rows, fresh, skipped, selft, hosts = [], [], [], [], {}
 def lines(p): return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
-cap = {json.dumps(r, sort_keys=True): r for f in glob.glob(f"{D}/*/capture.jsonl") for r in lines(f)}.values()
+cap = {json.dumps(r, sort_keys=True): r for f in glob.glob(f"{D}/*/capture.jsonl") + glob.glob(f"{D}/capture.jsonl") for r in lines(f)}.values()
 for d in sorted(glob.glob(f"{D}/*/")):
     if not os.path.exists(d + "host.json"): continue
     h = json.load(open(d + "host.json")); hosts[d] = h
