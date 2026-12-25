@@ -237,7 +237,8 @@ enum Verdict { Good, Skip, /// class of the failure, and what differed
 #[derive(Default)]
 struct Cover { n: BTreeMap<&'static str, u64>, forms: HashMap<Code, u64>, rewound: HashMap<Code, u64> }
 
-struct Run<'a> { p: &'a Program, t: &'a Trace, u: Vec<Option<Unit>>, back: BTreeMap<u64, Back>, end: u64, /// next step of the reference that has not been matched, and the first at which translated code may leave
+struct Run<'a> { p: &'a Program, t: &'a Trace, u: Vec<Option<Unit>>, back: BTreeMap<u64, Back>, /// the translations as made; in memory the AVX-512 instructions left in them are replaced by ud2, so that they trap on every CPU
+    image: Vec<u8>, end: u64, /// next step of the reference that has not been matched, and the first at which translated code may leave
     cur: usize, floor: usize, cov: &'a mut Cover }
 fn area_now() -> [u8; area::USED] { let mut b = [0u8; area::USED]; unsafe { std::ptr::copy_nonoverlapping(AREA as *const u8, b.as_mut_ptr(), b.len()) } b }
 /// `Tracer::push`: every slot exact, general scratch slots kept.
@@ -296,7 +297,7 @@ impl Run<'_> {
                 let Some(s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && self.t.steps[*s].tr) else { return bad("control", format!("model called for {:x}, never reached by the reference", b.ip)) }; let i = p.at(b.ip).map(|(n, k)| p.f[n].ins[k].i).unwrap(); if let Some(d) = self.diff(&v, s, true) { return bad("state at software instruction", format!("before {i} (step {s}): {d}")) }
                 let stop = soft::transplant_soft_entry as *const () as u64 + soft::Blob::stop(); unsafe { *slot(area::S_RET) = stop } self.cur = s; sig = enter(&mut c, soft::transplant_soft_entry as *const () as u64); unsafe { *slot(area::S_RET) = back }
                 if sig == libc::SIGTRAP && c.rip == stop + 1 {
-                    let mut v = c.clone(); load(&mut v, false); let mut e = b.clone(); if i.op0_kind() == OpKind::Register && i.op0_register().is_vector_register() && i.op0_register().number() < 16 { e.exact |= 1 << i.op0_register().number() } e.settle(&mut v, &area_now());
+                    let mut v = c.clone(); load(&mut v, false); let mut e = b.clone(); if i.op0_kind() == OpKind::Register && i.op0_register().is_vector_register() && i.op0_register().number() < 16 && InstructionInfoFactory::new().info(&i).op0_access() != OpAccess::Read { e.exact |= 1 << i.op0_register().number() } e.settle(&mut v, &area_now());
                     if s + 1 >= self.t.steps.len() { return bad("control", format!("the model did not fault at {i}")) } if let Some(d) = self.diff(&v, s + 1, true) { return bad("state after the model", format!("after {i} (step {s}): {d}")) } self.hit("model inside the program, checked"); (self.cur, self.floor) = (s + 1, s + 1); at = back; continue
                 }
             }
@@ -312,8 +313,8 @@ impl Run<'_> {
                 load(&mut c, false); b.recover(&mut c, &area_now()); let Some(mut s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && self.t.steps[*s].tr) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
                 if let Some(d) = self.diff(&c, s, true) { return bad("state at software instruction", format!("before {} (step {s}): {d}", i)) } let mut done = 0;
                 loop {
-                    let bytes = unsafe { std::slice::from_raw_parts(c.rip as *const u8, 15) }; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
-                    match interp::step(&mut c, &j, &mut Checked) { Ok(true) => { c.rip = j.next_ip(); s += 1; done += 1 } Ok(false) => return bad("control", format!("undefined instruction in the translation of {i}")), Err(_) => return Err(if s + 1 == self.t.steps.len() && matches!(self.t.stop, Stop::Fault) { Verdict::Good } else { Verdict::Bad("control", format!("unexpected fault in software at {i}")) }) }
+                    let o = (c.rip - JIT) as usize; let bytes = &self.image[o..(o + 15).min(self.image.len())]; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
+                    match interp::step(&mut c, &j, &mut Checked) { Ok(true) => { c.rip = j.next_ip(); s += 1; done += 1 } Ok(false) => return bad("control", format!("instruction the model does not know in the translation of {i}")), Err(_) => return Err(if s + 1 == self.t.steps.len() && matches!(self.t.stop, Stop::Fault) { Verdict::Good } else { Verdict::Bad("control", format!("unexpected fault in software at {i}")) }) }
                 }
                 if done == 0 { return bad("control", format!("invalid code in the translation of {i}")) } self.hit("software instruction"); push(&c); (self.cur, self.floor) = (s, s); at = c.rip; continue
             }
@@ -334,11 +335,11 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     unsafe { std::ptr::write_bytes(ORIG as *mut u8, 0xcc, p.f.len() * SLOT as usize) } let exit = seq_exit as *const () as u64;
     for x in p.f.iter().flat_map(|f| &f.ins) { if needs_avx512(x.i.code()) || is_branch(&x.i) { continue } let mut e = Encoder::new(64); if e.encode(&x.i, x.step).is_err() { return Verdict::Skip } let mut b = e.take_buffer(); b.extend([0xff, 0x25, 0, 0, 0, 0]); b.extend(exit.to_le_bytes()); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), x.step as *mut u8, b.len()) } }
     let Some(t) = reference(p, c.clone(), &m, pend) else { return Verdict::Skip };
-    let mut pool = Pool::new(JIT); let mut end = JIT + Pool::SIZE as u64; let mut back = BTreeMap::new(); let mut u = vec![]; let mut patch = vec![];
+    let mut pool = Pool::new(JIT); let mut end = JIT + Pool::SIZE as u64; let mut back = BTreeMap::new(); let mut u = vec![]; let mut patch = vec![]; let mut image = vec![0u8; Pool::SIZE];
     for (n, f) in p.f.iter().enumerate() {
         if !f.xlate { u.push(None); continue } let ins: Vec<Instruction> = f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect();
         let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(e)) => return Verdict::Bad("translator error", format!("{e}")), Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
-        let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); end += (t.code.len() as u64 + 63) & !63;
+        let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); image.resize((end - JIT) as usize, 0); image.extend(&t.code); let mut d = Decoder::with_ip(64, &t.code, end, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { put(i.ip(), &[0x0f, 0x0b]) } } end += (t.code.len() as u64 + 63) & !63;
         let mut side = HashMap::new(); if p.side { for i in ins.iter().filter(|i| i.len() >= 5 && needs_avx512(i.code())) { let ip = i.ip(); if Rng::new(p.init, ip).one_in(4) { continue } let Ok(s) = xlate::side_entry(&t.free, t.live[&ip], t.valid.get(&ip).copied().unwrap_or(0), t.map[&ip], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); side.insert(ip, Side { code: end }); end += (s.len() as u64 + 63) & !63; } }
         if f.patched { let at = f.ins[f.entry].i.ip(); let mut j = vec![0xe9]; j.extend(((t.entry.wrapping_sub(at + 5)) as u32).to_le_bytes()); patch.push((at, j)) } for (a, b) in &t.back { back.insert(*a, b.clone()); } u.push(Some(Unit { t, side }));
     }
@@ -346,7 +347,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     unsafe { std::ptr::copy_nonoverlapping(pool.bytes.as_ptr(), JIT as *mut u8, pool.bytes.len()); for (a, j) in &patch { std::ptr::copy_nonoverlapping(j.as_ptr(), *a as *mut u8, j.len()) } std::ptr::copy_nonoverlapping(a.as_ptr(), AREA as *mut u8, a.len());
         std::ptr::write_bytes((AREA + area::S_GPR as u64) as *mut u8, 0x5a, area::STATE - area::S_GPR as usize); for (o, v) in [(area::S_SELF, AREA), (area::S_FN, if p.soft == 2 { GATE } else { soft::transplant_soft_entry as *const () as u64 })] { *((AREA + o as u64) as *mut u64) = v } } set_ram(&m);
     for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { *cov.forms.entry(p.f[k.0].ins[k.1].i.code()).or_default() += 1 } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
-    Run { p, t: &t, u, back, end, cur: 0, floor: 0, cov }.run(c)
+    Run { p, t: &t, u, back, image, end, cur: 0, floor: 0, cov }.run(c)
 }
 
 // ---- generating programs ----
@@ -512,7 +513,7 @@ fn main() {
     for n in first..first + count {
         unsafe { NOW = (seed, n) } let d = make(seed, n, &menu); let Some(p) = d.build() else { skip += 1; continue };
         if std::env::var_os("SEQ_SHOW").is_some() { println!("index {n}\n{}  {}", p.show(), p.line()) }
-        match run(&p, &mut cov) { Verdict::Good => { good += 1; funcs += p.f.iter().filter(|f| f.xlate).count() as u64 } Verdict::Skip => skip += 1, Verdict::Bad(k, s) => { *bad.entry(k).or_default() += 1; if bad.values().sum::<u64>() as usize <= stop { println!("FAIL seed {seed} index {n}: {k}: {s}"); let (_, p, s) = d.shrink(k); println!("shrunk: {k}: {s}\n{}  {}", p.show(), p.line()); } if std::env::var_os("SEQ_FIRST").is_some() { break } } }
+        match run(&p, &mut cov) { Verdict::Good => { good += 1; funcs += p.f.iter().filter(|f| f.xlate).count() as u64 } Verdict::Skip => skip += 1, Verdict::Bad(k, s) => { *bad.entry(k).or_default() += 1; if bad.values().sum::<u64>() as usize <= stop { println!("FAIL seed {seed} index {n}: {k}: {s}"); let (_, p, s) = d.shrink(k); println!("shrunk: {k}: {s}\n{}  {}", p.show(), p.line()); } if std::env::var_os("SEQ_FIRST").is_some() { println!("caught after {} programs: {k}: {s}", n - first + 1); break } } }
     }
     println!("seed {seed}: {good} programs with {funcs} translated functions agree, {skip} not runnable, failures {bad:?}, {:.0} s", t0.elapsed().as_secs_f64()); for (k, n) in &cov.n { println!("  {n:>10} {k}") }
     println!("  {:>10} AVX-512 and other forms executed inside translated functions, {} of {} lowered AVX-512 forms among them; {} forms were rewound after a fault", cov.forms.len(), menu.fast.iter().filter(|c| cov.forms.contains_key(c)).count(), menu.fast.len(), cov.rewound.len()); std::process::exit((!bad.is_empty()) as i32)
