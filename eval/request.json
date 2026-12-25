@@ -1,13 +1,12 @@
 {
- "note": "registered run, step 1",
+ "note": "registered run, step 2",
  "tool": "18f6a0c63a13b1a51c386769293409568a2e7782",
+ "reuse_run": "51795011144",
  "window": 30,
  "minutes": 150,
  "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft",
- "snapshots": 3,
- "machines_per_program": 2,
  "part": [
-  1,
+  2,
   2
  ]
 }
