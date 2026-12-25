@@ -27,6 +27,11 @@ impl Gen<'_> {
             Vpmovwb => self.narrow(i, 2, 1, Sat::No), Vpmovdb => self.narrow(i, 4, 1, Sat::No), Vpmovqb => self.narrow(i, 8, 1, Sat::No), Vpmovdw => self.narrow(i, 4, 2, Sat::No), Vpmovqw => self.narrow(i, 8, 2, Sat::No), Vpmovqd => self.narrow(i, 8, 4, Sat::No),
             Vpmovswb => self.narrow(i, 2, 1, Sat::Signed), Vpmovsdb => self.narrow(i, 4, 1, Sat::Signed), Vpmovsqb => self.narrow(i, 8, 1, Sat::Signed), Vpmovsdw => self.narrow(i, 4, 2, Sat::Signed), Vpmovsqw => self.narrow(i, 8, 2, Sat::Signed), Vpmovsqd => self.narrow(i, 8, 4, Sat::Signed),
             Vpmovuswb => self.narrow(i, 2, 1, Sat::Unsigned), Vpmovusdb => self.narrow(i, 4, 1, Sat::Unsigned), Vpmovusqb => self.narrow(i, 8, 1, Sat::Unsigned), Vpmovusdw => self.narrow(i, 4, 2, Sat::Unsigned), Vpmovusqw => self.narrow(i, 8, 2, Sat::Unsigned), Vpmovusqd => self.narrow(i, 8, 4, Sat::Unsigned),
+            Vpermb | Vpermw | Vpermd | Vpermps | Vpermq | Vpermpd if i.op_kind(2) != OpKind::Immediate8 => self.permute_bytes(i),
+            // by immediate: `lower1` leaves those with a broadcast or a masked memory operand
+            Vpermq | Vpermpd => { let n = i.immediate8() as u32; self.each(i, 8, &[1], 0, |g, s, out, _| g.by(Code::VEX_Vpermq_ymm_ymmm256_imm8, out, s[0], n)) }
+            Vpermi2b | Vpermi2w | Vpermi2d | Vpermi2q | Vpermi2ps | Vpermi2pd | Vpermt2b | Vpermt2w | Vpermt2d | Vpermt2q | Vpermt2ps | Vpermt2pd => self.permute_bytes(i),
+            Vpmultishiftqb => self.multishift(i),
             Vpsllvw | Vpsrlvw | Vpsravw => self.shift_words(i),
             Vpsraq | Vpsravq => self.sraq(i),
             Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw if i.op_kind(2) == OpKind::Immediate8 => self.shift_imm(i),
@@ -216,6 +221,52 @@ impl Gen<'_> {
             g.by(VEX_Vpsrld_ymm_ymm_imm8, u, lo, 16)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, hi, high)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, u)?; g.by(VEX_Vpsrld_ymm_ymm_imm8, n, c, 16)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, n, n, fifteen)?;
             g.i3(if right { VEX_Vpsrlvd_ymm_ymm_ymmm256 } else { VEX_Vpsllvd_ymm_ymm_ymmm256 }, out, out, n)?; if right { g.by(VEX_Vpslld_ymm_ymm_imm8, out, out, 16)? } else { g.high_words(out, n)? }
             g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, e)
+        })
+    }
+}
+
+/// Permutes.
+impl Gen<'_> {
+    /// Every element permute as a permute of bytes. The table (both tables for vpermi2 and vpermt2) is copied to BUF, up to 128 bytes;
+    /// each 16-byte piece of it is then shuffled with the low four bits of the byte index and kept where the higher bits name it.
+    fn permute_bytes(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let nm = format!("{:?}", i.mnemonic()); let es: usize = if nm.ends_with("pd") { 8 } else if nm.ends_with("ps") { 4 } else { match nm.as_bytes()[nm.len() - 1] { b'b' => 1, b'w' => 2, b'd' => 4, _ => 8 } };
+        let (index, tables): (u32, &[u32]) = if nm.starts_with("Vpermi2") { (0, &[1, 2]) } else if nm.starts_with("Vpermt2") { (1, &[0, 2]) } else { (1, &[2]) };
+        let t = self.take(i, 7)?; let (tab, ix, v, hi, out, part, sc) = (t[0], t[1], t[2], t[3], t[4], t[5], t[6]);
+        // all of the tables first: nothing is written while memory may still fault
+        let mut size = 0; for &o in tables { for h in 0..halves { let r = self.load(i, o, h, tab)?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, gs(BUF + size), x(r.number())))? } else { self.st(gs(BUF + size), r)? } size += vl.min(32) as i64 } }
+        let lanes = size as usize / 16; let last = size as usize / es - 1;
+        let count = self.kbytes(match es { 1 => [last as u8; 32], 2 => c16(|_| last as u16), 4 => c32(|_| last as u32), _ => c64(|_| last as u64) });
+        let (spread, offsets) = (self.kbytes(c8(|j| (j % 16 / es * es) as u8)), self.kbytes(c8(|j| (j % es) as u8))); let high = self.kbytes([0x70; 32]);
+        for h in 0..halves {
+            let r = self.load(i, index, h, ix)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, v, r, count)?;
+            if es > 1 { let (c, n) = match es { 2 => (VEX_Vpsllw_ymm_ymm_imm8, 1), 4 => (VEX_Vpslld_ymm_ymm_imm8, 2), _ => (VEX_Vpsllq_ymm_ymm_imm8, 3) }; self.by(c, v, v, n)?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, v, v, spread)?; self.i3(VEX_Vpaddb_ymm_ymm_ymmm256, v, v, offsets)? }
+            // byte indices are below 128, so vpshufb takes their low four bits
+            if lanes > 1 { self.i3(VEX_Vpand_ymm_ymm_ymmm256, hi, v, high)? }
+            for l in 0..lanes {
+                let into = if l == 0 { out } else { part }; self.i(Instruction::with2(VEX_Vbroadcasti128_ymm_m128, into, gs(BUF + 16 * l as i64)))?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, into, into, v)?;
+                if lanes > 1 { let is = self.kbytes([(16 * l) as u8; 32]); self.i3(VEX_Vpcmpeqb_ymm_ymm_ymmm256, sc, hi, is)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, into, into, sc)? }
+                if l > 0 { self.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, part)? }
+            }
+            if vl == 16 { self.low128(out)? } self.hold(i, h, out, es, sc)?;
+        }
+        Ok(true)
+    }
+    /// Byte `j` of the result is the eight bits of the qword of `b` around it that start where byte `j` of `a` says, wrapping around.
+    /// Fetch the two bytes those bits lie in and shift the word with a multiplication.
+    fn multishift(&mut self, i: &Instruction) -> R {
+        use Code::*; let seven = self.kbytes([7; 32]); let one = self.kbytes([1; 32]); let base = self.kbytes(c8(|j| (j & 8) as u8));
+        let (under, over) = (self.kbytes(c8(|j| [0u8, 128, 64, 32, 16, 8, 4, 2][j % 16 % 8] * (j % 16 < 8) as u8)), self.kbytes(c8(|j| (j % 16 == 0) as u8)));
+        self.each(i, 1, &[1, 2], 7, |g, s, out, t| {
+            let (a, b, shift, first, second, low, high, factor, u) = (s[0], s[1], t[0], t[1], t[2], t[3], t[4], t[5], t[6]);
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, shift, a, seven)?; g.by(VEX_Vpsrlw_ymm_ymm_imm8, u, a, 3)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, seven)?;
+            g.i3(VEX_Vpaddb_ymm_ymm_ymmm256, first, u, one)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, first, first, seven)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, first, first, base)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, second, b, first)?;
+            g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, u, base)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, first, b, u)?;
+            // factor 2^(8 - shift), as a low and a high byte
+            g.ld(low, under)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, low, low, shift)?; g.ld(high, over)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, high, high, shift)?;
+            g.i3(VEX_Vpunpcklbw_ymm_ymm_ymmm256, out, first, second)?; g.i3(VEX_Vpunpcklbw_ymm_ymm_ymmm256, factor, low, high)?; g.i3(VEX_Vpmullw_ymm_ymm_ymmm256, out, out, factor)?; g.by(VEX_Vpsrlw_ymm_ymm_imm8, out, out, 8)?;
+            g.i3(VEX_Vpunpckhbw_ymm_ymm_ymmm256, u, first, second)?; g.i3(VEX_Vpunpckhbw_ymm_ymm_ymmm256, factor, low, high)?; g.i3(VEX_Vpmullw_ymm_ymm_ymmm256, u, u, factor)?; g.by(VEX_Vpsrlw_ymm_ymm_imm8, u, u, 8)?;
+            g.i3(VEX_Vpackuswb_ymm_ymm_ymmm256, out, out, u)
         })
     }
 }
