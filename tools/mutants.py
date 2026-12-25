@@ -148,6 +148,8 @@ M = [
  ("second version: settled registers still thought marked empty", X, "assume & !(l | both));", "assume);", 1),
  ("second version: assumes empty zmm16-31 too", X, "if quick.is_some() { 0xffff } else { 0 }", "if quick.is_some() { !0 } else { 0 }", 1),
  ("second version: its stretches unknown to the supervisor", X, "t.returns = q.returns; t.back.extend(q.back);", "t.returns = q.returns;", 1),
+ ("second version: way out by what was known before the instruction", X, "!(k0[j] & !f.wr) & !soon", "!k0[j] & !soon", 1),
+ ("second version: thought marked empty after a fault was dealt with", X, "|| foreign(ins[*p].code()) && touches_memory(&ins[*p]) { 0", "{ 0", 1),
  ("bounded: every operand", X, "quick.is_some() && small[j]", "quick.is_some()", 1),
  ("bounded: used in the first version too", X, "quick.is_some() && small[j]", "small[j]", 1),
  ("bounded: vpermq by a bounded order", X, "is(if i.op_kind(2) == OpKind::Immediate8 { 1 } else { 2 })", "is(1)", 1),
