@@ -204,7 +204,9 @@ def wake1(p, m, s, truth, method):
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
         r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
         r["cache"] = sorted((os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f"{img}/transplant*.cache")); x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
-    if method == "sde": r["tool"] = QUIET
+    if method == "sde":   # its messages may also end up in the program's output
+        r["tool"] = QUIET; r.pop("after_first_bad", None); r.pop("crash_report", None)
+        if r["first_bad"]: r["first_bad"] = dict(r["first_bad"], got=QUIET)
     elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 9000 if method.startswith("transplant") else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r
 def fresh(o, p, truth, src, cpu, pair=None):
@@ -250,7 +252,7 @@ def selftest(o, methods):
                 # The tools must not pick up the libraries of the prefix.
                 c = launch(dict(BY["np_blas"], env={**env, "LD_LIBRARY_PATH": ""}), live, t + cmd)
                 time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
-                out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None, tool=QUIET if t and t[0] == SDE else tail(read(f"{live}/err"), 1500))
+                out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), **({} if t and t[0] == SDE else dict(first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None)), tool=QUIET if t and t[0] == SDE else tail(read(f"{live}/err"), 1500))
         for how in ("running", "stopped", "frozen"):
             c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
             if how != "running": os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
