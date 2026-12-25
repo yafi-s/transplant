@@ -342,7 +342,10 @@ impl Gen<'_> {
     }
     /// Like `src`, but always in a register, and with broadcasts expanded.
     fn reg(&mut self, i: &Instruction, n: u32, h: usize, t: Register) -> Result<Register, IcedError> {
-        match self.src(i, n, h) { Some(Src::R(r)) => Ok(r), Some(m) => { self.ld(t, m)?; Ok(t) }
+        match self.src(i, n, h) { Some(Src::R(r)) => Ok(r),
+            // no more than the instruction itself reads: what follows may be another page
+            Some(Src::M(m)) if i.op_kind(n) == OpKind::Memory && i.memory_size().size() < 32 => { let c = match i.memory_size().size() { 16 => Code::VEX_Vmovdqu_xmm_xmmm128, 8 => Code::VEX_Vmovq_xmm_xmmm64, 4 => Code::VEX_Vmovss_xmm_m32, _ => Code::VEX_Vmovdqu_ymm_ymmm256 }; self.i(Instruction::with2(c, if c == Code::VEX_Vmovdqu_ymm_ymmm256 { t } else { x(t.number()) }, m))?; Ok(t) }
+            Some(m) => { self.ld(t, m)?; Ok(t) }
             None => { let m = mem(i, 0).unwrap(); self.i(Instruction::with2(if i.memory_size().size() == 8 { Code::VEX_Vbroadcastsd_ymm_m64 } else { Code::VEX_Vbroadcastss_ymm_m32 }, t, m))?; Ok(t) } }
     }
     /// All-ones in the elements of half `h` whose mask bit is set.
