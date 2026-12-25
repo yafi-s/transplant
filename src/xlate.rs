@@ -720,7 +720,6 @@ impl Gen<'_> {
                 for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], t[1], t[1])?; self.i3(VEX_Vpcmpgtq_ymm_ymm_ymmm256, t[1], t[1], a)?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[1], t[1], 64 - n))?; self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[2], a, n))?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, t[2], t[2], t[1])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 8, t[3])? } Ok(true)
             }
             Vpcompressd | Vpcompressq | Vcompressps | Vcompresspd | Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd => self.compress(i, vl, halves),
-            Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd | Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq => self.gather(i, vl),
             Vfpclassps | Vfpclasspd => self.fpclass(i, vl, halves),
             Vpermd | Vpermps | Vpermq | Vpermpd | Vpermt2d | Vpermt2ps | Vpermt2q | Vpermt2pd | Vpermi2d | Vpermi2ps | Vpermi2q | Vpermi2pd => self.permute(i, vl, halves),
             Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq | Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq | Vpcmpb | Vpcmpw | Vpcmpd | Vpcmpq | Vpcmpub | Vpcmpuw | Vpcmpud | Vpcmpuq | Vptestmb | Vptestmw | Vptestmd | Vptestmq | Vptestnmb | Vptestnmw | Vptestnmd | Vptestnmq | Vcmpps | Vcmppd => self.compare(i, vl, halves),
@@ -731,7 +730,7 @@ impl Gen<'_> {
     /// may be writing them: whole dwords go through vpmaskmovd, the rest one byte at a time.
     fn store_bytes(&mut self, i: &Instruction, vl: usize, es: usize, t: &[Register]) -> Result<bool, IcedError> {
         use Code::*; let Some(mm) = mem(i, 0) else { return Ok(false) }; let halves = if vl == 64 { 2 } else { 1 }; let k = i.op_mask().number(); let src = i.op1_register().number(); let m = self.gpr(i)?; let g = self.gpr(i)?; let a = self.gpr(i)?; let b = self.gpr(i)?; let ge = g.full_register32();
-        self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; let at = |r: Register, off: i64| MemoryOperand::with_base_displ(r, off); let ones = self.pool.at([0xff; 32]);
+        self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; let seg = i.segment_prefix(); let at = move |r: Register, off: i64| in_segment(seg, MemoryOperand::with_base_displ(r, off)); let ones = self.pool.at([0xff; 32]);
         for h in 0..halves { // t0 = byte mask, t1 = dwords that are written completely, t2 = data
             self.mask(k, es, h, t[0])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? }
             self.i3(VEX_Vpcmpeqd_ymm_ymm_ymmm256, t[1], t[0], rip(ones))?; let d: Src = if src < 16 && h == 0 { y(src).into() } else { gs(half(src, h)).into() }; self.ld(t[2], d)?; self.st(gs(BUF + 32 * h as i64), t[2])?; self.i(Instruction::with3(VEX_Vpmaskmovd_m256_ymm_ymm, at(a, 32 * h as i64), t[1], t[2]))?;
@@ -739,7 +738,7 @@ impl Gen<'_> {
         // the bytes that are left, by position
         for h in 0..halves { self.ld(t[1], gs(BUF + 64 + 32 * h as i64))?; self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, m.full_register32(), t[1]))?; let mut top = self.a.create_label(); let mut end = self.a.create_label();
             self.i(Instruction::with2(Test_rm32_r32, m.full_register32(), m.full_register32()))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r32_rm32, ge, m.full_register32()))?;
-            let bl = low8(b); self.i(Instruction::with2(Movzx_r32_rm8, b.full_register32(), MemoryOperand::new(g, Register::None, 1, BUF + 32 * h as i64, 8, false, Register::GS)))?; self.i(Instruction::with2(Mov_rm8_r8, MemoryOperand::new(a, g, 1, 32 * h as i64, 1, false, Register::None), bl))?;
+            let bl = low8(b); self.i(Instruction::with2(Movzx_r32_rm8, b.full_register32(), MemoryOperand::new(g, Register::None, 1, BUF + 32 * h as i64, 8, false, Register::GS)))?; self.i(Instruction::with2(Mov_rm8_r8, MemoryOperand::new(a, g, 1, 32 * h as i64, 1, false, seg), bl))?;
             self.i(Instruction::with2(VEX_Blsr_r32_rm32, m.full_register32(), m.full_register32()))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; }
         self.restore_flags()?; Ok(true)
     }
@@ -783,30 +782,12 @@ impl Gen<'_> {
         // v = index of the lowest set bit; c counts the elements done
         self.i(Instruction::with2(Tzcnt_r32_rm32, r32(v), r32(g)))?;
         if expand { self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 128), v))?; self.i(load(v, b(c, BUF)))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 136), v))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 144), a))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 128)))?; self.i(Instruction::with2(Mov_r64_rm64, v, gs(BUF + 136)))?; self.i(store(b(a, BUF + 64), v))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 144)))? }
-        else { self.i(load(v, b(v, BUF)))?; if tomem { self.i(store(MemoryOperand::with_base_index_scale(a, c, s), v))? } else { self.i(store(b(c, BUF + 64), v))? } }
+        else { self.i(load(v, b(v, BUF)))?; if tomem { self.i(store(in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a, c, s)), v))? } else { self.i(store(b(c, BUF + 64), v))? } }
         self.i(Instruction::with1(Inc_rm32, r32(c)))?; self.i(Instruction::with2(VEX_Blsr_r32_rm32, r32(g), r32(g)))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         if !tomem { let d = i.op0_register().number();
             if !expand && i.zeroing_masking() { /* elements past the count are already zero */ }
             for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } }
         self.restore_flags()?; Ok(true)
-    }
-
-    /// Gathers have VEX forms that take the mask as a vector. The opmask ends up clear.
-    fn gather(&mut self, i: &Instruction, vl: usize) -> Result<bool, IcedError> {
-        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let qi = nm.contains("gatherq"); let es: usize = if matches!(m, Vgatherdps | Vgatherqps | Vpgatherdd | Vpgatherqd) { 4 } else { 8 }; let fp = nm.starts_with("Vg"); let (k, d, ix) = (i.op_mask().number(), i.op0_register().number(), i.memory_index().number()); if mem(i, 0).is_none() { return Ok(false) }
-        // number of elements, and how many each AVX2 step can do
-        let n = vl / es.max(if qi { 8 } else { es }); let n = if qi { vl / 8 } else { n }; let step = 4usize.max(if es == 4 && !qi { 8 } else { 4 }).min(n); let t = self.take(i, 4)?; let base = |q: Register| MemoryOperand::new(i.memory_base(), q, i.memory_index_scale(), if i.memory_base().is_gpr32() { i.memory_displacement32() as i32 as i64 } else { i.memory_displacement64() as i64 }, if i.memory_base().is_gpr32() { 4 } else { 8 }, false, i.segment_prefix());
-        if n < 4 { return Ok(false) }
-        for h in 0..2 { let s: Src = if ix < 16 && h == 0 { y(ix).into() } else { gs(half(ix, h)).into() }; self.ld(t[0], s)?; self.st(gs(BUF + 32 * h as i64), t[0])?; let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t[0], s)?; self.st(gs(BUF + 64 + 32 * h as i64), t[0])? }
-        let (is, w) = (if qi { 8 } else { 4 }, step * es); for (z, first) in (0..n).step_by(step).enumerate() {
-            let iw = step * is; self.ld(t[0], gs(BUF + (first * is) as i64))?; self.ld(t[1], gs(BUF + 64 + (first * es) as i64))?;
-            // vector mask for elements first..first+step
-            { let c = if es == 4 { self.pool.at(c32(|j| 1 << (j + first))) } else { self.pool.at(c64(|j| 1 << (j + first))) }; let (bc, eq) = if es == 4 { (VEX_Vpbroadcastd_ymm_xmmm32, VEX_Vpcmpeqd_ymm_ymm_ymmm256) } else { (VEX_Vpbroadcastq_ymm_xmmm64, VEX_Vpcmpeqq_ymm_ymm_ymmm256) }; self.i(Instruction::with2(bc, t[2], gs(K + 8 * k as i64)))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], t[2], rip(c))?; self.i3(eq, t[2], t[2], rip(c))? }
-            let _ = z; let sz = |r: Register, bytes: usize| if bytes <= 16 { x(r.number()) } else { r }; let q = base(sz(t[0], iw)); let (dr, mr) = (sz(t[1], w), sz(t[2], w));
-            let c = match (es, qi, w <= 16, iw <= 16) { (4, false, true, _) => VEX_Vpgatherdd_xmm_vm32x_xmm, (4, false, ..) => VEX_Vpgatherdd_ymm_vm32y_ymm, (4, true, _, true) => VEX_Vpgatherqd_xmm_vm64x_xmm, (4, true, ..) => VEX_Vpgatherqd_xmm_vm64y_xmm, (8, false, true, _) => VEX_Vpgatherdq_xmm_vm32x_xmm, (8, false, ..) => VEX_Vpgatherdq_ymm_vm32x_ymm, (_, true, true, _) => VEX_Vpgatherqq_xmm_vm64x_xmm, _ => VEX_Vpgatherqq_ymm_vm64y_ymm };
-            let _ = fp; self.i(Instruction::with3(c, dr, q, mr))?; if w <= 16 { self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, gs(BUF + 64 + (first * es) as i64), x(t[1].number())))? } else { self.st(gs(BUF + 64 + (first * es) as i64), t[1])? } }
-        let bytes = n * es; for h in 0..if bytes == 64 { 2 } else { 1 } { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if bytes == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } }
-        self.i(Instruction::with2(Mov_rm64_imm32, gs(K + 8 * k as i64), 0)).map(|_| true)
     }
 
     /// Classify floats with integer compares on their bits.
@@ -937,6 +918,9 @@ impl Gen<'_> {
 
 fn low8(r: Register) -> Register { match r { Register::RAX => Register::AL, Register::RCX => Register::CL, Register::RDX => Register::DL, Register::RBX => Register::BL, Register::RSI => Register::SIL, Register::RDI => Register::DIL, _ => Register::R8L + (r.number() as u32 - 8) } }
 fn half(r: usize, h: usize) -> i64 { if r < 16 { UP + 32 * r as i64 } else { HI + 64 * (r as i64 - 16) + 32 * h as i64 } }
+
+/// `lea` computes an address without the base of a segment. What is accessed through such a register needs the prefix again.
+fn in_segment(seg: Register, mut m: MemoryOperand) -> MemoryOperand { m.segment_prefix = seg; m }
 
 #[derive(Clone, Copy)]
 enum Src { R(Register), M(MemoryOperand) }

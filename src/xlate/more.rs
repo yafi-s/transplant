@@ -62,7 +62,7 @@ impl Gen<'_> {
             Vscalefpd | Vscalefsd => self.scale_double(i),
             Valignd | Valignq => self.align(i),
             Vpscatterdd | Vpscatterdq | Vpscatterqd | Vpscatterqq | Vscatterdps | Vscatterdpd | Vscatterqps | Vscatterqpd => self.scatter(i),
-            Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq | Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd => self.gather_one_by_one(i),
+            Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq | Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd => self.gathers(i),
             _ => self.convert(i),
         }
     }
@@ -124,8 +124,8 @@ impl Gen<'_> {
         use Code::*; let [m, j, a, v] = g; let (m32, j32) = (m.full_register32(), j.full_register32()); let Some(mm) = mem(i, 0) else { unreachable!() };
         self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; self.i(Instruction::with2(Mov_r32_rm32, m32, kslot(i)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, m32, (1u32 << n) - 1))? }
         let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm32_r32, m32, m32))?; self.a.je(end)?;
-        for (scan, last) in [(Bsr_r32_rm32, es - 1), (Bsf_r32_rm32, 0)] { self.i(Instruction::with2(scan, j32, m32))?; let mut p = Instruction::with2(Or_rm8_imm8, MemoryOperand::new(a, j, es as u32, last as i64, 1, false, Register::None), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
-        self.a.set_label(&mut top)?; self.i(Instruction::with2(Bsf_r32_rm32, j32, m32))?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF, 8, false, Register::GS); let to = MemoryOperand::with_base_index_scale(a, j, es as u32);
+        for (scan, last) in [(Bsr_r32_rm32, es - 1), (Bsf_r32_rm32, 0)] { self.i(Instruction::with2(scan, j32, m32))?; let mut p = Instruction::with2(Or_rm8_imm8, MemoryOperand::new(a, j, es as u32, last as i64, 1, false, i.segment_prefix()), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+        self.a.set_label(&mut top)?; self.i(Instruction::with2(Bsf_r32_rm32, j32, m32))?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF, 8, false, Register::GS); let to = in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a, j, es as u32));
         if es == 1 { self.i(Instruction::with2(Movzx_r32_rm8, v.full_register32(), from))?; self.i(Instruction::with2(Mov_rm8_r8, to, low8(v)))? } else { self.i(Instruction::with2(Movzx_r32_rm16, v.full_register32(), from))?; self.i(Instruction::with2(Mov_rm16_r16, to, Register::AX + v.number() as u32))? }
         self.i(Instruction::with2(VEX_Blsr_r32_rm32, m32, m32))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; self.restore_flags()
     }
@@ -688,7 +688,7 @@ impl Gen<'_> {
             // as many elements as are selected, from consecutive addresses, all read before anything is written
             select(self)?; self.i(Instruction::with2(Popcnt_r64_rm64, m, m))?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
             let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?;
-            move_element(self, element(BUF, c), MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32))?; self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with1(Dec_rm64, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+            move_element(self, element(BUF, c), in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32)))?; self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with1(Dec_rm64, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         }
         select(self)?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
         { let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r64_rm64, j, m))?;
@@ -698,9 +698,9 @@ impl Gen<'_> {
             // c elements to consecutive addresses: the first and last byte are probed before anything is written
             let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, c, c))?; self.a.je(end)?;
             self.i(Instruction::with2(Lea_r64_m, j, MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32)))?;
-            for probe in [MemoryOperand::with_base_displ(j, -1), MemoryOperand::with_base(a.unwrap())] { let mut p = Instruction::with2(Or_rm8_imm8, probe, 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+            for probe in [MemoryOperand::with_base_displ(j, -1), MemoryOperand::with_base(a.unwrap())].map(|m| in_segment(i.segment_prefix(), m)) { let mut p = Instruction::with2(Or_rm8_imm8, probe, 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
             self.i(Instruction::with2(Xor_r32_rm32, j.full_register32(), j.full_register32()))?; self.a.set_label(&mut top)?;
-            move_element(self, MemoryOperand::with_base_index_scale(a.unwrap(), j, es as u32), element(BUF + 64, j))?; self.i(Instruction::with1(Inc_rm64, j))?; self.i(Instruction::with2(Cmp_r64_rm64, j, c))?; self.a.jb(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+            move_element(self, in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a.unwrap(), j, es as u32)), element(BUF + 64, j))?; self.i(Instruction::with1(Inc_rm64, j))?; self.i(Instruction::with2(Cmp_r64_rm64, j, c))?; self.a.jb(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         }
         self.restore_flags()?;
         if !tomem { let d = i.op0_register().number(); for h in 0..halves { self.ld(t[h], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.low128(t[h])? } if d < 16 && h == 0 { self.ld(y(d), t[h])? } else { self.st(gs(half(d, h)), t[h])? } } }
@@ -712,7 +712,11 @@ impl Gen<'_> {
         let c = match m { Vaesenc => VEX_Vaesenc_xmm_xmm_xmmm128, Vaesenclast => VEX_Vaesenclast_xmm_xmm_xmmm128, Vaesdec => VEX_Vaesdec_xmm_xmm_xmmm128, Vaesdeclast => VEX_Vaesdeclast_xmm_xmm_xmmm128, _ => VEX_Vpclmulqdq_xmm_xmm_xmmm128_imm8 };
         let imm = if m == Vpclmulqdq { Some(i.immediate8() as u32) } else { None };
         let one = |g: &mut Self, d: Register, a: Register, b: Register| -> E { let (d, a, b) = (x(d.number()), x(a.number()), x(b.number())); match imm { Some(n) => g.i(Instruction::with4(c, d, a, b, n)), None => g.i(Instruction::with3(c, d, a, b)) } };
+        // VAES and VPCLMULQDQ do both lanes at once
+        let both = vl > 16 && if m == Vpclmulqdq { std::arch::is_x86_feature_detected!("vpclmulqdq") } else { std::arch::is_x86_feature_detected!("vaes") };
+        let wide = match m { Vaesenc => VEX_Vaesenc_ymm_ymm_ymmm256, Vaesenclast => VEX_Vaesenclast_ymm_ymm_ymmm256, Vaesdec => VEX_Vaesdec_ymm_ymm_ymmm256, Vaesdeclast => VEX_Vaesdeclast_ymm_ymm_ymmm256, _ => VEX_Vpclmulqdq_ymm_ymm_ymmm256_imm8 };
         self.each(i, 8, &[1, 2], 3, |g, s, out, t| {
+            if both { return match imm { Some(n) => g.i(Instruction::with4(wide, out, s[0], s[1], n)), None => g.i(Instruction::with3(wide, out, s[0], s[1])) } }
             one(g, out, s[0], s[1])?; if vl == 16 { return Ok(()) }
             for (k, r) in [s[0], s[1]].into_iter().enumerate() { g.i(Instruction::with3(VEX_Vextracti128_xmmm128_ymm_imm8, x(t[k].number()), r, 1u32))? }
             one(g, t[2], t[0], t[1])?; g.i(Instruction::with4(VEX_Vinserti128_ymm_ymm_xmmm128_imm8, out, out, x(t[2].number()), 1u32))
@@ -948,7 +952,7 @@ impl Gen<'_> {
         let base = i.memory_base(); if i.op_mask() == Register::None { return None } let short = base.is_gpr32() || base == Register::None && i.memory_displ_size() == 4;
         let d = if short { i.memory_displacement32() as i32 as i64 } else { i.memory_displacement64() as i64 }; if d != d as i32 as i64 { return None }
         // with 32-bit addressing the sum wraps there, so the low half of the index is all that counts
-        let at = if short { at.full_register32() } else { at };
+        let at = if short && at.is_gpr() { at.full_register32() } else { at };
         Some((es, is, shape(i).0 / es.max(is), MemoryOperand::new(base, at, i.memory_index_scale(), d, if short { 4 } else { 8 }, false, i.segment_prefix())))
     }
     /// The index vector to `BUF`, then element `j`'s index into a general register.
@@ -969,14 +973,52 @@ impl Gen<'_> {
     /// was, and the model, which then executes the whole instruction, stores the same values again up to the same fault.
     fn scatter(&mut self, i: &Instruction) -> R {
         use Code::*; let Some((es, is, n, _)) = self.elements(i, Register::RAX) else { return Ok(false) };
-        let t = self.take(i, 1)?[0]; let [m, j, a, v] = [self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]; let (_, _, _, to) = self.elements(i, a).unwrap();
+        // rcx first: it is the only register a branch can test without the flags
+        let t = self.take(i, 1)?[0]; let all = self.gpr_rcx(i)?; let [m, j, a, v] = [self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]; let (_, _, _, to) = self.elements(i, a).unwrap();
         self.save_indices(i, is, n, t)?; let src = i.op1_register().number(); for h in 0..(n * es).div_ceil(32) { let s: Src = if src < 16 && h == 0 { y(src).into() } else { gs(half(src, h)).into() }; self.ld(t, s)?; self.st(gs(BUF + 64 + 32 * h as i64), t)? }
+        // saved before the branch: recovery from a fault restores them on either path
         self.save_flags()?;
-        self.selected(i, n, m, j, |g| { g.index_into(a, j, is)?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF + 64, 8, false, Register::GS);
-            if es == 8 { g.i(Instruction::with2(Mov_r64_rm64, v, from))?; g.i(Instruction::with2(Mov_rm64_r64, to, v)) } else { g.i(Instruction::with2(Mov_r32_rm32, v.full_register32(), from))?; g.i(Instruction::with2(Mov_rm32_r32, to, v.full_register32())) } })?;
-        self.clear_mask(i)?; self.restore_flags()?; Ok(true)
+        let store = |g: &mut Self, from: MemoryOperand| -> E { if es == 8 { g.i(Instruction::with2(Mov_r64_rm64, v, from))?; g.i(Instruction::with2(Mov_rm64_r64, to, v)) } else { g.i(Instruction::with2(Mov_r32_rm32, v.full_register32(), from))?; g.i(Instruction::with2(Mov_rm32_r32, to, v.full_register32())) } };
+        let (mut some, mut end) = (self.a.create_label(), self.a.create_label());
+        if let Some(c) = all {
+            // c = 0 if the low n bits of the mask are all set
+            let mut fast = self.a.create_label(); self.i(Instruction::with2(Mov_r64_rm64, c, kslot(i)))?; self.i(Instruction::with1(Not_rm64, c))?; self.i(Instruction::with2(Mov_r32_imm32, v.full_register32(), 64 - n as u32))?; self.i(Instruction::with3(VEX_Shlx_r64_rm64_r64, c, c, v))?;
+            self.a.jrcxz(fast)?; self.a.jmp(some)?; self.a.set_label(&mut fast)?;
+            for e in 0..n as i64 { let at = gs(BUF + is as i64 * e); self.i(if is == 8 { Instruction::with2(Mov_r64_rm64, a, at) } else { Instruction::with2(Movsxd_r64_rm32, a, at) })?; store(self, gs(BUF + 64 + es as i64 * e))? }
+            self.clear_mask(i)?; self.a.jmp(end)?;
+        }
+        self.a.set_label(&mut some)?; self.a.nop()?;
+        self.selected(i, n, m, j, |g| { g.index_into(a, j, is)?; store(g, MemoryOperand::new(Register::None, j, es as u32, BUF + 64, 8, false, Register::GS)) })?;
+        self.clear_mask(i)?; self.restore_flags()?; self.a.set_label(&mut end)?; self.a.nop()?; Ok(true)
     }
-    /// The gathers `lower1` leaves, those of fewer than four elements: all elements are read before the destination or the mask changes.
+    /// Gathers, with the AVX2 instructions where there are four elements or more: they take the mask as a vector, and nothing has to go
+    /// through memory on the way. Everything is loaded before the destination or the mask changes.
+    fn gathers(&mut self, i: &Instruction) -> R {
+        use Code::*; let Some((es, is, n, _)) = self.elements(i, Register::XMM0) else { return Ok(false) }; if n < 4 { return self.gather_one_by_one(i) }
+        let (d, ix, k) = (i.op0_register().number(), i.memory_index().number(), kslot(i));
+        // elements per AVX2 instruction, and the bytes of values and of indices it takes
+        let step = if es == 4 && is == 4 && n >= 8 { 8 } else { 4 }; let (values, indices) = (step * es, step * is);
+        let c = match (es, is, step) { (4, 4, 4) => VEX_Vpgatherdd_xmm_vm32x_xmm, (4, 4, _) => VEX_Vpgatherdd_ymm_vm32y_ymm, (8, 4, _) => VEX_Vpgatherdq_ymm_vm32x_ymm, (4, ..) => VEX_Vpgatherqd_xmm_vm64y_xmm, _ => VEX_Vpgatherqq_ymm_vm64y_ymm };
+        let t = self.take(i, 5)?; let (index, mask, out, part) = (t[0], t[1], [t[2], t[3]], t[4]);
+        for s in 0..n / step {
+            // the indices and the old values of these elements: a half register, or one lane of it
+            for (register, size, into) in [(ix, indices, index), (d, values, out[s])] {
+                let at = s * size; let (h, lane) = (at / 32, at % 32 / 16); let from: Src = if register < 16 && h == 0 { y(register).into() } else { gs(half(register, h)).into() };
+                if lane == 0 { self.ld(into, from)? } else { self.ld(part, from)?; self.i(Instruction::with3(VEX_Vextracti128_xmmm128_ymm_imm8, x(into.number()), part, 1u32))? }
+            }
+            let bit = self.pool.at(if es == 4 { c32(|j| 1 << (j + s * step)) } else { c64(|j| 1 << (j + s * step)) }); let (broadcast, equal) = if es == 4 { (VEX_Vpbroadcastd_ymm_xmmm32, VEX_Vpcmpeqd_ymm_ymm_ymmm256) } else { (VEX_Vpbroadcastq_ymm_xmmm64, VEX_Vpcmpeqq_ymm_ymm_ymmm256) };
+            self.i(Instruction::with2(broadcast, mask, k))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, mask, mask, rip(bit))?; self.i3(equal, mask, mask, rip(bit))?;
+            let wide = |r: Register, bytes: usize| if bytes <= 16 { x(r.number()) } else { r }; let (_, _, _, from) = self.elements(i, wide(index, indices)).unwrap();
+            self.i(Instruction::with3(c, wide(out[s], values), from, wide(mask, values)))?;
+        }
+        // nothing can fault any more. Lanes are joined into halves; what is above the elements is zero
+        if values == 16 { if n / step == 2 { self.i(Instruction::with4(VEX_Vinserti128_ymm_ymm_xmmm128_imm8, out[0], out[0], x(out[1].number()), 1u32))? } else { self.low128(out[0])? } }
+        // A faulting gather has written part of its destination already, which `opt` does not know: it would remove a plain copy and let the
+        // gather write the program's register. So the result is copied with an instruction that it does not take for a copy.
+        for h in 0..(n * es).div_ceil(32) { self.i(Instruction::with4(VEX_Vpblendd_ymm_ymm_ymmm256_imm8, part, out[h], out[h], 0u32))?; if d < 16 && h == 0 { self.ld(y(d), part)? } else { self.st(gs(half(d, h)), part)? } }
+        self.clear_mask(i)?; Ok(true)
+    }
+    /// Gathers of fewer than four elements: all elements are read before the destination or the mask changes.
     fn gather_one_by_one(&mut self, i: &Instruction) -> R {
         use Code::*; let Some((es, is, n, _)) = self.elements(i, Register::RAX) else { return Ok(false) };
         let t = self.take(i, 1)?[0]; let [m, j, a, v] = [self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]; let (_, _, _, from) = self.elements(i, a).unwrap(); let d = i.op0_register().number(); let halves = (n * es).div_ceil(32);
