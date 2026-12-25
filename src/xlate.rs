@@ -9,7 +9,7 @@
 //! it exact for every VEX write in the function. For VEX writes in untranslated code, `LOW[n]` remembers the lower half at the moment
 //! control left translated code; if it has changed since, the upper half was cleared.
 use crate::needs_avx512;
-use iced_x86::code_asm::{eax, rsp, CodeAssembler, CodeLabel};
+use iced_x86::code_asm::{eax, ptr, rax, rsp, CodeAssembler, CodeLabel};
 use iced_x86::{BlockEncoderOptions, Code, FlowControl, IcedError, Instruction, InstructionInfoFactory, MemoryOperand, Mnemonic, OpAccess, OpKind, Register};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -24,7 +24,19 @@ pub mod area {
     pub const GPR: i64 = 2624;
     pub const V: i64 = 2752; // 32 bytes
     pub const BUF: i64 = 2816; // 192 bytes for work that needs memory
-    pub const SIZE: usize = 4096;
+    // Used while the software model runs inside the program, see `soft`.
+    pub const S_GPR: i64 = 3072;
+    pub const S_FLAGS: i64 = 3200;
+    pub const S_MXCSR: i64 = 3208;
+    pub const S_RAX: i64 = 3216;
+    pub const S_RET: i64 = 3224;
+    pub const S_REC: i64 = 3232;
+    pub const S_SELF: i64 = 3240; // address of this area
+    pub const S_FN: i64 = 3248; // address of `soft::transplant_soft_entry`
+    pub const S_YMM: i64 = 3264;
+    /// The part of an area that holds state; the rest is a stack.
+    pub const STATE: usize = 4096;
+    pub const SIZE: usize = 32768;
     pub const USED: usize = 2784;
     /// The contents of an area for a given state: every slot exact and marked valid (code entered in the middle of a function may rely on
     /// a byte it set earlier being 1), scratch slots holding the current lower halves.
@@ -110,10 +122,11 @@ struct Fx { /// zmm registers whose bits 256.. are read
     sse: u32 }
 
 struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the function never touches, used as scratch throughout
-    free: Vec<usize>, tmp: Vec<usize>, spilled: Vec<usize>, gp: Vec<Register>, log: (Vec<u8>, Vec<u8>) }
+    free: Vec<usize>, tmp: Vec<usize>, spilled: Vec<usize>, gp: Vec<Register>, log: (Vec<u8>, Vec<u8>), /// may the model run inside the program, and what it is to run
+    soft: bool, recs: Vec<(CodeLabel, Vec<u8>)> }
 
 pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> {
-    let _ = &dispatch; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
+    let mut recs: Vec<(CodeLabel, Vec<u8>)> = vec![]; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
     let mut used = 0u32; let mut fx = vec![Fx::default(); n];
     for (j, i) in ins.iter().enumerate() {
         let vz = matches!(i.mnemonic(), Mnemonic::Vzeroupper | Mnemonic::Vzeroall); if vz { fx[j].clr = 0xffff; if i.mnemonic() == Mnemonic::Vzeroall { used |= 0xffff } continue }
@@ -140,7 +153,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
             if (a, b) != (k1[j], k0[j]) { (k1[j], k0[j]) = (a, b); ch = true } } } }
     let written = fx.iter().fold(0, |a, f| a | f.wr | f.sse) & 0xffff;
 
-    let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) };
+    let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]), soft: dispatch(entry), recs: vec![] };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
     let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     // Function entry: save scratch registers, bring live upper halves up to date.
@@ -151,7 +164,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
                 if !needs_avx512(i.code()) { g.a.add_instruction(*i)? } else {
-                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(written)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
+                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; if dispatch(i.ip()) && crate::soft::covers(i) { recs.push(g.call_soft(i)?) } else { g.a.add_instruction(*i)? } g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(written)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
                 }
                 g.valid(f.wr & !k1[j], 1)?; g.valid(f.clr & !k0[j], 0)?; g.zero_slots(f.clr & live_out[j])?;
             }
@@ -165,13 +178,14 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         let falls = !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let after = (written | f.wr) & !f.clr; g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? }
     }
     g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.lows(m)?; g.restore_free()?; g.a.jmp(t)? }
+    recs.append(&mut g.recs); for (mut l, b) in recs { g.a.set_label(&mut l)?; g.a.db(&b)? }
     let r = g.a.assemble_options(at, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; for (ip, l) in &marks { let a = r.label_ip(l)?; out.map.insert(*ip, a); } out.entry = r.label_ip(&start)?;
     let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, free: freev.clone(), next: end }); } out.code = r.inner.code_buffer; Ok(out)
 }
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
 pub fn side_entry(free: &[usize], live: u32, valid: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
-    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) }; g.save_free()?; g.guard(live | valid, None)?; g.valid(valid, 1)?; g.a.jmp(target)?; g.a.assemble(at)
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]), soft: false, recs: vec![] }; g.save_free()?; g.guard(live | valid, None)?; g.valid(valid, 1)?; g.a.jmp(target)?; g.a.assemble(at)
 }
 
 impl Gen<'_> {
@@ -200,6 +214,11 @@ impl Gen<'_> {
             self.a.set_label(&mut zero)?; self.zero_slots(1 << n)?; self.valid(1 << n, 0)?; self.a.set_label(&mut ok)?; self.a.nop()?; }
         if own.is_none() { self.ld(y(t), gs(SPILL + 32 * t as i64))? }
         self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))
+    }
+    /// Hand one instruction to the software model without leaving the program. No stack is used here: the function may have a red zone.
+    fn call_soft(&mut self, i: &Instruction) -> Result<(CodeLabel, Vec<u8>), IcedError> {
+        let rec = self.a.create_label(); let mut after = self.a.create_label(); self.i(Instruction::with2(Code::Mov_rm64_r64, gs(S_RAX), Register::RAX))?; self.a.lea(rax, ptr(after))?; self.i(Instruction::with2(Code::Mov_rm64_r64, gs(S_RET), Register::RAX))?; self.a.lea(rax, ptr(rec))?; self.i(Instruction::with1(Code::Jmp_rm64, gs(S_FN)))?; self.a.set_label(&mut after)?; self.a.nop()?;
+        Ok((rec, crate::soft::Record { ins: *i, shape: crate::interp::Shape::of(i) }.bytes()))
     }
     fn jcc(&mut self, i: &Instruction, l: CodeLabel) -> E {
         use iced_x86::ConditionCode as C; let a = &mut self.a;
@@ -416,7 +435,7 @@ impl Gen<'_> {
                     for q in 0..2i64 { self.i(Instruction::with2(VEX_Vpmovsxdq_ymm_xmmm128, t[2], gs(BUF + 32 + 16 * q)))?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, t[2], t[2], rip(bias))?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[2], t[2], 52u32))?; self.i(Instruction::with2(VEX_Vcvtps2pd_ymm_xmmm128, t[3], gs(BUF + 16 * q)))?; self.i3(VEX_Vmulpd_ymm_ymm_ymmm256, t[2], t[2], t[3])?; self.i(Instruction::with2(VEX_Vcvtpd2ps_xmm_ymmm256, x(t[2].number()), t[2]))?; self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, gs(BUF + 64 + 32 * h as i64 + 16 * q), x(t[2].number())))? } }
                 self.round_out(rc)?;
                 for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if small { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } self.hold(i, h, t[0], 4, t[1])? }
-                self.a.jmp(end)?; self.a.set_label(&mut slow)?; self.a.nop()?; let keep = (self.spilled.clone(), self.gp.clone()); self.unborrow()?; self.restore_free()?; self.a.add_instruction(*i)?; self.save_free()?; self.reborrow(&keep)?; self.a.set_label(&mut end)?; self.a.nop()?; Ok(true)
+                self.a.jmp(end)?; self.a.set_label(&mut slow)?; self.a.nop()?; let keep = (self.spilled.clone(), self.gp.clone()); self.unborrow()?; self.restore_free()?; if self.soft && crate::soft::covers(i) { let r = self.call_soft(i)?; self.recs.push(r) } else { self.a.add_instruction(*i)? } self.save_free()?; self.reborrow(&keep)?; self.a.set_label(&mut end)?; self.a.nop()?; Ok(true)
             }
             Vmovhlps | Vmovlhps => {
                 let t = self.take(i, 3)?; let a = self.reg(i, 1, 0, t[0])?; let b = self.reg(i, 2, 0, t[1])?; let c = if m == Vmovhlps { Code::VEX_Vmovhlps_xmm_xmm_xmm } else { Code::VEX_Vmovlhps_xmm_xmm_xmm };

@@ -58,7 +58,7 @@ extern "C" fn on_signal(sig: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void)
         let m = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext;
         if sig == libc::SIGALRM { TICKS += 1; if TICKS < 5 || !GUEST { return } }
         if !GUEST { let s = format!("seqtest: signal {sig} outside guest code, program seed {} index {}\n", NOW.0, NOW.1); libc::write(2, s.as_ptr() as _, s.len()); libc::_exit(3) }
-        GUEST = false; (*(&raw mut CTX)).0.copy_from_slice(&m.gregs[..23]); std::ptr::copy_nonoverlapping(m.fpregs as *const u8, (&raw mut CTX.1) as *mut u8, 832);
+        GUEST = false; (*(&raw mut CTX)).0.copy_from_slice(&m.gregs[..23]); std::ptr::copy_nonoverlapping(*((&raw const *m as *const u8).add(23 * 8) as *const *const u8), (&raw mut CTX.1) as *mut u8, 832);
         m.gregs[libc::REG_RIP as usize] = seq_out as *const () as i64; m.gregs[libc::REG_RSP as usize] = SQ_RSP as i64; m.gregs[libc::REG_RAX as usize] = sig as i64; m.gregs[libc::REG_EFL as usize] = 0x202;
     }
 }

@@ -215,9 +215,9 @@ fn arith(m: iced_x86::Mnemonic) -> Option<(Twin, u32)> {
 
 pub fn step(x: &mut Ctx) -> R {
     if !x.evex() { return Ok(false) }
-    let (vl, mx, all, m, oc) = (x.vl, x.mxcsr, !0u64, x.i.mnemonic(), x.i.code().op_code());
+    let (vl, mx, all, m) = (x.vl, x.mxcsr, !0u64, x.i.mnemonic());
     // Shape shared by the families whose source and destination have the same element type.
-    let f = if matches!(oc.memory_size().element_type(), MemorySize::Float64) { D } else { S }; let es = f.es(); let scalar = oc.is_lig(); let (len, n) = if scalar { (es, 1) } else { (vl, vl / es) };
+    let f = if x.shape.double { D } else { S }; let es = f.es(); let scalar = x.shape.scalar; let (len, n) = if scalar { (es, 1) } else { (vl, vl / es) };
     let imm = if x.i.op_kind(x.i.op_count() - 1) == OpKind::Immediate8 { x.imm() } else { 0 }; let last = x.i.op_count() - 1 - (x.i.op_kind(x.i.op_count() - 1) == OpKind::Immediate8) as u32;
     match m {
         // float to integer: source format, integer width, signed, truncating

@@ -21,21 +21,33 @@ pub struct Ctx<'a> {
     pub mask: u64,
     /// Rounding mode in effect (0 nearest, 1 down, 2 up, 3 toward zero) and the flush/denormal bits, as an MXCSR value with all exceptions masked.
     pub mxcsr: u32,
+    pub shape: Shape,
 }
 
 /// `Ok(true)`: executed. `Ok(false)`: this form is not modelled; nothing was changed.
 pub type R = Result<bool, Fault>;
 
 /// Execute one instruction on `c`. The caller advances the instruction pointer.
-pub fn step(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem) -> R {
-    let vl = { let o = i.code().op_code(); if o.is_lig() { 16 } else { 16usize << o.l() } };
+pub fn step(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem) -> R { step_shaped(c, i, m, Shape::of(i)) }
+
+/// Properties of an instruction form that need a table lookup. Kept apart so that code running inside another process, where tables that
+/// are built on first use are out of bounds, can be handed them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Shape { /// vector length in bytes, 16 for scalar forms
+    pub vl: u8, pub scalar: bool, /// elements in memory are doubles
+    pub double: bool }
+impl Shape { pub fn of(i: &Instruction) -> Shape { let o = i.code().op_code(); let scalar = o.is_lig(); Shape { vl: if scalar { 16 } else { 16 << o.l() }, scalar, double: matches!(o.memory_size().element_type(), iced_x86::MemorySize::Float64) } } }
+
+pub fn step_shaped(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem, shape: Shape) -> R {
+    let vl = shape.vl as usize;
     let mask = if i.op_mask() == Register::None { !0 } else { c.k[i.op_mask().number()] };
     let mut mxcsr = (c.mxcsr & 0xe040) | 0x1f80;
     match i.rounding_control() {
         RoundingControl::None => {}
         rc => mxcsr = (mxcsr & !0x6000) | match rc { RoundingControl::RoundToNearest => 0, RoundingControl::RoundDown => 0x2000, RoundingControl::RoundUp => 0x4000, _ => 0x6000 },
     }
-    let mut x = Ctx { c, i, m, vl, mask, mxcsr };
+    let mut x = Ctx { c, i, m, vl, mask, mxcsr, shape };
     // Embedded rounding is only encodable on 512-bit and scalar forms; the length bits then hold the rounding mode.
     if int::step(&mut x)? { return Ok(true); }
     fp::step(&mut x)

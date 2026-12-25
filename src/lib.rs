@@ -2,6 +2,7 @@
 pub mod criu;
 pub mod elf;
 pub mod interp;
+pub mod soft;
 pub mod state;
 pub mod trace;
 pub mod xlate;
