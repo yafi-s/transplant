@@ -204,8 +204,8 @@ see, for reasons we checked one by one.
 die during a translation, use hundreds of threads. \ArriveFailed{} of them were seen to fail on a version before their fix; the others are kept although we could not make them fail.
 
 \paragraph{What random tests missed.} Most of the serious bugs. Return addresses that unwinders do not know were found by thinking; wrong exception flags, by asking
-what NumPy reads; a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Three rounds of
-adversarial review found more than forty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
+what NumPy reads; a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Four rounds of
+adversarial review, in which a reviewer had to show each fault with a program, found more than fifty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
 children born while their parent's code was being changed.
 The last evaluation run before this version killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
 tests check the state we thought of comparing.

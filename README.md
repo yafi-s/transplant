@@ -25,7 +25,8 @@ tool maps itself into the program it helps. The CPU needs AVX2, FMA and BMI2.
    (upper halves of `zmm0-15`, `zmm16-31`, `k0-7`) live in memory, one area per thread. Loops keep the busiest of them in spare registers.
 3. **Model.** What has no translation is executed by a software model that is mapped into the program itself.
 4. **Stay out of the way.** Calls run in the original code, so return addresses are genuine and exceptions, stack traces and garbage
-   collectors work. Signals, page faults in the middle of an instruction, threads and `fork` are handled.
+   collectors work. A signal handler sees the program's own address and registers, wherever the program was interrupted. Page faults in the middle of
+   an instruction, threads, `fork`, `execve` and libraries that come and go are handled.
 5. **Remember.** Translations are kept next to the snapshot. The next wake has them in place before the program runs.
 
 The hard part is one rule: on a CPU with AVX-512, an ordinary AVX instruction also *clears* the upper half of its register. On the new CPU it cannot,
@@ -63,13 +64,14 @@ All runs are on GitHub's free machines and can be repeated from the workflows. T
 
 - The software model against real hardware: 1,532 instruction forms, at least 2,000 random cases each, on six server CPUs from AMD and Intel. Values are
   identical. Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
-- Each translation against the model: 1,191 forms, on any CPU.
-- Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. It
-  tests the translator, not the supervisor. Earlier versions passed 1.1 million programs; it found two faults in the newest part, and the long run after their
-  repair has not been looked at yet. Every failure it ever found is replayed first.
-- Deliberate bugs (`tools/mutants.py`): does `seqtest` notice them?
-- What random programs cannot see has tests of its own (`tests/c`, `tests/arrive.sh`): C++ exceptions, signal handlers, first calls into libraries, cold parts of
-  functions, `vfork`, code that changes, libraries that replace each other, hundreds of threads.
+- Each translation against the model, on any CPU.
+- Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. More than a million
+  without a difference in the last complete run ([51788724305](https://github.com/yafi-s/transplant/actions/runs/51788724305), bcd32bc). In one of six the
+  test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too.
+- 157 deliberate bugs in the translator (`tools/mutants.py`): 141 were caught, the other 16 have no visible effect, each for a reason that is written down
+  ([tests/MUTANTS.md](tests/MUTANTS.md)).
+- What random programs cannot see has 72 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
+  translation, threads that end, code that changes, libraries that replace each other. 68 of them were seen to fail on a version before their fix.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; and for
 some hours the tool silently used the wrong vendor's table. Each of these is now a test.
@@ -79,8 +81,8 @@ some hours the tool silently used the wrong vendor's table. Each of these is now
 - This CPU does not clear the upper half of a 512-bit register when an ordinary instruction writes the lower one. Inside translated functions the tool keeps
   track of that exactly. In other code it sees it only if the lower half has changed; if not, the program goes on with a wrong upper half and no message.
 - Instructions outside AVX-512 that the new CPU lacks end the program, except `serialize`. So does AMX.
-- Not handled: AVX512-FP16, AMX, programs that use the `gs` register, what a signal handler reads from the saved AVX-512 state, libraries loaded after
-  waking (for the vendor tables only), Node.js with `io_uring` (CRIU cannot freeze it).
+- Not handled: AVX512-FP16, AMX, programs that use the `gs` register, what a signal handler reads from the saved AVX-512 state, Node.js with `io_uring` (CRIU cannot
+  freeze it), a program that may not map any more memory. A signal with a handler costs about 130 µs, so a timer much faster than 3 kHz leaves no time for the program.
 - Code without unwind information or symbols is followed from where it is entered. `rcpps` in such code is not found; the tool counts the places it left alone.
 - It needs root, because CRIU does, and it stays attached to the program.
 
