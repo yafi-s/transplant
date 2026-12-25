@@ -3,11 +3,11 @@
 //! transplant inspect DIR                show the AVX-512 state a snapshot holds
 use std::path::PathBuf;
 use std::process::{exit, Command};
-use transplant::{criu, trace::*};
+use transplant::{approx, criu, trace::*};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); let verbose = std::env::var_os("TRANSPLANT_STATS").is_some();
-    Tracer::stop_on_signals(); let r = match a.first().map(|s| s.as_str()) { Some("run") => run(&a[1..], verbose), Some("wake") => wake(&a[1..], verbose), Some("inspect") => inspect(&a[1..]), _ => { eprintln!("usage: transplant run -- PROG ARGS... | wake DIR [-- CRIU ARGS...] | inspect DIR"); exit(2) } };
+    std::thread::spawn(transplant::xlate::warm); Tracer::stop_on_signals(); let r = match a.first().map(|s| s.as_str()) { Some("run") => run(&a[1..], verbose), Some("wake") => wake(&a[1..], verbose), Some("inspect") => inspect(&a[1..]), _ => { eprintln!("usage: transplant run -- PROG ARGS... | wake DIR [-- CRIU ARGS...] | inspect DIR"); exit(2) } };
     match r { Ok(c) => exit(c), Err(e) => { eprintln!("transplant: {e}"); exit(1) } }
 }
 fn report(t: &Tracer, v: bool) { if let Some(p) = &t.stats.profile { let n: u64 = p.values().sum(); let j: u64 = p.iter().filter(|x| x.0 .1).map(|x| x.1).sum(); eprintln!("transplant: {n} samples, {j} in translated code"); let mut f: Vec<_> = p.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); for ((a, t), n) in f.iter().take(40) { eprintln!("  {n:>7} {} {a:#x}", if *t { "translated from" } else { "native" }) } } if v { let s = &t.stats; eprintln!("transplant: {} traps, {} instructions executed, {} upper halves cleared, {} ambiguous, {} rewound", s.traps, s.executed, s.cleared, s.ambiguous, s.rewound); eprintln!("transplant: events {:?}", s.events.iter().map(|(k, (n, t))| format!("{k}: {n} x {:.0} us", t / *n as f64)).collect::<Vec<_>>()); let mut f: Vec<_> = s.by_form.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); eprintln!("transplant: {} functions translated; instructions left to software in them: {:?}", s.functions, s.slow_forms); for (k, n) in f.iter().take(60) { eprintln!("  {n:>10} {k}") } } }
@@ -27,6 +27,8 @@ fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
     for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
+    // TRANSPLANT_SOURCE: whose approximate instructions to reproduce, if not those of the CPU named in the images.
+    let v = match std::env::var("TRANSPLANT_SOURCE").as_deref() { Ok("intel") => approx::INTEL, Ok("amd") => approx::AMD, Ok(_) => 0, Err(_) => criu::vendor(&dir) }; if v != 0 { approx::expect(v) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
     for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
     t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }

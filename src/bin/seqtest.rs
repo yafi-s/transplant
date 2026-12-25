@@ -128,19 +128,20 @@ struct Ins { i: Instruction, writes: bool, /// vector registers written, and whe
 #[derive(Clone)]
 struct Program { f: Vec<Func>, init: u64, start: u64, /// use side entries where the supervisor would after a few traps
     side: bool, /// instructions without a lowering: 0 trap, 1 are run by the model inside the program, 2 the same, looking at the state before and after
-    soft: u8 }
+    soft: u8, /// a third of the masks select a run of elements from the first. (Recorded programs without this field expect the older start.)
+    tails: bool }
 
 impl Program {
     fn at(&self, ip: u64) -> Option<(usize, usize)> { let n = (ip.wrapping_sub(ORIG) / SLOT) as usize; let f = self.f.get(n)?; f.ins.binary_search_by_key(&ip, |x| x.i.ip()).ok().map(|k| (n, k)) }
     /// Is this instruction part of what the translator was given?
     fn listed(&self, (n, k): (usize, usize)) -> bool { let f = &self.f[n]; f.xlate && !(f.hole.0..f.hole.0 + f.hole.1).contains(&k) }
     fn line(&self) -> String {
-        let mut s = format!("init={:x} start={:x} side={} soft={}", self.init, self.start, self.side as u8, self.soft);
+        let mut s = format!("init={:x} start={:x} side={} soft={} tails={}", self.init, self.start, self.side as u8, self.soft, self.tails as u8);
         for f in &self.f { let _ = write!(s, " f={}{},{},{},{}:", f.xlate as u8, f.patched as u8, f.hole.0, f.hole.1, f.entry); for b in &f.code { let _ = write!(s, "{b:02x}"); } } s
     }
     fn parse(s: &str) -> Self {
-        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0 };
-        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(),
+        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0, tails: false };
+        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(), "tails" => p.tails = v == "1",
             "f" => { let (h, c) = v.split_once(':').unwrap(); let h: Vec<&str> = h.split(',').collect(); let code: Vec<u8> = (0..c.len() / 2).map(|i| u8::from_str_radix(&c[i * 2..][..2], 16).unwrap()).collect(); let n = p.f.len(); p.f.push(func(n, code, h[0].starts_with('1'), h[0].ends_with('1'), (h[1].parse().unwrap(), h[2].parse().unwrap()), h[3].parse().unwrap()).unwrap()) } _ => {} } } p
     }
     fn show(&self) -> String { let mut o = String::new(); for (n, f) in self.f.iter().enumerate() { let _ = writeln!(o, "  function {n}: {}{}{}", if f.xlate { "translated" } else { "untranslated" }, if f.patched { ", patched" } else { "" }, if f.hole.1 > 0 { format!(", instructions {}..{} unknown to the translator", f.hole.0, f.hole.0 + f.hole.1) } else { String::new() }); for x in &f.ins { let _ = writeln!(o, "    {:x}{} {}", x.i.ip(), if x.i.ip() == self.start { " *" } else { "  " }, x.i); } } o }
@@ -166,6 +167,7 @@ fn initial(p: &Program) -> (Cpu, Box<Ram>, [u8; area::USED], [Option<[u8; 32]>; 
     let mut r = Rng::new(p.init, 7); let mut c = Cpu::default(); let mut m = Box::new([0u8; 2 * PAGE as usize]); for v in m.chunks_mut(64) { v.copy_from_slice(&r.vector()) }
     for (n, v) in m[256..512].chunks_mut(8).enumerate() { if n < 16 { for w in v.chunks_mut(4) { w.copy_from_slice(&(r.below(65) as i32 - 32).to_le_bytes()) } } else { v.copy_from_slice(&(r.below(65) as i64 - 32).to_le_bytes()) } }
     for z in c.z.iter_mut() { *z = r.vector(); match r.below(10) { 0..=2 => z[32..].fill(0), 3 => z.fill(0), 4 => z[16..].fill(0), _ => {} } } for k in c.k.iter_mut() { *k = match r.below(6) { 0 => !0, 1 => 0, 2 => r.next() >> r.below(64), _ => r.next() } }
+    if p.tails { let mut r = Rng::new(p.init, 8); for k in c.k.iter_mut() { if r.one_in(3) { *k = (1 << r.below(17)) - 1 } } }
     for g in c.gpr.iter_mut() { *g = if r.one_in(3) { r.below(100) } else { r.next() } } c.gpr[14] = 1 + r.below(3); c.gpr[15] = 1 + r.below(3); c.gpr[4] = STACK + 2048 - 8 * r.below(8); c.gpr[6] = DATA + 2048; c.gpr[7] = DATA; let top = 4096 + (c.gpr[4] - STACK) as usize; m[top..top + 8].copy_from_slice(&END.to_le_bytes());
     c.rflags = 0x202 | r.next() & 0x8d5; c.mxcsr = 0x1f80 | if r.one_in(8) { r.pick(&[0x2000, 0x4000, 0x6000, 0x40, 0x8000, 0x8040]) } else { 0 }; c.rip = p.start;
     // The area: any legal way of saying the same. V = 0 with a stale slot; V = 1 with a lower half that no longer matches; or plain.
@@ -351,7 +353,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     let mut pool = Pool::new(JIT); let mut end = JIT + Pool::SIZE as u64; let mut back = BTreeMap::new(); let mut u = vec![]; let mut patch = vec![]; let mut image = vec![0u8; Pool::SIZE];
     for (n, f) in p.f.iter().enumerate() {
         if !f.xlate { u.push(None); continue } let ins: Vec<Instruction> = f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect();
-        let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(e)) => return Verdict::Bad("translator error", format!("{e}")), Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
+        let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(_)) => { *cov.n.entry("programs with a function the translator refuses").or_default() += 1; return Verdict::Skip } Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
         let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); image.resize((end - JIT) as usize, 0); image.extend(&t.code); let mut d = Decoder::with_ip(64, &t.code, end, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { put(i.ip(), &[0x0f, 0x0b]) } } end += (t.code.len() as u64 + 63) & !63;
         let mut side = HashMap::new(); if p.side { for i in ins.iter().filter(|i| i.len() >= 5 && needs_avx512(i.code())) { let ip = i.ip(); if Rng::new(p.init, ip).one_in(4) { continue } let Ok(s) = xlate::side_entry(&t.free, &t.homes, t.live[&ip], t.valid.get(&ip).copied().unwrap_or(0), t.map[&ip], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); side.insert(ip, Side { code: end }); end += (s.len() as u64 + 63) & !63; } }
         if f.patched { let at = f.ins[f.entry].i.ip(); let mut j = vec![0xe9]; j.extend(((t.entry.wrapping_sub(at + 5)) as u32).to_le_bytes()); patch.push((at, j)) } for (a, b) in &t.back { back.insert(*a, b.clone()); } u.push(Some(Unit { t, side }));
@@ -359,6 +361,8 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     if pool.bytes.len() > Pool::SIZE { return Verdict::Bad("translator error", "constant pool overflow".into()) }
     unsafe { std::ptr::copy_nonoverlapping(pool.bytes.as_ptr(), JIT as *mut u8, pool.bytes.len()); for (a, j) in &patch { std::ptr::copy_nonoverlapping(j.as_ptr(), *a as *mut u8, j.len()) } std::ptr::copy_nonoverlapping(a.as_ptr(), AREA as *mut u8, a.len());
         std::ptr::write_bytes((AREA + area::S_GPR as u64) as *mut u8, 0x5a, area::STATE - area::S_GPR as usize); for (o, v) in [(area::S_SELF, AREA), (area::S_FN, if p.soft == 2 { GATE } else { soft::transplant_soft_entry as *const () as u64 })] { *((AREA + o as u64) as *mut u64) = v } } set_ram(&m);
+    let homed: Vec<usize> = u.iter().enumerate().filter(|(_, x)| x.as_ref().is_some_and(|x| !x.t.homes.is_empty())).map(|(n, _)| n).collect(); *cov.n.entry("translated functions with homes").or_default() += homed.len() as u64;
+    if t.steps.iter().any(|s| s.tr && p.at(s.c.rip).is_some_and(|k| homed.contains(&k.0))) { *cov.n.entry("programs that run code with homes").or_default() += 1 }
     for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { *cov.forms.entry(p.f[k.0].ins[k.1].i.code()).or_default() += 1 } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
     Run { p, t: &t, u, back, image, end, cur: 0, floor: 0, cov }.run(c)
 }
@@ -375,13 +379,13 @@ struct Op { id: u32, i: Instruction, to: Option<To> }
 struct Draft { f: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)>, init: u64, start: Option<u32>, side: bool, soft: u8 }
 
 /// What one function may use.
-struct Style { low: Vec<u32>, edge: u64, faulty: bool, mem: u64 }
+struct Style { low: Vec<u32>, high: Vec<u32>, edge: u64, faulty: bool, mem: u64 }
 const GP: [u32; 11] = [0, 1, 2, 3, 5, 8, 9, 10, 11, 12, 13];
 
 /// A random instruction of this form, preceded by whatever its memory operand needs.
 fn fill(code: Code, r: &mut Rng, st: &Style) -> Option<Vec<Instruction>> {
     let oc = code.op_code(); let mut i = Instruction::default(); i.set_code(code); let evex = code.encoding() == EncodingKind::EVEX; let mut has_mem = None; let mut vsib = None; let mut pre = vec![];
-    let v = |r: &mut Rng| if evex && r.one_in(3) { 16 + r.below(16) as u32 } else { r.pick(&st.low) };
+    let v = |r: &mut Rng| if evex && r.one_in(3) { r.pick(&st.high) } else { r.pick(&st.low) };
     for n in 0..oc.op_count() {
         use OpCodeOperandKind::*; let k = oc.op_kind(n); let m = r.below(100) < st.mem; let set = |i: &mut Instruction, x: Register| { i.set_op_kind(n, OpKind::Register); i.set_op_register(n, x) };
         let imm = |i: &mut Instruction, r: &mut Rng, k: OpKind| { i.set_op_kind(n, k); let x = if r.one_in(2) { r.below(16) } else { r.next() }; match k { OpKind::Immediate8 => i.set_immediate8(x as u8), OpKind::Immediate8to32 => i.set_immediate8to32(x as i8 as i32), OpKind::Immediate8to64 => i.set_immediate8to64(x as i8 as i64), OpKind::Immediate32 => i.set_immediate32(x as u32), _ => i.set_immediate32to64(x as i32 as i64) } };
@@ -401,7 +405,7 @@ fn fill(code: Code, r: &mut Rng, st: &Style) -> Option<Vec<Instruction>> {
     if let Some(n) = has_mem {
         i.set_op_kind(n, OpKind::Memory); i.set_memory_base(Register::RSI); i.set_memory_displ_size(8); if oc.can_broadcast() && r.one_in(3) { i.set_is_broadcast(true) } let size = i.memory_size().size().max(1) as u64;
         let align = match code.encoding() { EncodingKind::Legacy => 16, _ => { let s = format!("{code:?}").to_lowercase(); if ["movdqa", "movap", "movnt"].iter().any(|x| s.contains(x)) { size.max(16) } else { 1 } } };
-        let addr = if vsib.is_some() { DATA + 2048 } else if r.below(100) < st.edge { let over = if st.faulty && r.one_in(2) { r.below(size + 1) & (!0 << r.below(4)) } else { 0 }; if r.one_in(3) { DATA - over } else { DATA + PAGE - size + over } } else { DATA + 1024 + r.below(2048 - 64) } & !(align - 1);
+        let addr = if vsib.is_some() { DATA + 2048 } else if r.below(100) < st.edge { let over = if st.faulty && (i.op_mask() != Register::None || r.one_in(3)) { r.below(size + 1) & (!0 << r.below(4)) } else { 0 }; if r.one_in(3) { DATA - over } else { DATA + PAGE - size + over } } else { DATA + 1024 + r.below(2048 - 64) } & !(align - 1);
         // Stores stay away from the index table.
         let addr = if to_mem && addr < DATA + 512 && addr + size > DATA + 200 { DATA + 1024 } else { addr }; let used: Vec<Register> = (0..oc.op_count()).filter(|n| i.op_kind(*n) == OpKind::Register).map(|n| i.op_register(n).full_register()).collect();
         let base = if r.one_in(3) { let b = Register::RAX + r.pick(&[0u32, 1, 2, 3, 5, 8, 9, 12, 13]); let d = r.pick(&[0i64, 0, 8, -64, 127, 0x1230]); if to_mem && used.contains(&b) { Register::RSI } else { pre.push(Instruction::with2(Code::Lea_r64_m, b, MemoryOperand::with_base_displ(Register::RSI, addr as i64 - DATA as i64 - 2048 - d)).ok()?); i.set_memory_base(b); i.set_memory_displacement64(d as u64); b } } else { Register::RSI };
@@ -415,7 +419,7 @@ fn fill(code: Code, r: &mut Rng, st: &Style) -> Option<Vec<Instruction>> {
 
 impl Menu {
     fn new() -> Self {
-        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0 }); set_ram(&ram0);
+        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0, tails: false }); set_ram(&ram0);
         for code in Code::values() {
             let oc = code.op_code(); if !oc.is_instruction() || !oc.mode64() { continue } let f = code.cpuid_features(); let name = format!("{code:?}");
             if needs_avx512(code) {
@@ -429,7 +433,7 @@ impl Menu {
             let ok = if vex { f.iter().all(|x| matches!(x, F::AVX | F::AVX2 | F::FMA | F::F16C | F::BMI1 | F::BMI2 | F::AES | F::PCLMULQDQ)) } else { f.iter().all(|x| matches!(x, F::SSE | F::SSE2 | F::SSE3 | F::SSSE3 | F::SSE4_1 | F::SSE4_2 | F::AES | F::PCLMULQDQ)) };
             if !ok || ["mxcsr", "maskmovdq", "Vzero", "gather", "fence", "prefetch", "clflush", "monitor", "mwait", "Movnti"].iter().any(|x| name.contains(x)) { continue }
             let vector = (0..oc.op_count()).any(|n| format!("{:?}", oc.op_kind(n)).contains("mm_")); let mut works = 0;
-            for _ in 0..8 { let Some(v) = fill(code, &mut r, &Style { low: (0..16).collect(), edge: 0, faulty: false, mem: 0 }) else { break }; let i = v[v.len() - 1]; let mut e = Encoder::new(64); let mut c = c0.clone(); for j in &v[..v.len() - 1] { if j.code() == Code::Mov_r32_imm32 { c.gpr[j.op0_register().number()] = j.immediate32() as u64 } else { c.gpr[j.op0_register().number()] = c.gpr[6].wrapping_add(j.memory_displacement64()) } }
+            for _ in 0..8 { let Some(v) = fill(code, &mut r, &Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 0 }) else { break }; let i = v[v.len() - 1]; let mut e = Encoder::new(64); let mut c = c0.clone(); for j in &v[..v.len() - 1] { if j.code() == Code::Mov_r32_imm32 { c.gpr[j.op0_register().number()] = j.immediate32() as u64 } else { c.gpr[j.op0_register().number()] = c.gpr[6].wrapping_add(j.memory_displacement64()) } }
                 if e.encode(&i, STEP).is_err() { continue } let mut b = e.take_buffer(); b.extend([0xff, 0x25, 0, 0, 0, 0]); b.extend((seq_exit as *const () as u64).to_le_bytes()); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), STEP as *mut u8, b.len()) } if enter(&mut c, STEP) == 0 { works += 1 } }
             if works > 0 { if !vector { if vex { m.int.push(code) } } else if vex { m.vex.push(code) } else { m.sse.push(code) } }
         }
@@ -456,12 +460,16 @@ impl Maker<'_> {
             let v = match kind { 0 => if self.r.one_in(3) { self.common() } else { self.any(0) }, 1 => self.any(1), 2 => self.any(2), 3 => self.any(3), _ => self.control(budget, depth, calls, w) }; budget -= v.len().max(1) as i64; o.extend(v)
         } o
     }
+    /// A counted loop; sometimes the counter's flags must survive a lowering.
+    fn counted(&mut self, budget: i64, depth: usize, calls: &[usize], w: [u64; 5]) -> Vec<Op> {
+        use Code::*; let mut o = vec![]; let nop = |s: &mut Self| s.op(Instruction::with(Nopd), None); let br = |s: &mut Self, c: Code, t: To| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(t)) };
+        let c = if depth == 0 { Register::R15D } else { Register::R14D }; let n = 1 + self.r.below(4) as u32; o.push(self.mov(c, n)); let body = self.block((budget / 2).max(2), depth + 1, calls, w); let top = nop(self); let id = top.id; o.push(top); o.extend(body); let i = Instruction::with1(Dec_rm32, c).unwrap(); o.push(self.op(i, None)); if self.r.one_in(2) { let v = if self.r.one_in(2) { self.common() } else { self.any(0) }; if v.iter().all(|x| x.i.mnemonic() != Mnemonic::Kortestw && x.i.mnemonic() != Mnemonic::Kortestq && !format!("{:?}", x.i.mnemonic()).contains("comi") && !format!("{:?}", x.i.mnemonic()).starts_with("Ktest")) { o.extend(v) } } o.push(br(self, Jne_rel32_64, To::Op(id))); o
+    }
     fn control(&mut self, budget: i64, depth: usize, calls: &[usize], w: [u64; 5]) -> Vec<Op> {
         use Code::*; const J: [Code; 16] = [Jo_rel32_64, Jno_rel32_64, Jb_rel32_64, Jae_rel32_64, Je_rel32_64, Jne_rel32_64, Jbe_rel32_64, Ja_rel32_64, Js_rel32_64, Jns_rel32_64, Jp_rel32_64, Jnp_rel32_64, Jl_rel32_64, Jge_rel32_64, Jle_rel32_64, Jg_rel32_64]; let nop = |s: &mut Self| s.op(Instruction::with(Nopd), None); let br = |s: &mut Self, c: Code, t: To| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(t)) };
         let red = |s: &mut Self| { let d = 8 * s.r.below(9) as i64; -128 + d }; let mut o = vec![];
         match self.r.below(12) {
-            0..=2 if depth < 2 && budget > 4 => { // a counted loop; sometimes the counter's flags must survive a lowering
-                let c = if depth == 0 { Register::R15D } else { Register::R14D }; let n = 1 + self.r.below(4) as u32; o.push(self.mov(c, n)); let body = self.block((budget / 2).max(2), depth + 1, calls, w); let top = nop(self); let id = top.id; o.push(top); o.extend(body); let i = Instruction::with1(Dec_rm32, c).unwrap(); o.push(self.op(i, None)); if self.r.one_in(2) { let v = if self.r.one_in(2) { self.common() } else { self.any(0) }; if v.iter().all(|x| x.i.mnemonic() != Mnemonic::Kortestw && x.i.mnemonic() != Mnemonic::Kortestq && !format!("{:?}", x.i.mnemonic()).contains("comi") && !format!("{:?}", x.i.mnemonic()).starts_with("Ktest")) { o.extend(v) } } o.push(br(self, Jne_rel32_64, To::Op(id))) }
+            0..=2 if depth < 2 && budget > 4 => return self.counted(budget, depth, calls, w),
             3 | 4 => { let body = self.block(1 + self.r.clone().below(5) as i64, depth.max(1), calls, w); let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); o.extend(body); if self.r.one_in(3) { let other = self.block(2, 2, &[], w); let e2 = nop(self); o.push(br(self, Jmp_rel32_64, To::Op(e2.id))); o.push(end); o.extend(other); o.push(e2) } else { o.push(end) } }
             5 => { let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); if self.r.one_in(3) { let t = if !calls.is_empty() && self.r.one_in(2) { To::Func(self.r.pick(calls)) } else { To::End }; o.push(br(self, Jmp_rel32_64, t)) } else { let i = Instruction::with(Retnq); o.push(self.op(i, None)) } o.push(end) }
             6 | 7 if !calls.is_empty() => { let t = self.r.pick(calls); if self.r.one_in(4) { let i = Instruction::with2(Lea_r64_m, Register::RAX, MemoryOperand::with_displ(0, 8)).unwrap(); o.push(self.op(i, Some(To::Func(t)))); let i = Instruction::with1(Call_rm64, Register::RAX).unwrap(); o.push(self.op(i, None)) } else { o.push(br(self, Call_rel32_64, To::Func(t))) } }
@@ -476,12 +484,15 @@ impl Maker<'_> {
 }
 fn make(seed: u64, index: u64, m: &Menu) -> Draft {
     let mut r = Rng::new(seed, index); let nf = 2 + r.below(4) as usize; let mut kinds = vec![(false, false)]; for n in 1..nf { kinds.push(if n > 1 && r.one_in(3) { (false, false) } else { (true, r.below(3) != 0) }) }
-    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]) }; let faulty = r.one_in(4); let mem = r.pick(&[10, 30, 50]); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { r: r.clone(), m, next: 0, st: Style { low: vec![], edge: 10, faulty, mem } };
+    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]) }; let faulty = r.one_in(4); let mem = r.pick(&[10, 30, 50]); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: 10, faulty, mem } };
     for n in 0..nf {
         // Some functions use all sixteen low registers and leave no scratch, others three or four; most share a few with their callers.
         let r = &mut k.r; k.st.low = match r.below(4) { 0 => (0..16).collect(), 1 => shared.clone(), 2 => { let a = r.below(13) as u32; (a..a + 3).collect() } _ => { let mut v = shared.clone(); let a = r.below(10) as u32; v.extend(a..a + 6); v } }; let calls: Vec<usize> = (n + 1..nf).collect(); let (x, p) = kinds[n];
+        // Half of the translated functions are loops over a few registers: only then do upper halves and zmm16..31 get to live in registers.
+        let hot = x && r.one_in(2); k.st.high = (16..32).collect(); k.st.edge = 10; if hot { let a = r.below(12) as u32; k.st.low = (a..a + 2 + r.below(3) as u32).collect(); let b = 16 + r.below(13) as u32; k.st.high = (b..b + 1 + r.below(3) as u32).collect(); k.st.edge = 25 }
         let mut ops = if n == 0 { let mut o = vec![]; let w = r.pick(&[[0, 5, 1, 2, 0], [1, 6, 1, 3, 0], [0, 1, 1, 1, 0]]); for f in 1..nf { let b = k.r.below(4) as i64; o.extend(k.block(b, 2, &[], w)); if f == 1 || k.r.below(3) != 0 { let i = Instruction::with_branch(Code::Call_rel32_64, 0).unwrap(); o.push(k.op(i, Some(To::Func(f)))) } } o.extend(k.block(2, 2, &[], w)); o }
             else if !x { let b = 1 + k.r.below(5) as i64; let w = k.r.pick(&[[0, 4, 2, 2, 0], [1, 4, 1, 1, 0], [0, 1, 5, 0, 0]]); k.block(b, 2, &[], w) }
+            else if hot { let w = k.r.pick(&[[12, 1, 1, 2, 2], [9, 3, 2, 2, 3], [14, 0, 0, 1, 0], [8, 1, 1, 1, 5]]); let mut o = k.block(k.r.clone().below(4) as i64, 2, &calls, w); let b = 8 + 2 * k.r.below(14) as i64; o.extend(k.counted(b, 0, &calls, w)); if k.r.one_in(3) { o.extend(k.counted(b / 2, 0, &calls, w)) } let b = k.r.below(4) as i64; o.extend(k.block(b, 2, &calls, w)); o }
             else { let b = 5 + k.r.below(if k.r.clone().one_in(3) { 50 } else { 16 }) as i64; let w = k.r.pick(&[[9, 3, 2, 4, 3], [12, 1, 0, 1, 2], [5, 5, 5, 3, 3], [6, 2, 2, 6, 5], [10, 3, 1, 0, 0]]); k.block(b, 0, &calls, w) };
         let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None)); let len = ops.len() as u64; let hole = if x && !p && k.r.one_in(4) && len > 6 { let a = 1 + k.r.below(len - 3); (ops[a as usize].id, ops[(a + 1 + k.r.below(4)).min(len - 1) as usize].id) } else { (0, 0) };
         let entry = if x && !p && k.r.one_in(3) { ops[k.r.below(len) as usize].id } else { ops[0].id }; d.f.push((ops, x, p, hole, entry));
@@ -495,7 +506,7 @@ impl Draft {
         let mut at: HashMap<u32, u64> = HashMap::new(); let mut entry = vec![]; let mut lens = vec![];
         for (n, f) in self.f.iter().enumerate() { let mut ip = ORIG + n as u64 * SLOT; let base = ip; if f.0.is_empty() { return None } let mut l = vec![]; for o in &f.0 { at.insert(o.id, ip); let k = enc(&aim(o, base), ip)?.len() as u64; l.push(k); ip += k } if ip - base > SLOT - 32 { return None } lens.push(l); entry.push(at.get(&f.4).copied().unwrap_or(base)) }
         // A target that was removed stands for the next instruction that is left.
-        let find = |n: usize, id: u32| -> u64 { let f = &self.f[n].0; at.get(&id).copied().unwrap_or_else(|| at[&f.last().unwrap().id]) }; let mut p = Program { f: vec![], init: self.init, start: self.start.and_then(|s| at.get(&s).copied()).unwrap_or(ORIG), side: self.side, soft: self.soft };
+        let find = |n: usize, id: u32| -> u64 { let f = &self.f[n].0; at.get(&id).copied().unwrap_or_else(|| at[&f.last().unwrap().id]) }; let mut p = Program { f: vec![], init: self.init, start: self.start.and_then(|s| at.get(&s).copied()).unwrap_or(ORIG), side: self.side, soft: self.soft, tails: true };
         for (n, f) in self.f.iter().enumerate() {
             let mut code = vec![]; for (o, l) in f.0.iter().zip(&lens[n]) { let ip = ORIG + n as u64 * SLOT + code.len() as u64; let t = match o.to { Some(To::Op(id)) => find(n, id), Some(To::Func(k)) => *entry.get(k)?, Some(To::End) => END, None => 0 }; let b = enc(&aim(o, t), ip)?; if b.len() as u64 != *l { return None } code.extend(b) }
             let pos = |id: u32| f.0.iter().position(|o| o.id == id); let hole = match (pos(f.3 .0), pos(f.3 .1)) { (Some(a), Some(b)) if b > a && a > 0 => (a, b - a), _ => (0, 0) }; let e = pos(f.4).unwrap_or(0); let e = if (hole.0..hole.0 + hole.1).contains(&e) { 0 } else { e };

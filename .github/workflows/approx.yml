@@ -1,0 +1,11 @@
+name: approx
+# The tables for rcpps and rsqrtps against the CPU of the runner, all 2^32 inputs of both. Several runners start, because their CPU cannot be chosen.
+on: { workflow_dispatch: {}, push: { branches: [main], paths: ['src/approx.rs', 'src/approx/**', 'src/bin/approxtest.rs', '.github/workflows/approx.yml'] } }
+jobs:
+  all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --bin approxtest 2>&1 | tail -1; ./target/release/approxtest 4 | tee -a $GITHUB_STEP_SUMMARY; exit ${PIPESTATUS[0]}

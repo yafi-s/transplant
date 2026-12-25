@@ -42,6 +42,9 @@ pub fn pstree(dir: &Path) -> std::io::Result<Vec<Task>> {
     Ok(entries(&dir.join("pstree.img"))?.iter().filter_map(|e| { let f = fields(e)?; Some(Task { pid: int(&f, 1)? as i32, threads: ints(&f, 5).into_iter().map(|x| x as i32).collect() }) }).collect())
 }
 
+/// Vendor of the CPU the program was frozen on, as `approx` numbers them. 0 if the images do not tell.
+pub fn vendor(dir: &Path) -> u8 { (|| { let e = entries(&dir.join("cpuinfo.img")).ok()?; let f = fields(e.first()?)?; Some(match int(&fields(msg(&f, 1)?)?, 1)? { 1 => crate::approx::INTEL, 2 => crate::approx::AMD, _ => 0 }) })().unwrap_or(0) }
+
 /// Vector state of one thread as the source CPU held it. `xstate_bv` tells which parts were in use.
 pub fn vector_state(dir: &Path, tid: i32) -> std::io::Result<Option<(Cpu, u64)>> {
     let e = entries(&dir.join(format!("core-{tid}.img")))?; let Some(core) = e.first() else { return Ok(None) };
