@@ -199,6 +199,9 @@ impl Room {
         let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; p = *next; if p >= at + 5 { return true } if self.table || !plain { return false } }
     }
 }
+/// Every place this code names as a target or an address: what `Room::with` wants to know about code that is not part of a translation, such as
+/// the rest of a function of which only a piece is translated.
+pub fn aims<'a>(ins: impl Iterator<Item = &'a Instruction>) -> Vec<u64> { let mut v = vec![]; for i in ins { let t = i.near_branch_target(); if t != 0 { v.push(t) } if i.is_ip_rel_memory_operand() { v.push(i.ip_rel_memory_address()) } } v }
 /// Would a jump at `at` overlap one that is there already?
 pub fn clash<T>(jumps: &BTreeMap<u64, T>, at: u64) -> bool { jumps.range(at.saturating_sub(4)..at + 5).any(|j| *j.0 != at) }
 /// The jumps that overwrite the instruction at `ip` without beginning there. They have to go before the program continues at `ip`.
