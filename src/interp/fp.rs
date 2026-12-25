@@ -4,7 +4,7 @@
 //! host itself through inline assembly (which keeps operand order), under the MXCSR value in `Ctx::mxcsr`. The rest is integer
 //! arithmetic on the encodings, element by element, so it does not depend on the host.
 use super::*;
-use iced_x86::{MemorySize, Mnemonic::*};
+use iced_x86::{Mnemonic::*};
 use std::arch::asm;
 
 /// Run one VEX instruction on both 256-bit halves under MXCSR `$mx`. In the template `{d}` starts as the old destination and
