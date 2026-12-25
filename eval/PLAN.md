@@ -56,8 +56,10 @@ every later line. `/opt/t` holds the same bytes on both machines.
 | The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
 | A wake is watched for | **30 s** after the restore, or until the first process is gone |
 | Wakes | every snapshot once with each method; once more with plain CRIU on a machine with AVX-512 (the control) |
-| Fresh starts | after every wake by transplant, on the same machine: wake, fresh start, wake, fresh start, ... at least 3 of each per program; measured for 10 s after warm-up plus 5 s |
-| Speed | lines per second of the wake from second 5 on, divided by those of the fresh start that follows it; median, lowest and highest |
+| Fresh starts | after every wake by transplant, on the same machine: wake, fresh start, wake, fresh start, ... at least 3 of each per program; watched for as long as the wake |
+| Speed | lines per second in the last third of the time watched, wake divided by the fresh start that follows it; median, lowest and highest |
+| Cold start | time from starting the wake (CRIU's restore included) to the first whole new line, and to 90 % of steady speed; the same for the fresh start, from launching the program |
+| `transplant+trap`, `transplant+soft` | only the first snapshot of each run, to save time |
 
 If fewer than two machines with AVX-512 turn up, there are fewer snapshots, and the table shows how many.
 
@@ -115,7 +117,7 @@ first result.
 | 51639932555 | trial with 4 programs, 2 snapshots each | no; it was for getting the machinery to work |
 | 51724751815 | the one snapshot that hung in 51722178407, woken many times with two builds | reported separately |
 | 51724877483 | fresh starts and controls of `torch_tf` on every machine, and `torch_ops` | to find a cause; in no total |
-| pilot | the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds measured as above | reported separately |
+| 51726200319 | pilot: the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds from second 5 on against 10 s of a fresh start | reported separately |
 | 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
 
 ## Changes
@@ -128,3 +130,7 @@ first result.
 - Speeds were first taken from a single fresh start per program. They now come from alternating pairs in one job, because machines are noisy.
 - transplant is built as a static musl program. Other builds silently use a much slower path, so results at 5a9129d (glibc build) are not comparable in speed.
 - `transplant+trap` and `transplant+soft` were added as controls, to show what translation and running the model inside the program contribute.
+- Cold start times were added before the full run. "At 90 %" means that over the next second (or the next ten lines, if they take longer) the program is at least 90 % as fast
+  as in the last third of the time watched. Snapshots and programs are in the page cache in both cases.
+- Freezing: the program's output is copied by CRIU's `post-dump` hook while all its processes are still stopped, so the copy always fits the snapshot. In the 734 wakes before
+  this entry CRIU never refused a restore.

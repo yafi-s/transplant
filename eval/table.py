@@ -29,7 +29,7 @@ print("| Only snapshots whose control was identical | " + " | ".join(ident([r fo
 print("| Only snapshots with a thread at or near AVX-512 | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real and r["where"].get("at", 0) + r["where"].get("near", 0) > 0]) for m in methods) + " | |")
 print("| Constructed programs | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] not in real]) for m in methods) + f" | {ident([r for r in C if r['prog'] not in real])} |")
 print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n")
-print("Speed: lines per second of a woken program, from second 5 on, divided by lines per second of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.\n")
+print("Speed: lines per second of a woken program, in the last third of the time watched, divided by the same of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.\n")
 print("| Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 g3 = lambda v: f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
 for p in ALL:
@@ -41,6 +41,12 @@ for p in ALL:
         if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
     print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+cs = [(r["prog"], r["start_up"], f["start_up"]) for r in T if r["method"] == "transplant" and r["result"] == "identical" and r.get("start_up") for f in fresh if f.get("start_up") and f["alive"] and (f["res"], f.get("artifact"), f["prog"], f.get("pair")) == (r["res"], r["artifact"], r["prog"], r["snap"])]
+if cs:
+    print("\n### Cold start\n\nSeconds from starting the wake (CRIU's restore included) or the program, to the first whole new line and to 90 % of steady speed. Median (lowest to highest).\n\n| Program | Pairs | First line: woken | First line: from scratch | 90 % speed: woken | 90 % speed: from scratch |\n|---|---:|---:|---:|---:|---:|")
+    for p in ALL:
+        c = [x for x in cs if x[0] == p["name"]]; col = lambda i, k: span([x[i][k] for x in c if x[i][k] is not None]) + (f", never in {sum(x[i][k] is None for x in c)}" if any(x[i][k] is None for x in c) else "")
+        if c: print(f"| {p['name']} | {len(c)} | {col(1, 'first_line')} | {col(2, 'first_line')} | {col(1, 'to_90')} | {col(2, 'to_90')} |")
 md = [m for m in ("transplant+trap", "transplant+soft") if any(r["method"] == m for r in T)]
 if md:
     print("\n### What translation and running the model inside the program contribute\n\nSpeed against the same fresh starts. trap: the software model stays outside the program. soft: nothing is translated.\n\n| Program | transplant | " + " | ".join(m.split("+")[1] for m in md) + " |\n|---|---:|" + "---:|" * len(md))

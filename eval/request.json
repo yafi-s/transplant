@@ -1,2 +1,2 @@
-{ "note": "Dr.avx and the trap and soft modes on a few snapshots of the pilot, to see that these steps work before the full run",
+{ "note": "Dr.avx and the trap and soft modes on a few snapshots of the pilot, and cold start times, to see that these steps work before the full run",
   "reuse_run": "51726200319", "programs": ["bash_loop", "np_sort", "torch_mlp"], "window": 15, "minutes": 40, "methods": "criu,transplant,transplant+trap,transplant+soft,dravx" }

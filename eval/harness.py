@@ -2,7 +2,7 @@
 """Runs as root.   harness.py capture OUT PROG...     start each program, snapshot it at random moments, let it run on
                 harness.py wake SNAPS OUT METHODS PROG...   wake every snapshot of these programs with each method and compare with the truth
                 harness.py selftest OUT METHODS        can the attaching tools attach to an ordinary process here at all?"""
-import glob, json, os, random, re, shutil, signal, struct, subprocess, sys, time
+import bisect, glob, json, os, random, re, shutil, signal, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from programs import ALL, BY, ENV
 RUN = "/opt/t/run"; HERE = os.path.dirname(os.path.abspath(__file__)); rng = random.SystemRandom()
@@ -97,6 +97,26 @@ def compare(truth, got, off):
         if x != y: return dict(r, good_lines=i, first_bad=dict(line=i, got=x[:200].decode(errors="replace"), want=y[:200].decode(errors="replace")))
     return dict(r, good_lines=min(len(g), len(t)), first_bad=None)
 SDE, DRAVX = "/opt/rivals/sde/sde64", "/opt/rivals/dravx/bin64/dravx"
+def watch(path, seconds, up, off=0, before=0.0):
+    """Follow a log for `seconds`. Returns the outcome of `up`, and how the program got going. Times count from the start of the restore or of the program;
+    `before` is what had already passed when watching began."""
+    t0 = time.time(); seen = [(before, os.path.getsize(path))]; dead = None
+    while (t := time.time() - t0) < seconds:
+        n = os.path.getsize(path)
+        if n != seen[-1][1]: seen.append((before + t, n))
+        if not up(): dead = round(t, 2); break
+        time.sleep(0.005)
+    end = before + time.time() - t0; got = read(path); return dead, time.time() - t0, got, start_up(seen, got, off, before, end)
+def start_up(seen, got, off, before, end):
+    """first_line: first whole new line. to_90: from when on the program runs at 90 % of its steady speed, which is that of the last third of the time.
+    Speed at a moment is taken over the following second, or over ten lines if that takes longer."""
+    ends = []; p = got.find(b"\n", off)
+    while p >= 0: ends.append(p + 1); p = got.find(b"\n", p + 1)
+    if not ends: return dict(first_line=None, to_90=None, steady=0.0, per_half_second=[])
+    T = [x[0] for x in seen]; L = [bisect.bisect_right(ends, x[1]) for x in seen]; at = lambda t: L[max(0, bisect.bisect_right(T, t) - 1)]
+    first = next(t for t, n in zip(T, L) if n > 0); a = before + (end - before) * 2 / 3; steady = (at(end) - at(a)) / (end - a) if end > a else 0.0; w = max(1.0, 10 / steady) if steady else None
+    to90 = next((t for t in [first] + [x for x in T if x > first] if t + w <= end and at(t + w) - at(t) >= 0.9 * steady * w), None) if steady else None
+    return dict(first_line=round(first, 3), to_90=round(to90, 3) if to90 is not None else None, steady=round(steady, 2), per_half_second=[at(before + i / 2 + 0.5) - at(before + i / 2) for i in range(int((end - before) * 2))])
 def attach(method, pids, log):
     """Attach a rival to stopped processes. It gets 10 s with them stopped; then they are let go while it is still attaching, if need be."""
     ps = [subprocess.Popen([SDE, "-future", "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-verbose", "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
@@ -135,12 +155,7 @@ def wake1(p, m, s, truth, method):
     r["restore_seconds"] = round(time.time() - t0, 2)
     if not restored:
         e = [l for f in ("restore.log", "wake.log") for l in read(f"{img}/{f}").decode(errors="replace").splitlines() if "Error" in l][:4]; kill(pid); r.update(result="restore_failed", error=e, tool=tail(read(log.name))); return r
-    t1 = time.time(); size = []; dead = None
-    while (t := time.time() - t1) < WINDOW:
-        size.append((round(t, 2), os.path.getsize(f"{live}/log")))
-        if not alive(pid): dead = round(t, 2); break
-        time.sleep(0.25)
-    end = time.time() - t1; got = read(f"{live}/log")
+    dead, end, got, r["start_up"] = watch(f"{live}/log", WINDOW, lambda: alive(pid), m["offset"], time.time() - t0)
     if dead is None and got.count(b"\n", m["offset"]) < MIN_LINES: r["hang"] = states(pid, tool)
     kill(pid)
     for q in extra:
@@ -149,7 +164,7 @@ def wake1(p, m, s, truth, method):
     if tool:
         try: r["tool_exit"] = tool.wait(20)
         except subprocess.TimeoutExpired: tool.kill(); r["tool_exit"] = "hung"
-    r.update(compare(truth, got, m["offset"])); at5 = next((n for t, n in size if t >= 5), None); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=round(got[at5:].count(b"\n") / (end - 5), 2) if at5 is not None and end > 6 else None)
+    r.update(compare(truth, got, m["offset"])); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=r["start_up"]["steady"] if dead is None else None)
     r["result"] = "different" if r["first_bad"] or not r["same_before"] else "dead" if dead is not None else "identical" if r["good_lines"] >= MIN_LINES else "stalled"
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
     if tool:
@@ -160,8 +175,8 @@ def wake1(p, m, s, truth, method):
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
-    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); time.sleep(p["warm"] + 5); a = os.path.getsize(f"{live}/log"); t = time.time(); time.sleep(10); g = read(f"{live}/log"); dt = time.time() - t; up = c.poll() is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
-    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(WINDOW, p["warm"] + 15), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
+    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
     if "sde" in methods and os.environ.get("SDE_ACCEPTED") != "1": sys.exit("Intel SDE needs SDE_ACCEPTED=1, see rivals.sh")
     os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
@@ -176,7 +191,7 @@ def wake(snaps, o, methods, names):
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
-                for method in group * int(os.environ.get("EVAL_REPEAT", 1)):
+                for method in [x for x in group if "+" not in x or m["snap"] == 0] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)
