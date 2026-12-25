@@ -64,7 +64,7 @@ jobs:
     needs: freeze
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } } # about one machine in six has no AVX-512
     env: { FROZEN: '${{ inputs.frozen }}' }
     steps:
       - uses: actions/checkout@v4
