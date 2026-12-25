@@ -26,3 +26,5 @@ init=85f513e9af1c start=20001000 side=0 f=00,0,0,0:c3 f=10,0,0,0:62122d502ccdc3
 # a masked byte store faulted while the flags were on the stack; rsp and the flags were lost
 # a call followed by code outside the listed instructions: LOW was taken anew for what had changed before the call
 init=f6b72653bc3a start=20001006 side=0 soft=0 f=00,0,0,0:c3 f=10,3,1,0:62f17c285bff62f2cd2bbab62c010000e8eb0f0000480f44d266440f38dbdfc3 f=00,0,0,0:c4c23903f8c3
+# vfpclass: with denormals-are-zero a negative denormal is a negative zero
+init=55cde8adc810 start=20000000 side=0 soft=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:62d3fd4966e904c3

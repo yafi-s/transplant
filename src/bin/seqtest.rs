@@ -190,9 +190,14 @@ fn is_branch(i: &Instruction) -> bool { i.flow_control() != FlowControl::Next }
 
 /// Does the instruction touch memory that belongs to the test itself (code, translations), where the two runs differ?
 fn strays(c: &Cpu, i: &Instruction) -> bool {
-    if !i.op_kinds().any(|k| k == OpKind::Memory) || i.code() == Code::Lea_r64_m || i.memory_index().is_vector_register() { return false }
+    if !i.op_kinds().any(|k| k == OpKind::Memory) || i.code() == Code::Lea_r64_m { return false }
+    let own = |a: u64| (ORIG - 64..AREA + area::SIZE as u64 + PAGE).contains(&a) && !(DATA - PAGE..STACK + 2 * PAGE).contains(&a);
+    if i.memory_index().is_vector_register() {
+        let z = &c.z[i.memory_index().number()]; let b = if i.memory_base() == Register::None { 0 } else { c.gpr[i.memory_base().number()] }.wrapping_add(i.memory_displacement64()); let short = i.memory_base().is_gpr32();
+        let at = |x: i64| { let a = b.wrapping_add((x as u64).wrapping_mul(i.memory_index_scale() as u64)); own(if short { a & 0xffff_ffff } else { a }) }; return z.chunks(4).any(|x| at(i32::from_le_bytes(x.try_into().unwrap()) as i64)) || z.chunks(8).any(|x| at(i64::from_le_bytes(x.try_into().unwrap())));
+    }
     let g = |r: Register| if r == Register::None || r == Register::RIP { 0 } else { c.gpr[r.number()] }; let mut a = if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else { g(i.memory_base()).wrapping_add(g(i.memory_index()).wrapping_mul(i.memory_index_scale() as u64)).wrapping_add(i.memory_displacement64()) }; if i.memory_base().is_gpr32() { a &= 0xffff_ffff }
-    (ORIG - 64..AREA + area::SIZE as u64 + PAGE).contains(&a) && !(DATA - PAGE..STACK + 2 * PAGE).contains(&a)
+    own(a)
 }
 
 /// Step the whole program. `None` if it is not a sensible one: endless, jumps into nowhere, or reads stack that holds nothing defined.
@@ -247,6 +252,12 @@ fn push(c: &Cpu) { let old = area_now(); let mut b = area::pack(&c.z, &c.k); let
 fn load(c: &mut Cpu, sync: bool) { let (z, k) = area::unpack(&area_now()); for n in 0..32 { if n >= 16 { c.z[n] = z[n] } else { c.z[n][32..].copy_from_slice(&z[n][32..]); if sync && z[n][..32] != c.z[n][..32] { c.z[n][32..].fill(0) } } } c.k = k }
 
 impl Run<'_> {
+    /// The step at which translated code handed instruction `ip` to the model, in state `c`. That is the next one at `ip`, unless the lowering
+    /// does so only for some operands: then it is the first in which the state agrees.
+    fn asked(&self, c: &Cpu, ip: u64) -> Option<usize> {
+        let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?; let k = self.p.at(ip)?;
+        if self.p.f[k.0].ins[k.1].i.mnemonic() != Mnemonic::Vscalefps || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
+    }
     fn hit(&mut self, k: &'static str) { *self.cov.n.entry(k).or_default() += 1 }
     /// The first difference between the state `c` (complete) plus memory and the reference before step `s`.
     fn diff(&self, c: &Cpu, s: usize, ram_too: bool) -> Option<String> {
@@ -294,7 +305,7 @@ impl Run<'_> {
             let mut sig = enter(&mut c, at); let bad = |k, s: String| Err(Verdict::Bad(k, s)); let slot = |o: i64| (AREA + o as u64) as *mut u64;
             if sig == libc::SIGTRAP && c.rip == GATE + 1 { // a call of the model
                 let back = unsafe { *slot(area::S_RET) }; let Some(b) = self.back.range(..=back).next_back().map(|x| x.1.clone()) else { return bad("control", format!("the model is to return to {back:x}")) }; let mut v = c.clone(); v.gpr[0] = unsafe { *slot(area::S_RAX) }; load(&mut v, false); b.recover(&mut v, &area_now());
-                let Some(s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && self.t.steps[*s].tr) else { return bad("control", format!("model called for {:x}, never reached by the reference", b.ip)) }; let i = p.at(b.ip).map(|(n, k)| p.f[n].ins[k].i).unwrap(); if let Some(d) = self.diff(&v, s, true) { return bad("state at software instruction", format!("before {i} (step {s}): {d}")) }
+                let Some(s) = self.asked(&v, b.ip) else { return bad("control", format!("model called for {:x}, never reached by the reference", b.ip)) }; let i = p.at(b.ip).map(|(n, k)| p.f[n].ins[k].i).unwrap(); if let Some(d) = self.diff(&v, s, true) { return bad("state at software instruction", format!("before {i} (step {s}): {d}")) }
                 let stop = soft::transplant_soft_entry as *const () as u64 + soft::Blob::stop(); unsafe { *slot(area::S_RET) = stop } self.cur = s; sig = enter(&mut c, soft::transplant_soft_entry as *const () as u64); unsafe { *slot(area::S_RET) = back }
                 if sig == libc::SIGTRAP && c.rip == stop + 1 {
                     let mut v = c.clone(); load(&mut v, false); let mut e = b.clone(); if i.op0_kind() == OpKind::Register && i.op0_register().is_vector_register() && i.op0_register().number() < 16 && InstructionInfoFactory::new().info(&i).op0_access() != OpAccess::Read { e.exact |= 1 << i.op0_register().number() } e.settle(&mut v, &area_now());
@@ -310,7 +321,7 @@ impl Run<'_> {
             if !(JIT..self.end).contains(&c.rip) || !matches!(sig, libc::SIGILL | libc::SIGSEGV | libc::SIGBUS) { return bad("control", format!("signal {sig} at {:x}", c.rip)) }
             let Some(b) = self.back.range(..=c.rip).next_back().map(|x| x.1.clone()).filter(|b| c.rip < b.end) else { return bad("control", format!("signal {sig} at {:x}, which belongs to no instruction", c.rip)) }; let Some((n, k)) = p.at(b.ip) else { return bad("test", "no such instruction".into()) }; let i = p.f[n].ins[k].i;
             if sig == libc::SIGILL { // `Tracer::illegal`, inside translated code
-                load(&mut c, false); b.recover(&mut c, &area_now()); let Some(mut s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && self.t.steps[*s].tr) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
+                load(&mut c, false); b.recover(&mut c, &area_now()); let Some(mut s) = self.asked(&c, b.ip) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
                 if let Some(d) = self.diff(&c, s, true) { return bad("state at software instruction", format!("before {} (step {s}): {d}", i)) } let mut done = 0;
                 loop {
                     let o = (c.rip - JIT) as usize; let bytes = &self.image[o..(o + 15).min(self.image.len())]; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
