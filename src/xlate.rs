@@ -69,6 +69,8 @@ pub struct Pool { pub bytes: Vec<u8>, map: HashMap<[u8; 32], u64>, pub base: u64
 impl Pool {
     pub const SIZE: usize = 4096;
     pub fn new(base: u64) -> Self { Pool { bytes: vec![], map: HashMap::new(), base } }
+    /// Take over constants that are already in place.
+    pub fn fill(&mut self, b: &[u8]) { for c in b.chunks_exact(32) { self.at(c.try_into().unwrap()); } }
     pub fn at(&mut self, v: [u8; 32]) -> u64 { let b = &mut self.bytes; let base = self.base; *self.map.entry(v).or_insert_with(|| { b.extend_from_slice(&v); assert!(b.len() <= Self::SIZE); base + b.len() as u64 - 32 }) }
 }
 fn c32(f: impl Fn(usize) -> u32) -> [u8; 32] { let mut o = [0; 32]; for i in 0..8 { o[i * 4..][..4].copy_from_slice(&f(i).to_le_bytes()) } o }
