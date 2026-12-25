@@ -1,0 +1,24 @@
+adamw of the frozen program, native, then with each vendor's rsqrtps
+-- native
+steps 849308
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744820
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74483e
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744852
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74485c
+=adamw ee67ae1a121244f2
+-- amd
+steps 849200
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744820
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74483e
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744852
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74485c
+rsqrtps looked up 5000, executed 0
+=adamw ee67ae1a121244f2
+-- intel
+steps 849242
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744820
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74483e
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa744852
+rsqrtps x1250 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa74485c
+rsqrtps looked up 5000, executed 0
+=adamw a95f85e36fe88d66

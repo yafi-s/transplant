@@ -1,0 +1,2 @@
+{ "note": "torch_tf and in_handler between machines with AVX-512: the snapshots of run 51749962414, which hold cpuinfo.img, now on every machine, because chance paired no AMD snapshot of torch_tf with an Intel machine. transplant is told nothing",
+  "reuse_run": "51749962414", "programs": ["torch_tf", "in_handler"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }

@@ -1,0 +1,3 @@
+const fs = require('fs'), c = require('crypto'); let h = 'x', o = {}; for (let i = 0; i < 300; i++) o['k' + i] = [i, String(i).repeat(4)];
+const f = new Float64Array(2048);
+let i = 0; function step() { o.i = i; for (let j = 0; j < 2048; j++) f[j] = f[j] * 0.5 + j * i; const s = JSON.stringify(o).replace(/k(\d)/g, 'q$1'), b = Buffer.from(s + 'é' + f[i % 2048], 'utf8'); h = c.createHash('sha256').update(h).update(b.toString('base64')).update(JSON.stringify(JSON.parse(b.toString('utf8').split('é')[0]).q7)).digest('hex').slice(0, 16); fs.writeSync(1, i + ' ' + h + '\n'); i++; setImmediate(step); } step();

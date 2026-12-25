@@ -1,0 +1,9 @@
+{
+ "note": "registered run, step sde",
+ "tool": "18f6a0c63a13b1a51c386769293409568a2e7782",
+ "reuse_run": "51795011144",
+ "window": 30,
+ "minutes": 150,
+ "methods": "criu,transplant",
+ "fresh": false
+}

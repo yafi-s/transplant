@@ -180,7 +180,8 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 
 \paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
 the original code. The next wake puts them in place before the program runs. Over the programs of our evaluation the median time from
-starting the wake to the first new line of output is \EvalFirstLine\,s for a first wake and \EvalFirstLineAgain\,s for a second.
+starting the wake to the first new line of output is \EvalFirstLine\,s for a first wake and \EvalFirstLineAgain\,s for a second. Half of these programs, started from scratch, print
+their first line within \EvalFirstLineFresh\,s, and gain nothing. The PyTorch training run takes 4.4\,s from scratch, 1.0\,s for a first wake and 0.3\,s for a second.
 
 \section{Same features, other results}\label{sec:drift}
 \paragraph{Numbers.} While checking that our snapshots also survive between two machines with AVX-512, we found one that survived and was wrong. PyTorch, training a small
@@ -206,10 +207,10 @@ The x87 functions also differ between vendors, by one unit in the last of 64 pla
 \paragraph{Registers in signal frames.} A process frozen inside a signal handler has the registers of the interrupted code on its stack, in the format of the kernel and CPU
 that wrote them. The formats differ. AMD leaves out a gap for a feature that Intel removed, and newer Intel models append state for matrix tiles or protection keys. The next
 kernel takes a frame that is too large for one without AVX, and faults on parts it does not know. Under plain CRIU, a program frozen inside its handler
-and woken on another CPU with AVX-512 was right in \EvalFrameAmdIntelCriu{} wakes from AMD to Intel, \EvalFrameIntelAmdCriu{} from Intel to AMD, and
-\EvalFrameIntelIntelCriu{} between Intel machines. \sys{} raises a signal in itself to see what frames look like on this machine. If an old one differs, it is cut
-down to the part that is the same everywhere when the handler returns, and the rest is written into the registers directly: \EvalFrameAmdIntelOurs, \EvalFrameIntelAmdOurs{}
-and \EvalFrameIntelIntelOurs.
+and woken on another CPU with AVX-512 was right in \EvalFrameIntelAmdCriu{} wakes from Intel to AMD and
+\EvalFrameIntelIntelCriu{} between Intel machines, and, in an extra run, in 0 of 100 from AMD to Intel. \sys{} raises a signal in itself to see what frames look like on this machine. If an old one differs, it is cut
+down to the part that is the same everywhere when the handler returns, and the rest is written into the registers directly: \EvalFrameIntelAmdOurs, \EvalFrameIntelIntelOurs{}
+and 100 of 100.
 
 \section{How we know it is right}\label{sec:test}
 \paragraph{The model} is compared with real CPUs. For each of \ModelForms{} instruction forms, at least 2{,}000 random cases with random registers, masks,
@@ -252,10 +253,12 @@ truth. A wake passes if the process is alive after \EvalWindow{} seconds and eve
 \end{table}
 
 Table~\ref{tab:eval} shows the result. \sys{} passed \EvalPass{} first wakes of real programs and \EvalPassConstructed{} of constructed ones, and \EvalCached{} second wakes with kept
-translations. CRIU alone passed \EvalCriu. Woken by CRIU alone on machines with AVX-512, \EvalControl{} passed. Of our failures \EvalWrong{} printed a wrong line, \EvalDead{} died,
-\EvalHang{} hung and \EvalRefused{} were not restored. \pending{Causes.}
+translations. CRIU alone passed \EvalCriu. Woken by CRIU alone on machines with AVX-512, \EvalControl{} passed; the others are the PyTorch training runs of \S\ref{sec:drift}. Speed is \EvalSpeed{} of a fresh
+start on average (geometric mean). With all translation switched off, so that every AVX-512 instruction traps, 36 of 60 snapshots passed; 20 were too slow to print three lines, and 4
+went on with wrong numbers, probably because ordinary instructions between two traps clear upper halves that nobody then notices: what \S\ref{sec:state} is about.
 
-\paragraph{Rivals.} Dr.avx~\cite{tang2026dravx}, attached to the restored process, passed \EvalDravx{}; \sys{} passed \EvalDravxBeside{} on the same snapshots. Its documentation describes starting
+\paragraph{Rivals.} Dr.avx~\cite{tang2026dravx}, attached to the restored process, passed \EvalDravx{}; \sys{} passed \EvalDravxBeside{} on the same snapshots. In 58 of 180 wakes, those of constructed programs
+included, it could not attach to every process. Its documentation describes starting
 programs, not attaching to them, and we found nothing in its code that takes over the missing registers of a process it attaches to, so this is not what it was made for. Intel's emulator SDE~\cite{intel_sde}, attached the same way, passed \EvalSde, \sys{} \EvalSdeBeside. \pending{Speeds.}
 
 \paragraph{A language model} (SmolLM2-360M in llama.cpp), frozen on two CPUs in the middle of a sentence and woken on an EPYC 7763, wrote the rest of the text exactly as the original did
@@ -267,9 +270,9 @@ in 16 of 16 wakes, at 34 tokens a second against 69 for a build that uses AVX2.
 whose state CRIU does not save. Programs that use \ins{gs} themselves are only interpreted.
 \textbf{Handlers} that read the AVX-512 part of the saved registers find none. One that changes a lower half there changes only that.
 \textbf{Approximations} are replaced in functions with known bounds; elsewhere they are counted, not replaced.
-\textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s.
+\textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s in a virtual machine.
 \textbf{Rewriting} relies on finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
-\textbf{Evidence.} Every machine without AVX-512 that we were given was of one model. Thirty seconds show that a program goes on correctly for thirty seconds.
+\textbf{Evidence.} Of seven machines without AVX-512 that we were given, six were of one model; the seventh hides the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},

@@ -21,4 +21,4 @@
 \newcommand{\KernelUnrolled}{1.16}    % same: against the build with -funroll-loops -fvariable-expansion-in-unroller
 \newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process, eval run 51752251449
 \newcommand{\TorchUnsure}{1{,}293}         % same run
-\newcommand{\SignalCost}{\pending{130}}    % in_handler woken on a Ryzen 7 5800X
+\newcommand{\SignalCost}{400}    % bench/signals.c, 18f6a0c, Ryzen 7 5800X under WSL 2: 372 to 497, median of nine rounds each

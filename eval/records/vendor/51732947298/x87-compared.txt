@@ -1,0 +1,16 @@
+fsqrt            0.00 % differ, by at most 0 units, 0 with another exponent
+fsin small       0.56 % differ, by at most 1 units, 0 with another exponent
+fsin large       3.01 % differ, by at most 1 units, 0 with another exponent
+fcos small       0.48 % differ, by at most 1 units, 0 with another exponent
+fcos large       3.02 % differ, by at most 1 units, 0 with another exponent
+fsincos small    0.45 % differ, by at most 1 units, 0 with another exponent
+fsincos large    3.00 % differ, by at most 1 units, 0 with another exponent
+fptan small      5.75 % differ, by at most 1 units, 0 with another exponent
+fptan large      5.65 % differ, by at most 1 units, 0 with another exponent
+f2xm1            9.44 % differ, by at most 1 units, 0 with another exponent
+fpatan           1.62 % differ, by at most 1 units, 0 with another exponent
+fyl2x            6.36 % differ, by at most 1 units, 0 with another exponent
+fyl2x near 1    19.68 % differ, by at most 1 units, 0 with another exponent
+fyl2xp1         12.68 % differ, by at most 1 units, 0 with another exponent
+fprem            0.00 % differ, by at most 0 units, 0 with another exponent
+fprem1           0.00 % differ, by at most 0 units, 0 with another exponent
