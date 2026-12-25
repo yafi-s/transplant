@@ -227,7 +227,7 @@ def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
     # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
-    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1), ("(unmodified, every state put back)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M + [("(unmodified, every state put back)", X, "use area::*;\n", "use area::*;\n", 1)]):
         if not any(q in name for q in part.split("|")) and not name.startswith("(unmodified") or at % n != k: continue
         # What only a signal handler gets to see shows only in programs that are walked through.
         now = dict(env, SEQ_STEP="2") if name.startswith(("(unmodified,", "begin:", "dress:")) else env
