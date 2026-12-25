@@ -995,6 +995,9 @@ impl Gen<'_> {
             let a = if masked && memory {
                 self.mask(i.op_mask().number(), es, h, u)?; if lig { let only = self.kbytes(first(es)); self.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, only)? }
                 self.load_masked(t[0], u, mem(i, 32 * h as i64).unwrap(), es, vl == 16)?; t[0]
+            } else if lig && memory {
+                // a scalar is no more than itself: what follows may be another page
+                self.i(Instruction::with2(if es == 8 { VEX_Vmovq_xmm_xmmm64 } else { VEX_Vmovd_xmm_rm32 }, x(t[0].number()), mem(i, 0).unwrap()))?; t[0]
             } else { self.load(i, 1, h, t[0])? };
             self.i3(VEX_Vpxor_ymm_ymm_ymmm256, acc, acc, acc)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, mag, a, abs)?;
             let add = |s: &mut Self, r: Register| s.i3(VEX_Vpor_ymm_ymm_ymmm256, acc, acc, r);

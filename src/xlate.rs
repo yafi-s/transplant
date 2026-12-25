@@ -327,7 +327,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     // Function entry: save scratch registers, bring live upper halves up to date.
     let mut same = g.a.create_label(); let mut sites: Vec<(CodeLabel, u64)> = vec![]; g.a.set_label(&mut start)?; g.a.zero_bytes()?; if loose { sites.push((g.unchanged(same)?, entry)) } if let Some(q) = quick { g.unless_zero(q.other.entry)? } g.save_free()?; if quick.is_some() { g.settle_zero(live[ei] | both)? } else { g.guard(live[ei] | both, None)? } g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }
     for (j, i) in ins.iter().enumerate() {
-        starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); g.asked = false; g.small = quick.is_some() && small[j]; g.dead = foreign(i.code()) && flags_dead(ins, j); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = if is_call(j) { 0 } else { (dirty[j] | f.wr | f.sse) & !f.clr & !(k0[j] & !f.wr) & !soon & 0xffff }; let now = (f.wr | f.clr | f.sse) & soon; // changed here, with upper halves that may be non-zero
+        starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); g.asked = false; g.small = quick.is_some() && small[j]; g.dead = foreign(i.code()) && flags_dead(ins, j, slow); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = if is_call(j) { 0 } else { (dirty[j] | f.wr | f.sse) & !f.clr & !(k0[j] & !f.wr) & !soon & 0xffff }; let now = (f.wr | f.clr | f.sse) & soon; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
                 if !foreign(i.code()) { let z = i.mnemonic() == Mnemonic::Vzeroupper; if z { g.mark(mark::CLEARING)? } g.same(i)?; if z { g.mark(mark::CLEARED)? } } else {
@@ -363,11 +363,12 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     out.code = r.code_buffer; Ok((Some(out), met))
 }
 /// Is every status flag written again, after instruction `j`, before anything could see the old value? Only straight on, and nothing on the
-/// way may fault: at a fault the program's handler sees the flags. A signal that arrives in between sees flags nothing was going to use.
-fn flags_dead(ins: &[Instruction], j: usize) -> bool {
+/// way may fault: at a fault the program's handler sees the flags. Nor may anything on the way go to the model (`slow`), which is handed the
+/// whole state. A signal that arrives in between sees flags nothing was going to use.
+fn flags_dead(ins: &[Instruction], j: usize, slow: &Set) -> bool {
     use iced_x86::RflagsBits as F; use Mnemonic::*; let all = F::OF | F::SF | F::ZF | F::AF | F::CF | F::PF; let mut at = ins[j].next_ip();
-    for i in &ins[j + 1..] {
-        if i.ip() != at || i.rflags_read() & all != 0 || i.flow_control() != FlowControl::Next || i.mnemonic() != Lea && touches_memory(i) || matches!(i.mnemonic(), Div | Idiv) { return false }
+    for (k, i) in ins.iter().enumerate().skip(j + 1) {
+        if slow.contains_key(&k) || i.ip() != at || i.rflags_read() & all != 0 || i.flow_control() != FlowControl::Next || i.mnemonic() != Lea && touches_memory(i) || matches!(i.mnemonic(), Div | Idiv) { return false }
         // these leave none of the flags as they were
         if matches!(i.mnemonic(), Add | Sub | Cmp | Neg | And | Or | Xor | Test | Popcnt | Kortestb | Kortestw | Kortestd | Kortestq | Ktestb | Ktestw | Ktestd | Ktestq | Vcomiss | Vcomisd | Vucomiss | Vucomisd | Vptest) { return true }
         at = i.next_ip();
