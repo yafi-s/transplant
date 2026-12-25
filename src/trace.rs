@@ -476,7 +476,10 @@ impl Tracer {
         let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()).filter(|b| r.rip < b.end) else { return Ok(sig) }; let a = self.th[&tid].area.unwrap(); let (mut r, mut c) = self.load(tid)?; let mut m = Remote(pid); let dead = |_| Error::from_raw_os_error(libc::ESRCH);
         let mut st = [0u8; area::USED]; if b.ones | b.zeros != 0 { let mut v = [0u8; 32]; m.read(a + area::V as u64, &mut v).map_err(dead)?; if b.begin(&mut v).is_some() { m.write(a + area::V as u64, &v).map_err(dead)?; c = self.load(tid)?.1 } } m.read(a, &mut st).map_err(dead)?; b.recover(&mut c, &st);
         let mut code = [0u8; 15]; let mut n = 15; while n > 0 && m.read(b.ip, &mut code[..n]).is_err() { n -= 1 } unstop(&self.spaces[&pid].stops, b.ip, &mut code[..n]); let i = Decoder::with_ip(64, &code[..n], b.ip, DecoderOptions::NONE).decode(); self.stats.rewound += 1;
-        if foreign(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut m) { c.rip = b.next; self.store(tid, &mut r, &c)?; return Ok(0) } }
+        // An arithmetic exception that the program has switched on: the model does not raise any, but it notes them. Is one of those real, and not from an element that
+        // the mask excludes?
+        let real = sig == libc::SIGFPE && { let mut d = c.clone(); d.mxcsr &= !0x3f; !matches!(interp::step(&mut d, &i, &mut m), Ok(true)) || d.mxcsr & 0x3f & !(d.mxcsr >> 7) != 0 };
+        if foreign(i.code()) && !real { if let Ok(true) = interp::step(&mut c, &i, &mut m) { c.rip = b.next; self.store(tid, &mut r, &c)?; return Ok(0) } }
         self.uncover(tid, b.ip)?; c.rip = b.ip; self.store(tid, &mut r, &c)?; self.th.get_mut(&tid).unwrap().back = true; Ok(sig)
     }
 
