@@ -90,7 +90,7 @@ def capture(o, names):
             else: shutil.rmtree(s, ignore_errors=True)
             if ok: json.dump(meta, open(f"{s}/meta.json", "w"))
             out(o, "capture", **meta)
-        time.sleep(WINDOW + 10); up = c.poll() is None; kill(c.pid); c.wait(); shutil.copy(f"{live}/log", f"{d}/truth"); out(o, "capture", prog=name, original_alive_at_end=up, truth_lines=lines(), snapshots=good, err=read(f"{live}/err")[-300:].decode(errors="replace"))
+        time.sleep(WINDOW + 10); up = c.poll() is None; code = c.poll(); kill(c.pid); c.wait(); shutil.copy(f"{live}/log", f"{d}/truth"); out(o, "capture", prog=name, exit_code=code, original_alive_at_end=up, truth_lines=lines(), snapshots=good, err=read(f"{live}/err")[-300:].decode(errors="replace"))
         shutil.rmtree(live); subprocess.run(f"tar -C / -cf - opt/t/run/{name} | zstd -q -T0 -3 --long=27 -o {o}/{name}.tar.zst", shell=True, check=True); shutil.rmtree(d)
 
 # ---- wake ----

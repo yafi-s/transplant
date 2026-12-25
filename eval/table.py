@@ -15,7 +15,7 @@ def wilson(k, n):
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
 def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
 med = lambda l: S.median(l) if l else None
-T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"] and r["method"] == "criu"]; methods = [m for m in ("criu", "transplant", "transplant+cached", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
+T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"] and r["method"] == "criu"]; methods = [m for m in ("criu", "transplant", "transplant+source", "transplant+cached", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
 print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
 print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
 real = {p["name"] for p in ALL if not p["constructed"]}
@@ -31,7 +31,7 @@ print("| Constructed programs | " + " | ".join(ident([r for r in T if r["method"
 print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n")
 print("Speed: lines per second of a woken program, in the last third of the time watched, divided by the same of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.\n")
 print("| Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
-g3 = lambda v: f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
+g3 = lambda v: f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
 for p in ALL:
     n = p["name"]; w = [r for r in T if r["method"] == "transplant" and r["prog"] == n and r["result"] != "restore_failed"]
     if not w: continue

@@ -1,0 +1,1 @@
+{"cpu": "AMD EPYC 9V74 80-Core Processor", "avx512": true, "kernel": "7.0.0-1020-azure", "window": 15.0, "methods": ["criu", "transplant+source"]}
