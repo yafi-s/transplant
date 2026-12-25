@@ -93,6 +93,7 @@ First wakes start at very different times depending on where the program was fro
 | Run | Wakes of real programs that pass |
 |---|---|
 | [51800569157](records/51800569157/table.md) | criu 0 of 156, transplant 156 of 156, dravx 5 of 156 |
+| [51812932929](records/51812932929/table.md) | criu 0 of 156, transplant 156 of 156, sde 132 of 156 |
 
 ### Moves between two CPUs that both have AVX-512
 
@@ -123,6 +124,14 @@ Written by hand; the runs are those named above and here.
 - **Dr.avx** (run 51800569157): 5 of 156, all `perl_text`; 0 of 24 constructed ones. The sixth `perl_text` went on with a wrong number. 106 of the 180 left a report of an internal crash of DynamoRIO. In 33 it could attach to no process of the
   program and in 25 to only some; those are failures to attach, not to translate. It had one attempt per process, before the program ran on. bash, frozen and restored on the same machines and attached in the same way, went on in 3 of 3
   trials.
+- **Intel SDE** (run [51812932929](records/51812932929/table.md), version 10.17, two EPYC 7763): attached to the restored programs before they ran on, it passes 132 of 156 wakes of real programs and 4 of 24 of constructed ones;
+  transplant 156 and 24 in the same run. At the end of 178 of the 180 wakes SDE's libraries were in the program; the other two programs had died.
+  - 36 wakes go on with wrong lines, and every one of them is a snapshot with a thread at or near AVX-512 code. Without such a thread 124 of 128 pass and the other 4 stall. With one, 12 of 52 pass. The likely reason is not a
+    mistake in SDE's arithmetic: plain CRIU does not bring the AVX-512 registers back on a CPU that has none, so SDE cannot know what was in them. We did not trace that.
+  - 6 wakes of the two `llama` programs stall, which means fewer than three lines in 30 s; they run, slowly. 2 wakes die.
+  - Speed: in the wakes that pass, SDE prints 0.12 times as many lines per second as transplant (18f6a0c) on the same snapshot; geometric mean over the medians of 26 programs, from 0.017 (`go_hash`) to 1.0 (`py_idle`,
+    which mostly sleeps).
+  - It is meant for developing and testing software, not for this. We publish numbers only, none of its messages.
 - **Between machines with AVX-512**, `in_handler` was frozen inside its handler in all six snapshots, by chance, and only on Xeon 8573C. The registered run therefore says nothing about the other cases.
 
 ### Extra runs for `in_handler`, not part of the registered run
@@ -349,4 +358,4 @@ stopped by one: `java` (`serialize`) and `llama` (AMX). Which libraries contain 
     control group instead.
   - Started from scratch in the same run, bash printed about 108,000 lines in 12 s under Dr.avx, 271,000 to 276,000 under `transplant run`, and 275,000 to 277,000 without a tool. `regs`, and NumPy with OpenBLAS' AVX-512
     kernels, crash under Dr.avx and run under `transplant run`.
-- **Intel SDE** was used once, in the trial run 51639932555, before its licence had been considered. Those results are not used. It stays off unless a person starts the run by hand with the switch `sde`.
+- **Intel SDE**: the result is that of the registered run, above. It had been used once before, in the trial run 51639932555, before its licence had been considered; those results are not used. It stays off unless a person starts the run by hand with the switch `sde`.

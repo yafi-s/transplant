@@ -232,3 +232,4 @@ Their results are in [`RESULTS.md`](RESULTS.md).
 - Written before the results were known: chance froze all six `in_handler` snapshots of the registered run inside the signal handler, and all on Xeon 8573C. So the registered run says nothing about freezing it outside
   the handler, which 3a82c9e failed, nor about its frames going from AMD to Intel. Two extra runs with the same commit of the tool wake older snapshots for that: 8 of run 51766654791 and 18 of run 51749962414.
   6 of these 26 were frozen outside the handler. They are not part of the registered run and are reported separately.
+- Intel SDE was run by hand on 2026-12-25 (51812932929), with the owner's agreement to its licence as reported to us, and counts as part of the first registered run.
