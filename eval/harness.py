@@ -155,7 +155,12 @@ def wake1(p, m, s, truth, method):
     r["restore_seconds"] = round(time.time() - t0, 2)
     if not restored:
         e = [l for f in ("restore.log", "wake.log") for l in read(f"{img}/{f}").decode(errors="replace").splitlines() if "Error" in l][:4]; kill(pid); r.update(result="restore_failed", error=e, tool=tail(read(log.name))); return r
-    dead, end, got, r["start_up"] = watch(f"{live}/log", WINDOW, lambda: alive(pid), m["offset"], time.time() - t0)
+    code = lambda: {l.split(None, 5)[5] for q in members(pid) for l in read(f"/proc/{q}/maps").decode(errors="replace").splitlines() if "x" in l.split()[1] and "/" in l}; before = code(); after = set(); near_end = time.time() + WINDOW - 1
+    def up():
+        if not alive(pid): return False
+        if time.time() > near_end and not after: after.update(code())   # once, near the end
+        return True
+    dead, end, got, r["start_up"] = watch(f"{live}/log", WINDOW, up, m["offset"], time.time() - t0); r["code_loaded_later"] = sorted(after - before)[:20]
     if dead is None and got.count(b"\n", m["offset"]) < MIN_LINES: r["hang"] = states(pid, tool)
     kill(pid)
     for q in extra:
@@ -169,6 +174,7 @@ def wake1(p, m, s, truth, method):
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
     if tool:
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
+        r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
         x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
     if method in ("sde", "dravx") or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r

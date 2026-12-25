@@ -1,2 +1,2 @@
-{ "note": "Dr.avx and the trap and soft modes on a few snapshots of the pilot, and cold start times, to see that these steps work before the full run",
-  "reuse_run": "51726200319", "programs": ["bash_loop", "np_sort", "torch_mlp"], "window": 15, "minutes": 40, "methods": "criu,transplant,transplant+trap,transplant+soft,dravx" }
+{ "note": "the wakes between two machines with AVX-512 that plain CRIU got wrong (AMD to Intel, 0 of 20), now with transplant replacing rcpps and rsqrtps; every direction, same snapshots",
+  "reuse_run": "51724877483", "programs": ["torch_tf"], "diagnostic": ["torch_ops"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }

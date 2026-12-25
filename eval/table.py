@@ -65,6 +65,13 @@ X = [r for r in rows if r["a512"]]
 if any(r["method"] != "criu" for r in X):
     vendor = lambda c: "Intel" if "intel" in c.lower() else "AMD"; xm = list(dict.fromkeys(r["method"] for r in X)); print("\n## Between machines that both have AVX-512\n\n| Program | From | To | " + " | ".join(xm) + " |\n|---|---|---|" + "---|" * len(xm))
     for k in sorted({(r["prog"], vendor(r["src"]), vendor(r["host"])) for r in X}): print(f"| {k[0]} | {k[1]} | {k[2]} | " + " | ".join(cell([r for r in X if r["method"] == m and (r["prog"], vendor(r["src"]), vendor(r["host"])) == k]) for m in xm) + " |")
+ap = [r for r in rows if r.get("approximations")]
+if ap:
+    print("\n### Keeping the approximations of the CPU before\n\nSpeed: steady lines per second under transplant divided by those of the same snapshot under plain CRIU on the same machine.\n\n| Program | From | To | Wakes | Instructions replaced | Places left alone | Search, ms | Speed against plain CRIU | Wakes that loaded more code later |\n|---|---|---|---:|---:|---:|---:|---:|---:|"); cr = collections.defaultdict(list)
+    for r in rows:
+        if r["method"] == "criu" and r.get("late_rate"): cr[r["res"], r["artifact"], r["prog"], r["snap"]].append(r["late_rate"])
+    vendor = lambda c: "Intel" if "intel" in c.lower() else "AMD"; g = collections.defaultdict(list); [g[r["prog"], vendor(r["src"]), vendor(r["host"]) + ("" if r["a512"] else ", no AVX-512")].append(r) for r in ap]
+    for k, l in sorted(g.items()): t = lambda x: [sum(a[x] for a in r["approximations"]) for r in l]; v = [r["late_rate"] / med(c) for r in l if r.get("late_rate") and (c := cr.get((r["res"], r["artifact"], r["prog"], r["snap"])))]; print(f"| {k[0]} | {k[1]} | {k[2]} | {len(l)} | {span(t('places'))} | {span(t('unsure'))} | {span(t('ms'))} | {span(v)} | {sum(bool(r.get('code_loaded_later')) for r in l)} |")
 print("\n## Every failure of transplant\n")
 for r in T + [r for r in X if r["method"] != "criu"]:
     if r["method"].startswith("transplant") and r["result"] != "identical": print(f"- **{r['prog']}** `{r['artifact']}/{r['prog']}.tar.zst` snap{r['snap']}, from {r['src']}, woken on {r['host']} (`{r['res']}`): {r['result']}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "") + f", {r.get('good_lines', 0)} good lines; first bad: {json.dumps(r.get('first_bad'))}; stats {json.dumps(r.get('stats'))}; kernel {r.get('kernel')}; {r.get('error') or ''} {r.get('complaints') or ''} tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`")
