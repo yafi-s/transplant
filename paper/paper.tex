@@ -1,0 +1,200 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage[letterpaper,margin=0.8in]{geometry}
+\usepackage{newtxtext,newtxmath,microtype,booktabs,xcolor,url,listings,enumitem}
+\usepackage[hidelinks]{hyperref}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,aboveskip=4pt,belowskip=4pt}
+\setlist{nosep,leftmargin=*}
+\input{numbers}
+\newcommand{\sys}{\textsc{transplant}}
+\newcommand{\ins}[1]{\texttt{#1}}
+\title{\bfseries Waking Frozen Programs on CPUs\\That Lack Their Instructions}
+\author{\normalsize Draft of 25 December 2026. Red numbers are preliminary.}
+\date{}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Checkpointing a warm process and restoring it elsewhere is how serverless platforms avoid cold starts. It works only between equal CPUs:
+libraries pick their vector code once, at start-up, so a process frozen on a server with AVX-512 dies within milliseconds on one without. We measured
+\GateDead{} survivors among ordinary programs. Platforms respond by pinning snapshots to machine types or by hiding CPU features from everyone.
+
+We present \sys, which lets the frozen process go on. It restores an unmodified CRIU snapshot, catches the first missing instruction in each function,
+translates that function to AVX2 inside the live process, and hands what it cannot translate to a software model that runs there too. The state that the
+new CPU cannot hold lives in memory, including the one part of it that ordinary, non-trapping instructions change. A second pass keeps that state in
+registers, which makes translated loops about as fast as code compiled for the new CPU. We test the model against six server CPUs, the translations against
+the model, and their combination with more than a million random programs.
+
+The same work exposed a quieter failure. Between Intel and AMD, two old instructions return different approximations, so a restored PyTorch training run
+silently goes on with other numbers although nothing is missing: \DriftWrong{} runs moved from AMD to Intel kept their results. \sys{} carries the tables of
+the source CPU along.
+\end{abstract}
+
+\section{Introduction}
+Starting a machine-learning service takes seconds to minutes: interpreters load, libraries initialise, weights are read. Serverless platforms therefore
+freeze a process once it is warm and restore copies of it on demand~\cite{modal_docs,gke_snap,firecracker,snapstart}. The snapshot contains the decisions
+the process has made about its CPU. The C library has bound \ins{strlen} to its AVX-512 version, NumPy its sort, the math library its kernels. On a
+CPU without AVX-512 the first of these instructions raises an exception, and the process is gone.
+
+Clouds are full of such pairs. Of the free runners of one large provider, which we use throughout this paper, some have AVX-512 and some do not, and one
+cannot choose. Providers know the problem and avoid it. They key snapshots by CPU type, require equal features~\cite{gke_snap,gvisor_cr,modal_docs}, or mask
+features so that nobody uses them~\cite{firecracker,crac_cpu}. A recent change to a GPU snapshot tool describes what happens otherwise: the restore
+reports success, then the process dies~\cite{dynamo543}. Each remedy costs capacity or speed, and all of them have to be chosen before the snapshot is taken.
+
+This paper asks whether the snapshot can simply be woken anyway. The difficulty is not emulating an instruction. It is taking over a process in the middle of
+its work, on a CPU that cannot hold all of its registers, and then being right about every bit from there on:
+\begin{itemize}
+\item \textbf{Invisible writes.} On a CPU with AVX-512, an ordinary AVX instruction also clears the upper half of its register. On the new CPU that half
+does not exist, nothing traps, and nobody clears the copy we keep in memory (\S\ref{sec:state}).
+\item \textbf{Anywhere, any time.} Threads were frozen in the middle of loops. Functions are entered from the side, left by exceptions, interrupted by signals,
+and fault half way through an instruction (\S\ref{sec:live}).
+\item \textbf{Speed.} Emulation by trapping costs tens of microseconds per instruction, a factor of ten thousand (\S\ref{sec:fast}).
+\item \textbf{Trust.} A woken program can look healthy and be wrong. One of our early builds wrote ``able'' where the original wrote ``unable''
+(\S\ref{sec:test}).
+\end{itemize}
+
+We make three contributions. First, a system that takes over an unmodified, already frozen process and runs it on a CPU without AVX-512 at about the speed
+of native AVX2 code. Translating AVX-512 to AVX2 has been done for programs that the translator starts~\cite{tang2026dravx}, and emulating missing
+instructions after a migration has been proposed for virtual machines~\cite{montage_patent}; we are not aware of a system that takes over a restored process.
+Second, a way to test such a system end to end, with the bugs it found. Third, a measurement of silent numerical drift when a real training job moves
+between CPU vendors, traced to a single instruction in one library, and a live process that keeps its numbers. The difference between the vendors'
+instructions, and tables as the remedy, are known from replay debugging~\cite{ocallahan2021diverge,ocallahan2021emulate,ocallahan2026remix}.
+
+\section{How bad is it?}\label{sec:problem}
+We froze nine ordinary programs, among them bash, Perl, Python, NumPy and PyTorch, at random moments on machines with AVX-512, and restored them with
+CRIU~\cite{criu_src}. On machines with AVX-512, \GateAlive{} restored snapshots survived. On machines without, \GateDead{} did. None of the programs was
+built for AVX-512: the instructions come from the C library's string functions~\cite{glibc_ifunc} and from numerical libraries that select kernels at run
+time. In every snapshot some thread held non-zero AVX-512 state, so even a CPU that could emulate the instructions would need the registers from the image.
+CRIU itself skips that part of the state on a CPU that has no place for it.
+
+\section{Overview}
+\sys{} asks CRIU to restore the process stopped, attaches to it with \ins{ptrace}, reads the AVX-512 registers from the snapshot, and lets it run. All
+AVX-512 instructions are encoded with a prefix that a CPU without them rejects; we confirmed on 2.3 million random encodings that each raises an exception.
+So nothing has to be found in advance, and code that never uses AVX-512 runs untouched at full speed. When a thread traps, \sys{} finds the function around
+the instruction from unwind tables or symbols, translates all of it, and overwrites the first five bytes of the original with a jump. Later calls
+do not trap. Code without such tables, for example generated at run time, is followed from the point of entry.
+
+An instruction that has no translation is executed by a software model. The model is part of our tool, and the tool, a static executable, is mapped into the
+process as a whole; translated code calls it on a separate stack. Only first encounters and page faults involve the supervisor.
+
+\section{Registers the CPU does not have}\label{sec:state}
+Each thread owns an area reached through the \ins{gs} segment register, which 64-bit Linux programs leave alone. It holds the upper halves of
+\ins{zmm0}--\ins{15}, all of \ins{zmm16}--\ins{31}, and the masks \ins{k0}--\ins{7}. The lower halves stay in the real registers.
+
+Those are shared with the rest of the program, and this is where the trouble is. AVX code, compiled long before AVX-512, writes \ins{ymm3}. The manual says that
+this clears bits 256 to 511 of \ins{zmm3}. Here it does not trap, and our copy of the upper half is now wrong. SSE code may write the same register and must
+\emph{not} clear it. We cannot see either.
+
+Within a function we translate, we see all writes and handle them. At its edges we use evidence. Beside each upper half the area keeps a byte that tells
+whether it is valid, and the value the \emph{lower} half had when translated code last left. On the way back in, a lower half that has changed shows that
+someone wrote the register. Compilers use SSE and AVX forms consistently, in practice the write was an AVX write, and the upper half is zero. A register that
+was rewritten with the same value is the one case we cannot tell apart. We count it, and \pending{no program in our evaluation was wrong because of it}.
+
+Checking all sixteen registers at every entry would be slow. A data-flow analysis finds those whose upper half is read before it is written, and those
+that are changed on some paths but not on others. For the latter we either check at the entry or record each change as it happens, whichever is estimated
+to be cheaper.
+
+\section{Living in someone else's process}\label{sec:live}
+\paragraph{Faults.} An AVX-512 load becomes two loads, and the second may fault. The program must then see the state before the instruction, including the
+registers we had borrowed, because its handler may repair the page and return. For every stretch of translated code we record the original address and
+what has been moved where. After a fault the supervisor restores that state and lets the model execute the instruction, which knows which elements a mask
+excludes. Only if the model faults too does the program get its signal, at the original address. Translations load everything before they write anything.
+
+\paragraph{Calls.} At first, translated functions called others themselves. A million random programs found nothing wrong with that. A C++ program that threw
+an exception was aborted: the unwinder met a return address it did not know. Translated code now jumps back to the original call instruction, and a second
+jump, written over the place where the call returns, leads in again. Every address on the stack is the program's own, which debuggers, exception
+handling and garbage collectors rely on.
+
+\paragraph{Patching.} A jump takes five bytes and may cover several instructions. We place one only where nothing can arrive at a covered instruction: no
+branch, no return, no exception handler, and none of our own returns to a call. If a fault nevertheless sends the program back to a covered instruction, the
+jump is taken out first. Code generated at run time may be replaced, so its translations are checked against a hash before each entry through the
+supervisor, and constants inside such code are read from the original place.
+
+\paragraph{Signals.} The kernel saves the registers it knows. For the rest, a handler gets an area of its own, and a breakpoint at the place it returns to
+brings the old one back. If the model is running when a signal arrives, it finishes its instruction first.
+
+\section{Making it fast}\label{sec:fast}
+\paragraph{Registers for registers.} A 512-bit addition becomes two 256-bit ones. Done naively, the second loads from the area and stores to it, and an
+accumulator in a loop pays the latency of a store and a load in every round. Lowerings are therefore written as if there were unlimited scratch registers,
+and a second pass decides. It gives the slots that loops use most a home in vector registers the function never touches, removes copies, and assigns
+real registers to the rest, borrowing where none is free. A result may move to an earlier place only if no instruction that can fault lies between. On our
+\Kernels{} loops this pass brought the average from \KernelFirst{} to \KernelMean{} times the time of the same source compiled for AVX2.
+
+\paragraph{Huge functions.} Kernels in numerical libraries have more than 40{,}000 instructions, of which a program uses a few loops. We translate the
+3{,}000 that are reached first from where the program is, and more when it leaves them.
+
+\paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
+the original code. The next wake puts them in place before the program runs and does not trap at all. A NumPy program printed its first new line after
+\WakeWarm{} instead of \WakeCold{} seconds.
+
+\section{Same features, other numbers}\label{sec:drift}
+While checking that our snapshots also survive between two machines with AVX-512, we found one that survived and was wrong. PyTorch, training a small
+transformer, went on with other numbers whenever it was moved from AMD to Intel with plain CRIU: \DriftWrong{} matched the original. Every other direction
+was right, \DriftRight.
+
+We traced it to AdamW's square root. Intel MKL, linked into PyTorch, chooses a kernel when the program starts. On AMD CPUs it picks one built on
+\ins{rsqrtps}, an SSE instruction from 1999 that returns an approximation. The manuals bound its error and leave the value open; AMD and Intel use different
+tables, and 53\,\% of all significands give different results. The kernel refines the value, but does not round it correctly, so the difference survives.
+On Intel CPUs MKL picks a kernel with \ins{vrsqrt14ps}, whose results are the same on both. That a moved virtual machine could suffer from these
+instructions was pointed out in 2013~\cite{dawson2013}; we have not found a report of it happening to a training job.
+
+We measured \ins{rcpps} and \ins{rsqrtps} for every significand on eight CPU models. There is one table per vendor, of 2{,}048 to 8{,}192 entries. If a snapshot
+comes from the other vendor, \sys{} finds these instructions in all functions of all mapped files (\TorchApprox{} in our PyTorch process), puts a breakpoint
+on each, and translates the functions that are reached, with a table lookup in place of the instruction. This works on CPUs with AVX-512 as well, where
+everything else runs natively. The tables agree with the hardware for all $2^{32}$ inputs on both vendors. With them, \DriftFixed{} moves of two
+PyTorch programs from AMD to Intel went on exactly as on the source machine; with plain CRIU, 0 of 16 of the same snapshots did.
+
+The goal is that a program goes on as it would have on the CPU it came from, not that it equals a fresh start on the new one: MKL's choice was made and stays.
+The x87 functions also differ between vendors, by one unit in the last of 64 places. There is no table for those; \sys{} reports the first use.
+
+\section{How we know it is right}\label{sec:test}
+\paragraph{The model} is compared with real CPUs. For each of \ModelForms{} instruction forms, at least 2{,}000 random cases with random registers, masks,
+rounding modes and memory operands run natively and in the model. Six server CPUs of both vendors took part. When we added the exception flags to the
+comparison, \FlagForms{} forms were wrong, although all values were right. That matters: NumPy prints warnings from these flags.
+
+\paragraph{The translations} are compared with the model, which needs no AVX-512. \Lowered{} forms are translated.
+
+\paragraph{Combinations.} Single instructions did not show the bug that turned ``unable'' into ``able'': an upper half was lost when a function was entered in
+its middle. \ins{seqtest} generates small programs of several functions with loops, calls, tail calls, jumps into the middle and page faults, runs them
+step by step in the model and at full speed in translation, and compares the complete state whenever control leaves translated code. The last complete run had
+\SeqPrograms{} programs without a difference. Every failure is reduced to a few instructions and kept.
+
+\paragraph{Does the test notice?} We inject \Mutants{} deliberate bugs into the translator, one at a time. \pending{Results.}
+
+\paragraph{What it missed.} Three serious bugs were found otherwise: the exceptions above, by thinking about return addresses; wrong exception flags, by asking
+what NumPy reads; and a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Random
+tests check the state we thought of comparing.
+
+\section{Evaluation}\label{sec:eval}
+\pending{27 programs, 162 snapshots, registered before the run: outcomes for CRIU alone, \sys{} and Dr.avx; speed against a fresh start of the same program on
+the same machine; time to the first new output, first wake and later wakes; moves between vendors. A language model frozen in the middle of a sentence.}
+
+\section{Limits}
+Snapshots of programs that use AMX or half-precision AVX-512 are not supported, nor are programs that use \ins{gs} themselves. A signal handler that inspects the
+saved vector state sees only the part this CPU has. Libraries loaded after waking choose code for the new CPU, which is right for AVX-512 but means that
+their approximations are not replaced. The supervisor stays attached, so the process cannot be debugged at the same time. Rewriting relies on
+finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
+
+\section{Related work}
+\paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003} for programs it launches,
+and also keeps the missing registers in thread-local memory. Its public code does not mention exception flags or snapshots. Chimera~\cite{he2026chimera} rewrites
+RISC-V extensions so that threads can move between unequal cores, with registers in memory and a fault handler for what static rewriting missed; the program
+is prepared ahead of time. Emulating missing instructions on a fault is old~\cite{opemu_linux,arm64_legacy,georgakoudis2014}; others move the thread to a
+capable core instead~\cite{li2010,brantsch2019}.
+\paragraph{Migration.} A patent describes trapping and emulating AVX-512 instructions after the migration of a virtual machine~\cite{montage_patent}, one
+instruction at a time. Undo replays recordings whose AVX-512 use comes from the C library~\cite{undo_avx512}. Dapper~\cite{bapat2024dapper} and
+Popcorn~\cite{barbalace2015popcorn,barbalace2017} move processes between instruction sets with help from the compiler. A study of migration between unequal
+x86 processors~\cite{ishiguro2026migcheck} shows that masking a feature does not stop programs from using it.
+\paragraph{Approximations.} O'Callahan described the vendors' different \ins{rsqrtss} when a recording diverged, and corrected it with difference tables for
+replayed programs~\cite{ocallahan2021diverge,ocallahan2021emulate}; the code is now part of rr~\cite{ocallahan2026remix}. A console emulator patches games the same
+way~\cite{shadps4_5241}. MKL offers a mode that avoids these instructions if it is set before the program starts~\cite{onemkl_cnr}.
+\paragraph{Rewriting and testing.} Placing jumps over live code is studied in~\cite{chamith2016,chamith2017,duck2020}; lazypoline~\cite{jacobs2024lazypoline} also
+traps first and patches then. Testing emulators against hardware goes back to~\cite{martignoni2009,martignoni2012}.
+
+\section{Conclusion}
+A frozen process is worth more than the CPU type it was frozen on. With a model checked against hardware, translation in place, and care for the state that nobody
+sees change, it can go on where the instructions it was using do not exist, and it can keep its numbers where they mean something slightly different.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

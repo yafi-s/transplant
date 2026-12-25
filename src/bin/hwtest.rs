@@ -135,7 +135,7 @@ fn main() {
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
-        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let mut flagbad = 0u64; let (mut slow, mut rewound, mut declined) = (0u64, 0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
+        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let (mut flagbad, mut early) = (0u64, 0u64); let (mut slow, mut rewound, mut declined) = (0u64, 0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
         for _ in 0..n {
             let Some(mut ins) = build(code, &mut r) else { noenc += 1; break }; let mem = ins.op_kinds().any(|k| k == OpKind::Memory); if faults && !mem { continue }
             let vsib = ins.memory_index().is_vector_register();
@@ -175,7 +175,7 @@ fn main() {
                 if (sig != 0) != soft_fault { ran += 1; bad += 1; if bad == 1 { first = format!("{ins} mask={:x} operand at {} | hw signal {sig}, model fault {soft_fault}", start.k[ins.op_mask().number() & 7], if addr > lo + 4096 { format!("end-{}", hi - addr) } else { format!("start{:+}", addr as i64 - lo as i64) }) } continue }
                 if sig != 0 {
                     // Both faulted: neither may have stored anything, except scatters, which complete element by element.
-                    ran += 1; let (h, m) = (get() != mem0, softmem != mem0);
+                    ran += 1; if unsafe { (&raw const MX_AT).read() } != start.mxcsr { early += 1 } let (h, m) = (get() != mem0, softmem != mem0);
                     if (h || m) && !(vsib && mem_dest(&ins)) { bad += 1; if bad == 1 { first = format!("{ins} mask={:x} | stored before faulting: hw {h}, model {m}", start.k[ins.op_mask().number() & 7]) } }
                     continue
                 }
@@ -188,7 +188,7 @@ fn main() {
         }
         let st = if jit.is_some() && slow > 0 && ran == 0 && bad == 0 { "software" } else if jit.is_some() && bad > 0 { "WRONG" } else if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if ran == 0 { "no-memory-form" } else if bad > 0 { "WRONG" } else if flagbad > 0 { "FLAGS" } else if native || jit.is_some() { "ok" } else { "runs" }; let _ = rewound;
         *tot.entry(st).or_default() += 1;
-        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"flagbad\":{flagbad},\"software\":{slow},\"rewound\":{rewound},\"declined\":{declined},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
+        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"flagbad\":{flagbad},\"flags_despite_fault\":{early},\"software\":{slow},\"rewound\":{rewound},\"declined\":{declined},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
     }
     eprintln!("native={native} seed={seed} {tot:?}");
 }
@@ -203,9 +203,9 @@ fn diff(i: &Instruction, s: &Cpu, hw: &Cpu, sw: &Cpu, m: bool) -> String {
 // ---- survive an instruction this CPU does not have ----
 extern "C" { fn sigsetjmp_shim(b: *mut u64) -> i32; }
 global_asm!(".globl sigsetjmp_shim", "sigsetjmp_shim:", "mov [rdi],rbx; mov [rdi+8],rbp; mov [rdi+16],r12; mov [rdi+24],r13; mov [rdi+32],r14; mov [rdi+40],r15; lea rdx,[rsp+8]; mov [rdi+48],rdx; mov rdx,[rsp]; mov [rdi+56],rdx; xor eax,eax; ret");
-static mut JB: [u64; 8] = [0; 8]; static mut SIG: i32 = 0;
+static mut JB: [u64; 8] = [0; 8]; static mut SIG: i32 = 0; static mut MX_AT: u32 = 0; // MXCSR when the signal came
 extern "C" fn on_ill(sig: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void) {
-    unsafe { SIG = sig; let g = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext.gregs; let j = &raw const JB; let j = &*j;
+    unsafe { SIG = sig; MX_AT = *(*((&raw const (*(u as *mut libc::ucontext_t)).uc_mcontext as *const u8).add(23 * 8) as *const *const u32)).add(6); let g = &mut (*(u as *mut libc::ucontext_t)).uc_mcontext.gregs; let j = &raw const JB; let j = &*j;
         for (r, v) in [(libc::REG_RBX, 0), (libc::REG_RBP, 1), (libc::REG_R12, 2), (libc::REG_R13, 3), (libc::REG_R14, 4), (libc::REG_R15, 5), (libc::REG_RSP, 6), (libc::REG_RIP, 7)] { g[r as usize] = j[v] as i64 } g[libc::REG_RAX as usize] = 1; }
 }
 unsafe fn install() {

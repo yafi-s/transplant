@@ -34,3 +34,10 @@ init=67460af532d5 start=20001000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,2:62f17e48
 init=ef4ff08e443d start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=11,0,0,0:9062936dc525fcf86221344058c30f85ecffffff6262452d2ced
 init=3d4981fa0dcb start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,0:62a1fe4e7fff62924522a6e962b14dcafef262e3bdc13ac7036291554274d56293d50d3ec10462617e486f46e462b27d4690bc470008000062927d4821ef62035d4025fb0162f24dc13dff62a14cae57ee62934d481ed1b162a17f8f70ee0362e2d54f76dd
 init=17bf650fc628 start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,0:c3 f=11,0,0,0:62e1fe4b7ff462f165c969e362f255cf16e39062a17f497fe66282d54db8db0f85edffffff62627e4838ec
+# a register borrowed after a load that may fault: after the rewind it held whatever the slot held before
+init=4953b608d04a start=20001000 side=0 soft=0 tails=1 f=00,0,0,0:c3 f=11,0,0,0:62f16d4e748e7e00000062f1fd49c286e40700000ec3
+# the same at a fault that is delivered
+init=6d7003039170 start=20000000 side=0 soft=0 tails=1 f=00,0,0,0:e8fb0f0000 f=10,0,0,0:62f19548c29930120000a8
+# a jump table in the part of the function that is not translated leads behind a jump
+init=706875d1784f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:e812100000c3 f=10,1,3,6:90c5ed5fd2b818200020ffe062b27dcb13d4e8e90f0000909041ffcf0f85deffffffc3 f=11,0,0,0:c3
+init=2bdaa0cf027f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0000c3 f=10,1,2,0:c5f9918715080000b81b100020ffe062927d2a1cf0e8e60f00009090e900000000c3 f=11,0,0,0:c3
