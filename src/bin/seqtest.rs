@@ -195,7 +195,7 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
         let (n, k) = p.at(c.rip)?; let x = &p.f[n].ins[k];
         // Which of the two runs it: translated code is entered at a patched first instruction or at any AVX-512 instruction.
         let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry; if !listed { inside_tr = false } if !inside_tr { let e = before && !patched; inside_tr = patched || listed && needs_avx512(x.i.code()); t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = inside_tr; before = inside_tr;
-        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push(inside_tr); inside_tr = false } FlowControl::Return => inside_tr = callers.pop().unwrap_or(false), FlowControl::IndirectBranch => inside_tr = false, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
+        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push(inside_tr); inside_tr = false } FlowControl::Return => { inside_tr = callers.pop().unwrap_or(false); before |= inside_tr } FlowControl::IndirectBranch => inside_tr = false, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
         if i.memory_base() == Register::RSP && !x.writes { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
         if needs_avx512(i.code()) {
@@ -250,7 +250,7 @@ impl Run<'_> {
     fn run(&mut self, mut c: Cpu) -> Verdict {
         let p = self.p; let mut lockstep = true; // the reference step is known exactly
         loop {
-            let ip = c.rip; if (JIT..self.end).contains(&ip) { self.hit("return into translated code"); self.floor = self.cur + 1; match self.translated(c, ip) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
+            let ip = c.rip; if (JIT..self.end).contains(&ip) { self.hit("return into translated code"); self.floor = self.cur; match self.translated(c, ip) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
             if !lockstep { // control has just left translated code: find the step where the reference does the same
                 let s = (self.floor..self.t.steps.len()).find(|s| self.t.steps[*s].exits).filter(|s| self.t.steps[*s].c.rip == ip);
                 let Some(s) = s else { return Verdict::Bad("control", format!("translated code went to {ip:x}, where the reference does not leave it")) }; self.cur = s; lockstep = true; let mut v = c.clone(); load(&mut v, true);
