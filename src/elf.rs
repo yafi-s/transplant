@@ -2,14 +2,14 @@
 use crate::state::Mem;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug)]
-pub struct Map { pub start: u64, pub end: u64, pub exec: bool, pub off: u64, pub name: String }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Map { pub start: u64, pub end: u64, pub exec: bool, pub off: u64, pub name: String, pub ino: u64 }
 
 pub fn maps(pid: i32) -> std::io::Result<Vec<Map>> {
     Ok(std::fs::read_to_string(format!("/proc/{pid}/maps"))?.lines().filter_map(|l| {
         // range, permissions, offset, device, inode; the rest is the name, which may contain spaces
-        let mut rest = l; let mut next = || { let t = rest.trim_start(); let n = t.find(' ').unwrap_or(t.len()); let (a, b) = t.split_at(n); rest = b; a }; let (r, p, o, _, _) = (next(), next(), next(), next(), next()); let off = u64::from_str_radix(o, 16).ok()?; let (a, b) = r.split_once('-')?; let name = rest.trim_start().trim_end_matches(" (deleted)").replace("\\012", "\n");
-        Some(Map { start: u64::from_str_radix(a, 16).ok()?, end: u64::from_str_radix(b, 16).ok()?, exec: p.contains('x'), off, name })
+        let mut rest = l; let mut next = || { let t = rest.trim_start(); let n = t.find(' ').unwrap_or(t.len()); let (a, b) = t.split_at(n); rest = b; a }; let (r, p, o, _, ino) = (next(), next(), next(), next(), next()); let off = u64::from_str_radix(o, 16).ok()?; let (a, b) = r.split_once('-')?; let name = rest.trim_start().trim_end_matches(" (deleted)").replace("\\012", "\n");
+        Some(Map { start: u64::from_str_radix(a, 16).ok()?, end: u64::from_str_radix(b, 16).ok()?, exec: p.contains('x'), off, name, ino: ino.parse().unwrap_or(0) })
     }).collect())
 }
 
@@ -18,6 +18,16 @@ pub fn module(maps: &[Map], addr: u64) -> Option<(&Map, u64)> {
     let m = maps.iter().find(|m| m.start <= addr && addr < m.end)?; if m.name.is_empty() || m.name.starts_with('[') { return None }
     // Several copies of one file may be mapped: take the closest header at or below.
     let base = maps.iter().filter(|x| x.name == m.name && x.off == 0 && x.start <= m.start).map(|x| x.start).max()?; Some((m, base))
+}
+
+/// The function that the dynamic linker calls whenever it has changed what is loaded, made for debuggers. `None` for a program without one.
+pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> {
+    let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; let base = aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == 7)?.1; if base == 0 { return None }
+    let mut q = |a: u64| -> Option<u64> { let mut b = [0u8; 8]; m.read(a, &mut b).ok()?; Some(u64::from_le_bytes(b)) }; if q(base)? as u32 != u32::from_le_bytes(*b"\x7fELF") { return None } let (ph, n) = (base + q(base + 32)?, q(base + 56)? & 0xffff); let mut d = None; for i in 0..n { let p = ph + 56 * i; if q(p)? as u32 == 2 { d = Some((base + q(p + 16)?, q(p + 40)?)) } }
+    // Some versions of glibc turn the addresses in this table into absolute ones, others leave them alone.
+    let (at, size) = d?; let (mut sym, mut names, mut len) = (0, 0, 0); for i in 0..size / 16 { let (k, v) = (q(at + 16 * i)?, q(at + 16 * i + 8)?); let v2 = if v < base { v + base } else { v }; match k { 6 => sym = v2, 5 => names = v2, 10 => len = v, _ => {} } }
+    if sym == 0 || names <= sym || len > 1 << 20 { return None } let mut s = vec![0u8; (names - sym).min(24 * 8192) as usize]; m.read(sym, &mut s).ok()?; let mut t = vec![0u8; len as usize]; m.read(names, &mut t).ok()?; let want = b"_dl_debug_state\0";
+    s.chunks_exact(24).find(|e| t.get(u32::from_le_bytes(e[..4].try_into().unwrap()) as usize..).is_some_and(|x| x.starts_with(want)) && e[6..8] != [0, 0]).map(|e| base + u64::from_le_bytes(e[8..16].try_into().unwrap()))
 }
 
 /// Function bounds of one loaded module, from `.eh_frame_hdr`.
