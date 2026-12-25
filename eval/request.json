@@ -1,2 +1,2 @@
-{ "note": "one snapshot, the hang of run 51722178407: 10 wakes with each of two builds on every waking machine",
-  "reuse_run": "51722178407", "programs": ["torch_tf"], "only": ["snap-7/torch_tf/1"], "every_machine": true, "repeat": 10, "minutes": 40, "methods": "transplant,transplant@5a9129d" }
+{ "note": "does torch_tf itself compute something else on AMD and Intel? Fresh starts and plain CRIU wakes on every machine, and one hash per PyTorch operation",
+  "programs": ["torch_tf"], "diagnostic": ["torch_ops"], "snapshots": 1, "machines_per_program": 6, "every_machine": true, "window": 15, "minutes": 45, "methods": "criu,transplant" }

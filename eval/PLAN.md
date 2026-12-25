@@ -1,75 +1,123 @@
 # Plan for the end-to-end evaluation
 
-Written before the first full run; later changes are listed at the bottom with their reason. Trial runs with a few programs came first, to
-get the machinery working. They are not part of the results.
+Registered before the full run. Runs made before it, and every later change, are listed at the bottom with their reason.
 
 **Question.** A process is frozen with CRIU on a machine with AVX-512 and restored on one without. How often does it go on to print exactly
 what the original printed?
 
 ## Programs
 
-27 programs, listed with their exact commands in [`programs.py`](programs.py): 25 real ones and 2 constructed ones (`regs`, `regs_vex`), which
-are always reported apart. The real ones cover shells and interpreters, NumPy, PyTorch (including run-time generated code), Node.js, Java,
-redis, SQLite, compressors, OpenSSL, x264, x265, dav1d through ffmpeg, llama.cpp and a static Go program. `go_hash` and `py_idle` are there
-because they may well survive without help.
+All 27 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last two are constructed and
+never enter the totals of the others. Exact commands: [`programs.py`](programs.py).
 
-All run without end and print numbered lines. Most lines are a hash chained over all earlier work, so a wrong bit in any step changes every
-later line. Programs in `/opt/t` are byte-identical on both machines. No program was chosen or dropped because of how a tool behaves on it.
+| | Program | What it is | Warm-up |
+|---:|---|---|---:|
+| 1 | `bash_loop` | bash string handling | 4 s |
+| 2 | `perl_text` | perl regular expressions | 4 s |
+| 3 | `py_idle` | Python, mostly asleep | 4 s |
+| 4 | `py_json` | Python json and re | 4 s |
+| 5 | `py_sqlite` | Python with SQLite | 4 s |
+| 6 | `np_blas` | NumPy matrix products, OpenBLAS, 2 threads | 4 s |
+| 7 | `np_blas_mt` | NumPy linear solve and products, OpenBLAS, 4 threads | 4 s |
+| 8 | `np_sort` | NumPy sorting (AVX-512 sort kernels) | 4 s |
+| 9 | `np_ufunc` | NumPy exp, tanh, sin, masks, reductions | 4 s |
+| 10 | `torch_mlp` | PyTorch small network, 2 threads | 8 s |
+| 11 | `torch_tf` | PyTorch transformer training, 4 threads | 10 s |
+| 12 | `torch_conv` | PyTorch convolutions, code generated at run time by oneDNN | 8 s |
+| 13 | `node_json` | Node.js JSON, UTF-8, base64, hashing | 4 s |
+| 14 | `java` | Java, vector loops compiled at run time by HotSpot | 8 s |
+| 15 | `redis` | redis-server and a client, two processes | 4 s |
+| 16 | `sqlite_cli` | sqlite3 shell fed through a pipe | 4 s |
+| 17 | `gzip` | gzip in a pipeline | 4 s |
+| 18 | `zstd` | zstd, 2 workers, in a pipeline | 4 s |
+| 19 | `xz` | xz, 2 workers, in a pipeline | 4 s |
+| 20 | `openssl` | OpenSSL AES-GCM, ChaCha20-Poly1305, SHA-2, SHA-3, RSA | 4 s |
+| 21 | `x264` | x264, hand-written AVX-512 | 5 s |
+| 22 | `x265` | x265 with its AVX-512 code switched on | 6 s |
+| 23 | `ffmpeg_av1` | ffmpeg decoding AV1 with dav1d, hand-written AVX-512 | 5 s |
+| 24 | `llama` | llama.cpp, SmolLM2-135M, greedy, 2 threads | 6 s |
+| 25 | `go_hash` | static Go program without libc | 4 s |
+| 26 | `regs` | constructed: every AVX-512 register live across a loop | 2 s |
+| 27 | `regs_vex` | constructed: also clears upper halves without changing lower halves | 2 s |
 
-`regs` keeps all 32 zmm registers and 7 masks live across a loop. `regs_vex` also rewrites registers with a VEX instruction that clears the
-upper half without changing the lower half: a case we expect to be hard to follow from outside.
+`go_hash` and `py_idle` are there because they may well survive without help. `regs` keeps all 32 zmm registers and 7 masks live across a loop.
+`regs_vex` also rewrites registers with a VEX instruction that clears the upper half without changing the lower half, a case we expect to be hard
+to follow from outside.
+
+All programs run without end and print numbered lines. Most lines are a hash chained over all earlier work, so a wrong bit in any step changes
+every later line. `/opt/t` holds the same bytes on both machines.
+
+## Numbers fixed in advance
+
+| | |
+|---|---|
+| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **162 in all** (150 of real programs, 12 constructed) |
+| Moment of a snapshot | after warm-up and 3 printed lines, then a random pause of 0.3 to 4 s before each |
+| The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
+| A wake is watched for | **30 s** after the restore, or until the first process is gone |
+| Wakes | every snapshot once with each method; once more with plain CRIU on a machine with AVX-512 (the control) |
+| Fresh starts | every program once per machine that wakes it, measured for 10 s after warm-up plus 5 s |
+
+If fewer than two machines with AVX-512 turn up, there are fewer snapshots, and the table shows how many.
 
 ## Procedure
 
-1. **Freeze**, on a machine with AVX-512. Start the program, wait until it has printed 3 lines and its warm-up time is over, then take 3
-   snapshots after random pauses of 0.3 to 4 s each, leaving the original running. Each program is captured on two machines if there are two:
-   up to 6 snapshots per program, about 160 in all. The original then runs for another 25 s; its complete output is **the truth**.
-   For every thread we record whether the next instruction is AVX-512 ("at") or one of the next 16 in a straight line is ("near").
-2. **Wake**, on a machine without AVX-512, for 15 s, each snapshot with each method:
-   `criu` (CRIU with its CPU check off), `transplant`, `sde` (CRIU leaving the process stopped, then Intel SDE attached to every process of
-   the tree), `dravx` (the same with Dr.avx). A separate test shows whether the last two can attach to an ordinary process on that machine.
-3. **Control**: machines in the second stage that do have AVX-512 wake the same snapshots with plain CRIU. If a control fails, the fault is
-   in our procedure or in CRIU, not in the CPU.
-4. **Speed**: the same program is started from scratch on the waking machine and measured for 10 s after its warm-up.
+1. **Freeze** on a machine with AVX-512, leaving the original running. For every thread we record whether the next instruction is AVX-512 ("at") or
+   one of the next 16 in a straight line is ("near").
+2. **Wake** on a machine without AVX-512, with each method: `criu` (CRIU with its CPU check off), `transplant`, `sde` (CRIU leaves the process
+   stopped, Intel SDE is attached to every process of the tree), `dravx` (the same with Dr.avx). A self-test shows whether the last two can start an
+   AVX-512 program and attach to an ordinary process on that machine.
+3. **Control:** machines of the second stage that have AVX-512 wake the same snapshots with plain CRIU. If a control is not a pass, the cause lies in
+   our procedure, in CRIU, or in a difference between the two AVX-512 CPUs, not in missing instructions.
+4. **Fresh starts** show the speed to compare with, and whether the program computes the same on both CPUs at all.
 
 GitHub decides which CPUs we get. Machines register what they are and share the work by a fixed rule ([`plan.py`](plan.py)).
 
-## Outcomes
+## What counts as what
 
-One of these for each snapshot and method:
+Exactly one of these for each wake:
 
-| Outcome | Meaning |
-|---|---|
-| identical | the first process is alive after 15 s, printed at least 3 whole lines, and every line equals the truth |
-| different | some line differs from the truth, whether or not the process died later |
-| dead | all lines printed were right, but the first process is gone |
-| stalled | alive, nothing wrong, fewer than 3 new lines |
-| restore failed | CRIU or the tool gave up before the program ran |
+| Outcome | In the records | Meaning |
+|---|---|---|
+| **pass** | `identical` | the first process is alive at the end of the 30 s, at least 3 whole new lines were printed, and every one equals the truth |
+| **wrong** | `different` | some line differs from the truth, whether or not the process died later |
+| **hang** | `stalled` | alive, nothing wrong, fewer than 3 new lines. The state of every thread is recorded |
+| **dead** | `dead` | every printed line was right, but the first process is gone |
+| **restore failed** | `restore_failed` | CRIU or the tool gave up before the program ran |
 
-**Success is "identical" and nothing else**; the denominator is every snapshot CRIU could take. If a woken program gets further than the
-truth, the lines beyond it are not checked (`beyond_truth` in the records).
+**Success is "pass" and nothing else.** The denominator is every snapshot CRIU could take and we tried to wake. A repeat of a wake never replaces the
+first result.
 
-- The main number is the share of identical wakes over all real programs, per method.
-- Two further rows are fixed in advance: only snapshots whose control was identical, and only snapshots with a thread at or near AVX-512.
-- transplant counts "ambiguous" events, where it cannot tell whether an upper half was cleared behind its back. A run with such events and
-  right output counts as identical, and the table says how many runs had any.
-- Programs that do not start or that CRIU cannot dump are listed with the error. Snapshots not reached before the time limit are listed as
-  not woken; they are not failures, and not successes.
-- A repeat with a newer version of the tool is a new row of results with its own commit. Earlier results stay.
+- Main number: the share of passes over all real programs, per method.
+- Fixed further rows: only snapshots whose control passed; only snapshots with a thread at or near AVX-512; constructed programs.
+- Every wake is listed with **the number of lines checked**. A pass with few lines is a pass, but the table shows how little it proves: per program we give
+  the fewest and the median.
+- If a woken program gets further than the truth, the lines beyond it are not checked (`beyond_truth` in the records).
+- transplant counts "ambiguous" events, where it cannot tell whether an upper half was cleared behind its back. A run with such events and right output
+  is a pass, and the table says how many runs had any.
+- Programs that do not start or that CRIU cannot dump are listed with the error. Snapshots not reached before the time limit are listed as not woken: neither
+  a success nor a failure.
+- A later version of the tool gets its own run and its own table, with its commit. Earlier results stay.
 
 ## Known limits
 
-- 15 s shows that a program goes on correctly for 15 s, not for ever.
+- 30 s shows that a program goes on correctly for 30 s, not for ever.
 - Several snapshots come from one run of a program, so they are not independent.
 - Virtual machines on shared hosts: speeds are noisy, and we report medians.
 - "At" and "near" describe where a thread stopped, not whether its AVX-512 state is still needed.
+- Every machine without AVX-512 seen so far is an AMD EPYC 7763.
+
+## Runs before the full run
+
+| Run | What | Result used? |
+|---|---|---|
+| 51639932555 | trial with 4 programs, 2 snapshots each | no; it was for getting the machinery to work |
+| 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
 
 ## Changes
 
-- 2026-12-24, before the full run: SDE is started with `-future`. In the trial it refused the first AVX-512 instruction because by default it
-  checks against the host's CPU, which would have been an unfair test. Dr.avx is started with `-verbose`, to learn why it cannot attach.
-- 2026-12-24: the numerical and interpreter programs ran first, by themselves (run 51722178407, criu and transplant only). That run is reported
-  separately; the full run takes new snapshots of every program.
-- 2026-12-24: the table also gives the number of lines checked, because slow programs print few in 15 s.
-- 2026-12-24: `torch_ops` was added to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that
-  has AVX-512. It is a tool for finding a cause and does not appear in any total.
+- SDE is started with `-future`. In the trial it refused the first AVX-512 instruction because by default it checks against the host's CPU, which would have been
+  an unfair test. Dr.avx is started with `-verbose`, to learn why it cannot attach.
+- The number of lines checked is reported because slow programs printed as few as 12 in 15 s. For the same reason a wake is now watched for 30 s instead of 15.
+- `torch_ops` exists to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that has AVX-512. It is a tool for finding
+  a cause and is in no total.

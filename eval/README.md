@@ -14,12 +14,15 @@ prints the tables in the run's summary. If no machine without AVX-512 turns up a
 |---|---|
 | `programs` | names from `programs.py`; leave out for all |
 | `snapshots`, `machines_per_program` | snapshots per run of a program, and on how many machines it runs (3 and 2) |
-| `methods` | any of `criu,transplant,sde,dravx` |
+| `methods` | any of `criu,transplant,sde,dravx`; `transplant@COMMIT` is an older build |
 | `reuse_run` | number of an earlier run whose snapshots are woken again, with today's tool |
 | `repeat` | wake every snapshot this many times |
+| `window` | seconds a woken program is watched (30) |
+| `only`, `every_machine` | restrict to snapshots like `snap-7/torch_tf/1`; do not share the work but give all of it to every machine |
+| `diagnostic` | tools for finding causes, never in the totals |
 | `minutes` | time limit per waking machine; what is left over is listed, not hidden |
 
-Raw records are in the artifacts `res-*` (90 days), snapshots with their truth in `snap-*` (60 days), one archive per program.
+Raw records are in the artifacts `res-*` (90 days), snapshots with their truth in `snap-*` (90 days), one archive per program.
 `python3 eval/table.py DIR` turns downloaded `res-*` folders into the tables. To wake one snapshot by hand, unpack the artifact `prefix` and
 the program's archive at `/`, copy `snapN/live` over `/opt/t/run/PROGRAM/live`, and run
 `transplant wake /opt/t/run/PROGRAM/snapN/img -- --file-locks` as root.
@@ -30,5 +33,5 @@ the program's archive at `/`, copy `snapN/live` over `/opt/t/run/PROGRAM/live`, 
 | `build_prefix.sh`, `build_dravx.sh`, `fetch_criu.sh` | what both machines need, built once per run |
 | `harness.py` | capture, wake, compare |
 | `ticket.py`, `plan.py` | how machines register and share the work |
-| `rivals.sh` | fetches Intel SDE from Intel's server; it is not part of any artifact |
+| `rivals.sh` | fetches Intel SDE from Intel's server; it is not part of any artifact or cache. Its licence (Intel Simplified Software License) asks for no acceptance step and does not restrict automated download, benchmarks or publishing results; it forbids reverse engineering |
 | `table.py` | tables from the records |

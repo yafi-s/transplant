@@ -6,7 +6,7 @@ import glob, json, os, random, re, shutil, signal, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from programs import ALL, BY, ENV
 RUN = "/opt/t/run"; HERE = os.path.dirname(os.path.abspath(__file__)); rng = random.SystemRandom()
-WINDOW = float(os.environ.get("EVAL_WINDOW", 15)); SNAPSHOTS = int(os.environ.get("EVAL_SNAPSHOTS", 3)); MIN_LINES = 3; CRIU = ["--file-locks"]
+WINDOW = float(os.environ.get("EVAL_WINDOW", 30)); SNAPSHOTS = int(os.environ.get("EVAL_SNAPSHOTS", 3)); MIN_LINES = 3; CRIU = ["--file-locks"]
 def read(p, d=b""):
     try:
         with open(p, "rb") as f: return f.read()
