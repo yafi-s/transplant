@@ -652,7 +652,7 @@ impl Tracer {
                 else { if self.store.is_some() { if let Some(k) = self.keep(tid) { self.gone.insert(tid, k); } } self.ended.retain(|e| e.0.elapsed().as_secs() < 5); if let Some(s) = self.spaces.remove(&tid) { if self.ended.len() < 16 { self.ended.push((std::time::Instant::now(), s)) } } } } } if tid == self.main { self.exit = Some(if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 128 + libc::WTERMSIG(st) }) } if self.th.is_empty() { return Ok(()) } continue }
             if !libc::WIFSTOPPED(st) { continue }
             let (sig, ev) = (libc::WSTOPSIG(st), st >> 16);
-            if !self.th.contains_key(&tid) { self.early.insert(tid, (st, std::time::Instant::now())); unsafe { libc::alarm(1) }; continue }    // a new thread reported before its parent's event
+            if !self.th.contains_key(&tid) { self.early.insert(tid, (st, std::time::Instant::now())); Self::soon(); continue }    // a new thread reported before its parent's event
             let t0 = std::time::Instant::now(); let r = self.event(tid, sig, ev); self.pay(); if self.halted.remove(&tid) { let _ = pt(libc::PTRACE_INTERRUPT, tid, 0, 0); } /* it will say that its process is stopped */ if self.verbose { let e = self.stats.events.entry(format!("signal {sig} event {ev}")).or_default(); e.0 += 1; e.1 += t0.elapsed().as_secs_f64() * 1e6 } if let Err(e) = r { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(if e.raw_os_error() == Some(libc::EACCES) { Error::other("a program that hides its memory (PR_SET_DUMPABLE) can only be helped by root") } else { e }) } }
         }
     }
@@ -660,18 +660,21 @@ impl Tracer {
     fn inherit(&mut self, pid: i32) -> bool {
         let Some(heir) = self.th.iter().find(|x| x.1.pid == pid && *x.0 != pid).map(|x| tgid(*x.0).unwrap_or(*x.0)) else { return false }; for (t, x) in self.th.iter_mut() { if x.pid == pid && *t != pid { x.pid = heir } } if let Some(s) = self.spaces.remove(&pid) { self.spaces.insert(heir, s); } VIA.lock().unwrap().remove(&pid); let k = KIN.lock().unwrap().remove(&pid); if let Some(k) = k { KIN.lock().unwrap().insert(heir, k); } true
     }
-    /// New processes that stand at their beginning, and whose parent was killed before it could report them. One that ended lately had the memory they are a
-    /// copy of, with everything we had put there.
+    /// New processes that stand at their beginning, and that no parent has reported: it was killed before it could. (If its report is only late, nothing is
+    /// lost.) They are copies of a process we know, or knew until lately, with everything we had put there. Which one shows in their memory.
     fn adopt(&mut self) {
-        let old: Vec<(i32, i32)> = self.early.iter().filter(|(_, x)| x.1.elapsed().as_millis() > 800).map(|(t, x)| (*t, x.0)).collect(); for (t, st) in old {
-            self.early.remove(&t); let Some(pid) = tgid(t).filter(|p| *p == t) else { continue }; let maps = mapped(pid).unwrap_or_default(); let has = |a: u64| maps.iter().any(|x| x.start <= a && a < x.end);
-            let s = self.ended.iter().rev().map(|e| &e.1).find(|s| !(s.regions.is_empty() && s.stops.is_empty()) && s.regions.iter().any(|r| has(r.base)) || s.regions.is_empty() && !s.stops.is_empty() && s.files.iter().all(|f| maps.iter().any(|x| x.start == f.start && x.ino == f.ino))).cloned();
+        let old: Vec<(i32, i32)> = self.early.iter().filter(|(_, x)| x.1.elapsed().as_millis() > 30).map(|(t, x)| (*t, x.0)).collect(); for (t, st) in old {
+            self.early.remove(&t); let Some(pid) = tgid(t).filter(|p| *p == t) else { continue }; let maps = mapped(pid).unwrap_or_default(); let has = |a: u64| maps.iter().any(|x| x.start <= a && a < x.end); let mut m = Remote(pid);
+            let mut alike = |s: &Space| { let mut n = s.regions.iter().filter(|r| has(r.base)).count() as i64; let mut b = [0u8; 5]; for a in s.jumps.keys().chain(s.stops.iter().filter(|x| x.1 .1 == 0xcc).map(|x| x.0).take(64)) { let ours = s.stops.get(a).map_or(0, |x| x.1); n += if m.read(*a, &mut b[..1]).is_ok() && b[0] == ours { 2 } else { -1 } } n };
+            let s = self.ended.iter().map(|e| &e.1).chain(self.spaces.values()).map(|s| (alike(s), s)).filter(|x| x.0 > 0).max_by_key(|x| x.0).map(|x| x.1.clone());
             let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let _ = pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize); let area = s.as_ref().filter(|_| r.gs_base != 0 && has(r.gs_base)).map(|_| r.gs_base); if let Some(s) = s { self.spaces.insert(pid, Space { copy: true, ..s }); }
             self.th.insert(t, Thread { pid, sh: Shadow::new(), started: false, area, frames: vec![], entering: false, back: false, repeats: None, waits: None }); if let Err(e) = self.event(t, libc::WSTOPSIG(st), st >> 16) { if self.verbose { eprintln!("transplant: a child whose parent is gone: {e}") } } }
     }
+    /// Be woken from waiting before long.
+    fn soon() { let t = libc::timeval { tv_sec: 0, tv_usec: 40_000 }; let v = libc::itimerval { it_interval: libc::timeval { tv_sec: 0, tv_usec: 0 }, it_value: t }; unsafe { libc::syscall(libc::SYS_setitimer, libc::ITIMER_REAL, &v, 0) }; }
     /// Something new was translated. Save it once no more has come for a while.
     fn note(&mut self) { if self.store.is_some() { self.fresh = Some(std::time::Instant::now()); unsafe { libc::alarm(1) }; } }
-    fn settle_down(&mut self) { if !self.early.is_empty() { self.adopt(); unsafe { libc::alarm(1) }; } if let Some(t) = self.fresh { if t.elapsed().as_millis() > 900 { self.save() } else { unsafe { libc::alarm(1) }; } } }
+    fn settle_down(&mut self) { if !self.early.is_empty() { self.adopt() } if !self.early.is_empty() { Self::soon() } else if let Some(t) = self.fresh { if t.elapsed().as_millis() > 900 { self.save() } else { unsafe { libc::alarm(1) }; } } }
     fn keep(&self, pid: i32) -> Option<Kept> { let s = self.spaces.get(&pid)?; Some(Kept { islands: s.islands.clone(), regions: s.regions.iter().map(|r| (r.base, r.used, r.pool.lock().unwrap().bytes.clone())).collect(), stops: s.stops.iter().filter(|(a, b)| b.1 == 0xcc && !s.covered.contains_key(a)).map(|(a, b)| (*a, b.0)).chain(s.covered.iter().map(|(a, b)| (*a, *b))).filter(|x| s.first.iter().any(|r| r.0 <= x.0 && x.0 < r.1)).collect(), ..s.kept.clone() }) }
     /// Write down all translations for the next wake of this snapshot.
     pub fn save(&mut self) {
@@ -765,7 +768,7 @@ impl Tracer {
         let foreign = ev == 0 && matches!(sig, libc::SIGTRAP | libc::SIGILL) && sent(tid); if foreign && sig == libc::SIGTRAP && self.at_ours(tid) { self.put_off(tid) } else if foreign { return self.deliver(tid, sig) }
         match ev {
             libc::PTRACE_EVENT_CLONE | libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK => {
-                let mut new = 0u64; pt(libc::PTRACE_GETEVENTMSG, tid, 0, &mut new as *mut _ as usize)?; let new = new as i32; let (r, mut c) = self.load(tid)?; let _ = &r; if !self.in_code(self.th[&tid].pid, c.rip) { self.sync(tid, &mut c); }
+                let mut new = 0u64; pt(libc::PTRACE_GETEVENTMSG, tid, 0, &mut new as *mut _ as usize)?; let new = new as i32; if self.th.contains_key(&new) { return pt(libc::PTRACE_CONT, tid, 0, 0).map(|_| ()) } /* adopted by now */ let (r, mut c) = self.load(tid)?; let _ = &r; if !self.in_code(self.th[&tid].pid, c.rip) { self.sync(tid, &mut c); }
                 let pid = tgid(new).unwrap_or(new); let old = self.th[&tid].pid; let had = self.th[&tid].area; let borrows = pid != old && same_memory(tid, new).unwrap_or(ev == libc::PTRACE_EVENT_VFORK); if ev == libc::PTRACE_EVENT_VFORK { self.th.get_mut(&tid).unwrap().waits = Some(c.rip) }
                 // A copy of the memory has a copy of everything in it. Whoever shares the memory shares the translations, and gets an area of its own at
                 // its first stop: this thread is in the middle of a system call and cannot make another one.
