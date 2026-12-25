@@ -78,13 +78,14 @@ class Run:
         return "\n".join(o)
 def compare(a, b):
     """The speed of every program in the first run and in the second: rows of (program, first, second, second / first)"""
+    # (generate.py lists them by the vendor the program was frozen on as well: many libraries choose other code on Intel than on AMD)
     s = lambda r, n: (r.P.get(n, {}).get("speed") or [None])[0]; return [(n, s(a, n), s(b, n), s(b, n) / s(a, n) if s(a, n) and s(b, n) else None) for n in b.real]
 def place(text, name, md):
     b, e = f"<!-- {name}: begin -->", f"<!-- {name}: end -->"; assert text.count(b) == 1 and text.count(e) == 1, f"RESULTS.md has no place for: {name}"; return text[:text.index(b) + len(b)] + "\n" + md + "\n" + text[text.index(e):]
 first = Run(REG["first"]); main = first if which == "first" else Run(REG["second"]); tex = "% Written by eval/generate.py. Do not edit.\n"; s = open(f"{H}/RESULTS.md", encoding="utf8").read(); s = place(s, "registered run", first.md())
 if which == "second":
-    c = compare(first, main); s = place(s, "second registered run", main.md() + "\n\n### Speed of each program in the two registered runs\n\nBoth against a fresh start on the same machine. The snapshots and the machines are different ones.\n\n| Program | First run | Second run | Second / first |\n|---|---:|---:|---:|\n" + "\n".join(f"| {n} | {num(x) or '-'} | {num(y) or '-'} | {num(z) or '-'} |" for n, x, y, z in c)
-              + f"\n| **geometric mean** | {num(first.j['geomean'])} | {num(main.j['geomean'])} | |")
+    c = compare(first, main); s = place(s, "second registered run", main.md() + "\n\n### Speed of each program in the two registered runs\n\nBoth against a fresh start on the same machine. The snapshots and the machines are different ones. A program frozen on Intel can run other code than the same program frozen on AMD; in the first run chance decided where, so the columns by vendor are the fairer comparison. They were added after the results of the first half were seen.\n\n| Program | First run | Second run | Second / first | Frozen on AMD: first, second | Frozen on Intel: first, second |\n|---|---:|---:|---:|---|---|\n" + "\n".join(f"| {n} | {num(x) or '-'} | {num(y) or '-'} | {num(z) or '-'} | " + " | ".join(", ".join(num(r.P.get(n, {}).get("speed_from", {}).get(u)) or "-" for r in (first, main)) for u in ("AMD", "Intel")) + " |" for n, x, y, z in c)
+              + f"\n| **geometric mean** | {num(first.j['geomean'])} | {num(main.j['geomean'])} | | | |")
     tex += first.tex("EvalFirst") + "\\newcommand{\\EvalCompareTable}{%\n\\begin{tabular}{lrr}\\toprule\nProgram & First run & Second run \\\\ \\midrule\n" + "".join(f"{texname(n)} & {num(x) or '--'} & {num(y) or '--'} \\\\\n" for n, x, y, _ in c) + f"\\midrule\nGeometric mean & {num(first.j['geomean'])} & {num(main.j['geomean'])} \\\\\n\\bottomrule\\end{{tabular}}}}\n"
 tex += main.tex("Eval"); names = re.findall(r"^\\newcommand\{\\(\w+)\}", tex, re.M); assert len(names) == len(set(names)) and all(n.isalpha() for n in names), "two macros have the same name, or TeX would not take one"
 out = tempfile.mkdtemp() if check else None
