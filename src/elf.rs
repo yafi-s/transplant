@@ -27,6 +27,17 @@ impl Functions {
     pub fn len(&self) -> usize { self.sorted.len() }
     pub fn is_empty(&self) -> bool { self.sorted.is_empty() }
 
+    /// Bounds from the unwind table in memory, and from the symbol tables of the file: hand-written code often has only those.
+    pub fn of(m: &mut dyn Mem, base: u64, file: &str) -> Functions {
+        let mut f = Functions::load(m, base).unwrap_or_default(); if let Some(v) = Functions::symbols(m, base, file) { for (a, b) in v { let free = f.sorted.range(..b).next_back().is_none_or(|x| *x.1 <= a); if free { f.sorted.insert(a, b); } } } f
+    }
+    fn symbols(m: &mut dyn Mem, base: u64, file: &str) -> Option<Vec<(u64, u64)>> {
+        use std::os::unix::fs::FileExt; let f = std::fs::File::open(file).ok()?; let mut h = [0u8; 64]; f.read_exact_at(&mut h, 0).ok()?; let mut now = [0u8; 64]; m.read(base, &mut now).ok()?; if h != now || &h[..4] != b"\x7fELF" { return None } // another version may be there by now
+        let q = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()); let w = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize; let (ph, pn, sh, ss, sn) = (q(&h, 32), w(&h, 56), q(&h, 40), w(&h, 58), w(&h, 60)); if ss != 64 { return None }
+        let mut p = vec![0u8; pn * 56]; f.read_exact_at(&mut p, ph).ok()?; let bias = p.chunks(56).find(|p| p[0] == 1).map(|p| base.wrapping_sub(q(p, 16) - q(p, 16) % 4096))?; let mut s = vec![0u8; sn * 64]; f.read_exact_at(&mut s, sh).ok()?; let mut v = vec![];
+        for s in s.chunks(64).filter(|s| matches!(s[4], 2 | 11) && s[5..8] == [0; 3]) { let mut t = vec![0u8; q(s, 32) as usize]; if f.read_exact_at(&mut t, q(s, 24)).is_err() { continue } for e in t.chunks_exact(24) { let (a, n) = (q(e, 8), q(e, 16)); if e[4] & 15 == 2 && a != 0 && n != 0 && w(e, 6) != 0 { let a = bias.wrapping_add(a); v.push((a, a + n)) } } }
+        v.sort(); Some(v)
+    }
     pub fn load(m: &mut dyn Mem, base: u64) -> Option<Functions> {
         let mut h = [0u8; 64]; m.read(base, &mut h).ok()?; if &h[..4] != b"\x7fELF" { return None }
         let (phoff, phsz, phn) = (u64::from_le_bytes(h[32..40].try_into().ok()?), u16::from_le_bytes([h[54], h[55]]) as u64, u16::from_le_bytes([h[56], h[57]]) as u64); let (mut bias, mut hdr) = (None, None);
