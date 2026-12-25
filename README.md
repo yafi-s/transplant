@@ -58,15 +58,15 @@ All runs are on GitHub's free machines and can be repeated from the workflows. T
 | The same run: a program built to have upper halves cleared unseen | wrong in 2 of 2. Threads now go on in translated code right after the restore, which should close this; not measured again |
 | Speed of those programs against a fresh start on the new CPU | gzip and zstd 0.99, xz 0.80, Redis and SQLite 0.68, x264 0.48, x265 0.40, ffmpeg (AV1) 0.24, Go hashing 0.07, OpenSSL 0.003 |
 | Language model (SmolLM2-360M, llama.cpp), frozen mid-sentence on two CPUs, woken on an EPYC 7763, 66a7b31 | 16 of 16 wakes wrote the rest of the text exactly as the original did, at about half the speed of a build for AVX2 (34 against 69 tokens a second) |
-| Loops, 3597184, on a busy Ryzen 7 5800X: compiled for AVX2 and run natively, or compiled for AVX-512 and translated | geometric mean 1.01 times the native time over 16 loops, from 0.3 to 2.1. Values below 1 are mostly sums the compiler does not unroll for AVX2; one loop is written differently in the two builds ([`bench`](bench)) |
+| Loops, 18f6a0c, on an EPYC 7763: compiled for AVX2 and run natively, or compiled for AVX-512 and translated | geometric mean 1.02 times the native time over 16 loops, from 0.53 to 1.70; 1.16 times if the AVX2 build unrolls its loops, which compilers do not do by default. One loop is written differently in the two builds ([`bench`](bench)) |
 
 ## Tested
 
-- The software model against real hardware: 1,532 instruction forms, at least 2,000 random cases each, on six server CPUs from AMD and Intel. Values are
-  identical. Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
+- The software model against real hardware: 1,526 instruction forms, at least 2,000 random cases each, on six server CPUs from AMD and Intel. Values are
+  identical. (Six more forms exist only on Knights Mill, which we could not get.) Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
 - Each translation against the model, on any CPU.
 - Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. More than a million
-  without a difference in the last complete run ([51788724305](https://github.com/yafi-s/transplant/actions/runs/51788724305), bcd32bc). In one of six the
+  without a difference in the last complete run ([51794401830](https://github.com/yafi-s/transplant/actions/runs/51794401830), 18f6a0c). In one of six the
   test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too.
 - 157 deliberate bugs in the translator (`tools/mutants.py`): 141 were caught, the other 16 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
