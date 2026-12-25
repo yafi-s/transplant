@@ -1,2 +1,2 @@
-{ "note": "the wakes between two machines with AVX-512 that plain CRIU got wrong (AMD to Intel, 0 of 20), now with transplant replacing rcpps and rsqrtps; every direction, same snapshots",
-  "reuse_run": "51724877483", "programs": ["torch_tf"], "diagnostic": ["torch_ops"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }
+{ "note": "the wakes between two machines with AVX-512 that plain CRIU got wrong (AMD to Intel, 0 of 20), now with transplant replacing rcpps and rsqrtps; told by hand which vendor each snapshot comes from, because these snapshots lack cpuinfo.img; every direction, same snapshots",
+  "reuse_run": "51724877483", "programs": ["torch_tf"], "diagnostic": ["torch_ops"], "every_machine": true, "window": 15, "minutes": 60, "methods": "criu,transplant+source", "control_methods": "criu,transplant+source" }

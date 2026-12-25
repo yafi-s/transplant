@@ -83,7 +83,7 @@ def capture(o, names):
         for k in range(SNAPSHOTS):
             wait = rng.uniform(0.3, 4); time.sleep(wait); s = f"{d}/snap{k}"; os.makedirs(f"{s}/img")
             open(f"{d}/hook.sh", "w").write(f"#!/bin/sh\nexec python3 {HERE}/harness.py hook {live} {s}\n"); os.chmod(f"{d}/hook.sh", 0o755)
-            r = subprocess.run(["criu", "dump", "-t", str(c.pid), "-D", f"{s}/img", "-o", "dump.log", "--leave-running", "--action-script", f"{d}/hook.sh"] + CRIU, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
+            r = subprocess.run(["criu", "dump", "-t", str(c.pid), "-D", f"{s}/img", "-o", "dump.log", "--leave-running", "--cpu-cap=cpu", "--action-script", f"{d}/hook.sh"] + CRIU, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
             ok = r.returncode == 0 and os.path.exists(f"{s}/where.json"); err = [] if ok else [l for l in read(f"{s}/img/dump.log").decode(errors="replace").splitlines() if "Error" in l][:3]
             meta = dict(prog=name, snap=k, pid=c.pid, ok=ok, after_start=round(time.time() - t0, 2), random_wait=round(wait, 3), src=h["cpu"], error=err)
             if ok: meta.update(offset=os.path.getsize(f"{s}/live/log"), where=json.load(open(f"{s}/where.json")), mb=sum(os.path.getsize(f) for f in glob.glob(f"{s}/img/*")) >> 20); good += 1
@@ -153,7 +153,7 @@ def wake1(p, m, s, truth, method):
         except OSError: pass
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
     if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program, +soft translates nothing
-        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x != "cached"}}, start_new_session=True)
+        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:] if x not in ("cached", "source")}, **({"TRANSPLANT_SOURCE": "intel" if "intel" in m["src"].lower() else "amd"} if "+source" in method else {})}, start_new_session=True)
         while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
         restored = b"transplant: woke" in read(log.name)
     else:
