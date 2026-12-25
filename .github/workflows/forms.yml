@@ -18,6 +18,13 @@ jobs:
         run: ../base/target/$T/release/formbench || true
       - name: speed after
         run: target/$T/release/formbench
+      - name: every form with no register to spare, before and after
+        run: |
+          for b in ../base/target/$T/release/formbench target/$T/release/formbench; do
+            echo "== $b"; TRANSPLANT_STATS=1 $b every > every.txt 2> reasons.txt && ok=1 || ok=0
+            grep -v '^ ' every.txt | tail -40; sort reasons.txt | uniq -c | sort -rn | head -8
+          done
+          [ $ok = 1 ]
       - name: whole suite, before against after
         run: |
           HWTEST_JIT=1 ../base/target/$T/release/hwtest 40 > before.jsonl; HWTEST_JIT=1 target/$T/release/hwtest 40 > after.jsonl

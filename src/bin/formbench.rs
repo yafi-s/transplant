@@ -1,5 +1,6 @@
 //! Nanoseconds per instruction of translated forms, each in a loop of its own. Then every form again, also masked, in a function that uses
 //! all 32 registers, so that the translator has none to spare: it must still translate, and the result is compared with the model.
+//! `formbench every`: that second test for every form there is, with registers and with memory, plain and masked.
 use iced_x86::*;
 use std::arch::global_asm;
 use transplant::xlate::{area, translate, Pool};
@@ -52,8 +53,10 @@ fn state() -> (Vec<[u8; 64]>, [u64; 8]) {
     (z, [!0, 0x5A5A_C33C_0FF0_9669, !0, !0, !0, !0, !0, !0])
 }
 
-fn run(entry: u64, gs: *mut u8, buf: *mut u8, rounds: u64) -> (Vec<[u8; 64]>, [u64; 8], f64) {
-    let (mut z, k) = state();
+fn run(entry: u64, gs: *mut u8, buf: *mut u8, rounds: u64) -> (Vec<[u8; 64]>, [u64; 8], f64) { run_from(&state(), entry, gs, buf, rounds) }
+
+fn run_from(start: &(Vec<[u8; 64]>, [u64; 8]), entry: u64, gs: *mut u8, buf: *mut u8, rounds: u64) -> (Vec<[u8; 64]>, [u64; 8], f64) {
+    let (mut z, k) = start.clone();
     let packed = area::pack(&z, &k);
     let mut ymm = [[0u8; 32]; 16];
     for n in 0..16 { ymm[n].copy_from_slice(&z[n][..32]) }
@@ -87,6 +90,90 @@ fn forms() -> Vec<(&'static str, Instruction)> {
     v
 }
 
+/// One instruction of this form with fixed operands. `memory`: the operand that can be in memory is, at `[rsi]`.
+fn make(code: Code, memory: bool, masked: bool) -> Option<Instruction> {
+    use OpCodeOperandKind as K;
+    let o = code.op_code();
+    if !o.is_instruction() || !o.mode64() { return None }
+    let mut i = Instruction::default();
+    i.set_code(code);
+    let mut in_memory = false;
+    for n in 0..o.op_count() {
+        let kind = o.op_kind(n);
+        let number = [1u32, 2, 3, 5, 6][n as usize];
+        let name = format!("{kind:?}");
+        if name.starts_with("mem_vsib") {
+            let base = if name.ends_with('x') { Register::XMM4 } else if name.ends_with('y') { Register::YMM4 } else { Register::ZMM4 };
+            i.set_op_kind(n, OpKind::Memory); i.set_memory_base(Register::RSI); i.set_memory_index(base); i.set_memory_index_scale(1);
+            continue;
+        }
+        if kind == K::imm8 { i.set_op_kind(n, OpKind::Immediate8); i.set_immediate8(0x39); continue }
+        if kind == K::mem || (memory && name.ends_with("_or_mem")) {
+            i.set_op_kind(n, OpKind::Memory); i.set_memory_base(Register::RSI); in_memory = true; continue;
+        }
+        let register = if name.starts_with("xmm") { Register::XMM0 + number } else if name.starts_with("ymm") { Register::YMM0 + number } else if name.starts_with("zmm") { Register::ZMM0 + number }
+            else if name.starts_with("k") { Register::K0 + 2 * ((number + 1) / 2).min(3) } else if name.starts_with("r32") { Register::EAX } else if name.starts_with("r64") { Register::RAX } else { return None };
+        i.set_op_kind(n, OpKind::Register);
+        i.set_op_register(n, register);
+    }
+    if memory != in_memory && memory { return None }
+    if o.require_op_mask_register() || masked { if !o.can_use_op_mask_register() { return None } i.set_op_mask(Register::K1) }
+    Encoder::new(64).encode(&i, ORIG).ok()?;
+    Some(i)
+}
+
+/// 32 additions that use every register, with `i` in the middle.
+fn crowded(i: Instruction) -> (Vec<Instruction>, Vec<Instruction>) {
+    let mut body: Vec<Instruction> = (0..32u32).map(|r| Instruction::with3(Code::EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, Register::ZMM0 + r, Register::ZMM0 + r, Register::ZMM0 + (r + 1) % 32).unwrap()).collect();
+    body.insert(16, i);
+    let ins = program(&body);
+    let body = ins[..body.len()].to_vec();
+    (ins, body)
+}
+
+/// Translate the crowded function, run it and the model, and compare registers, masks and memory.
+fn compare(i: Instruction, gs: *mut u8, buf: *mut u8) -> Result<&'static str, String> {
+    let (ins, body) = crowded(i);
+    let b = build(&ins)?;
+    if b.slow > 0 { return Ok("model") }
+    // operands in general registers are not set up here
+    if (0..i.op_count()).any(|n| i.op_kind(n) == OpKind::Register && i.op_register(n).is_gpr()) { return Ok("translated") }
+    let fill = || for n in 0..4096 { unsafe { *buf.add(n) = (n * 37 + 11) as u8 } };
+    let mut start = state();
+    // small indices for gathers and scatters, whatever their width
+    for (n, c) in start.0[4].chunks_mut(4).enumerate() { c.copy_from_slice(&if i.memory_index().is_vector_register() && format!("{:?}", i.code()).contains("vm64") { if n % 2 == 0 { (n as u32 * 24) % 256 } else { 0 } } else { (n as u32 * 12) % 256 }.to_le_bytes()) }
+    fill();
+    const ROUNDS: u64 = 3;
+    let (z, k, _) = run_from(&start, b.entry, gs, buf, ROUNDS);
+    let mut memory = vec![0u8; 4096];
+    unsafe { std::ptr::copy_nonoverlapping(buf, memory.as_mut_ptr(), 4096) };
+    fill();
+    let mut c = Cpu::default();
+    for n in 0..32 { c.z[n] = start.0[n] }
+    c.k = start.1;
+    c.gpr[6] = buf as u64;
+    for _ in 0..ROUNDS { for i in &body { if !matches!(interp::step(&mut c, i, &mut Local), Ok(true)) { return Ok("translated") } } }
+    let after = unsafe { std::slice::from_raw_parts(buf, 4096) };
+    let wrong: Vec<usize> = (0..32).filter(|n| c.z[*n] != z[*n]).collect();
+    if wrong.is_empty() && c.k == k && after == memory { Ok("agrees") } else { Err(format!("WRONG: zmm {wrong:?}, masks {}, memory {}", c.k == k, after == memory)) }
+}
+
+fn every(gs: *mut u8, buf: *mut u8) -> bool {
+    let mut count = std::collections::BTreeMap::<&str, u32>::new();
+    let mut failed = false;
+    for code in Code::values().filter(|c| transplant::needs_avx512(*c) && !c.cpuid_features().iter().any(|f| format!("{f:?}").contains("FP16"))) {
+        for (memory, masked) in [(false, false), (false, true), (true, false), (true, true)] {
+            let Some(i) = make(code, memory, masked) else { continue };
+            match compare(i, gs, buf) {
+                Ok(what) => *count.entry(what).or_default() += 1,
+                Err(e) => { println!("{code:?} memory {memory} masked {masked}: {e}"); if e.starts_with("WRONG") { failed = true } *count.entry(if e.starts_with("WRONG") { "wrong" } else { "refused" }).or_default() += 1 }
+            }
+        }
+    }
+    println!("every form with no register to spare: {count:?}");
+    failed
+}
+
 fn main() {
     let map = |a: u64, n: usize, p: i32| unsafe { let r = libc::mmap(a as _, n, p, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0); assert_eq!(r as u64, a, "address range is taken"); r as *mut u8 };
     map(CODE, SIZE, 7);
@@ -95,6 +182,7 @@ fn main() {
     unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1001, gs) }; // ARCH_SET_GS
     for n in 0..64 { unsafe { *buf.add(n) = (n * 37 + 11) as u8 } }
 
+    if std::env::args().nth(1).as_deref() == Some("every") { std::process::exit(every(gs, buf) as i32) }
     const COPIES: usize = 16;
     println!("ns per instruction, {COPIES} copies in a loop");
     for (name, i) in forms() {
