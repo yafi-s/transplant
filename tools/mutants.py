@@ -136,6 +136,7 @@ HARMLESS = {
  "copy removed although the copy is written in place": "the next test in the same loop refuses that too",
  "home written while a lowering is outside": "between OUT and BACK no slot is touched",
  "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
+ "room: places calls return to": "whatever covers such a place covers the end of the call before it, which is refused already",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
  "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
 }
