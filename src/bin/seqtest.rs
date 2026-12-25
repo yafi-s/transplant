@@ -290,6 +290,8 @@ impl Run<'_> {
     fn translated(&mut self, mut c: Cpu, mut at: u64) -> Result<Cpu, Verdict> {
         let p = self.p;
         loop {
+            // what `Tracer::store` does for a thread that continues in translated code
+            if let Some((_, b)) = self.back.range(..=at).next_back().filter(|x| at < x.1.end) { b.dress(&mut c) }
             let mut sig = enter(&mut c, at); let bad = |k, s: String| Err(Verdict::Bad(k, s)); let slot = |o: i64| (AREA + o as u64) as *mut u64;
             if sig == libc::SIGTRAP && c.rip == GATE + 1 { // a call of the model
                 let back = unsafe { *slot(area::S_RET) }; let Some(b) = self.back.range(..=back).next_back().map(|x| x.1.clone()) else { return bad("control", format!("the model is to return to {back:x}")) }; let mut v = c.clone(); v.gpr[0] = unsafe { *slot(area::S_RAX) }; load(&mut v, false); b.recover(&mut v, &area_now());
@@ -339,7 +341,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
         if !f.xlate { u.push(None); continue } let ins: Vec<Instruction> = f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect();
         let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(e)) => return Verdict::Bad("translator error", format!("{e}")), Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
         let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); end += (t.code.len() as u64 + 63) & !63;
-        let mut side = HashMap::new(); if p.side { for i in ins.iter().filter(|i| i.len() >= 5 && needs_avx512(i.code())) { let ip = i.ip(); if Rng::new(p.init, ip).one_in(4) { continue } let Ok(s) = xlate::side_entry(&t.free, t.live[&ip], t.valid.get(&ip).copied().unwrap_or(0), t.map[&ip], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); side.insert(ip, Side { code: end }); end += (s.len() as u64 + 63) & !63; } }
+        let mut side = HashMap::new(); if p.side { for i in ins.iter().filter(|i| i.len() >= 5 && needs_avx512(i.code())) { let ip = i.ip(); if Rng::new(p.init, ip).one_in(4) { continue } let Ok(s) = xlate::side_entry(&t.free, &t.homes, t.live[&ip], t.valid.get(&ip).copied().unwrap_or(0), t.map[&ip], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); side.insert(ip, Side { code: end }); end += (s.len() as u64 + 63) & !63; } }
         if f.patched { let at = f.ins[f.entry].i.ip(); let mut j = vec![0xe9]; j.extend(((t.entry.wrapping_sub(at + 5)) as u32).to_le_bytes()); patch.push((at, j)) } for (a, b) in &t.back { back.insert(*a, b.clone()); } u.push(Some(Unit { t, side }));
     }
     if pool.bytes.len() > Pool::SIZE { return Verdict::Bad("translator error", "constant pool overflow".into()) }
