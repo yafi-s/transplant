@@ -226,7 +226,8 @@ enum Verdict { Good, Skip, /// class of the failure, and what differed
 #[derive(Default)]
 struct Cover { n: BTreeMap<&'static str, u64>, forms: HashMap<Code, u64>, rewound: HashMap<Code, u64> }
 
-struct Run<'a> { p: &'a Program, t: &'a Trace, u: Vec<Option<Unit>>, back: BTreeMap<u64, Back>, end: u64, cur: usize, cov: &'a mut Cover }
+struct Run<'a> { p: &'a Program, t: &'a Trace, u: Vec<Option<Unit>>, back: BTreeMap<u64, Back>, end: u64, /// next step of the reference that has not been matched, and the first at which translated code may leave
+    cur: usize, floor: usize, cov: &'a mut Cover }
 fn area_now() -> [u8; area::USED] { let mut b = [0u8; area::USED]; unsafe { std::ptr::copy_nonoverlapping(AREA as *const u8, b.as_mut_ptr(), b.len()) } b }
 /// `Tracer::push`: every slot exact, general scratch slots kept.
 fn push(c: &Cpu) { let old = area_now(); let mut b = area::pack(&c.z, &c.k); let g = area::GPR as usize; b[g..g + 128].copy_from_slice(&old[g..g + 128]); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), AREA as *mut u8, b.len()) } }
@@ -249,9 +250,9 @@ impl Run<'_> {
     fn run(&mut self, mut c: Cpu) -> Verdict {
         let p = self.p; let mut lockstep = true; // the reference step is known exactly
         loop {
-            let ip = c.rip; if (JIT..self.end).contains(&ip) { self.hit("return into translated code"); match self.translated(c, ip) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
+            let ip = c.rip; if (JIT..self.end).contains(&ip) { self.hit("return into translated code"); self.floor = self.cur + 1; match self.translated(c, ip) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
             if !lockstep { // control has just left translated code: find the step where the reference does the same
-                let from = self.cur; let s = (from + 1..self.t.steps.len()).find(|s| self.t.steps[*s].exits).filter(|s| self.t.steps[*s].c.rip == ip);
+                let s = (self.floor..self.t.steps.len()).find(|s| self.t.steps[*s].exits).filter(|s| self.t.steps[*s].c.rip == ip);
                 let Some(s) = s else { return Verdict::Bad("control", format!("translated code went to {ip:x}, where the reference does not leave it")) }; self.cur = s; lockstep = true; let mut v = c.clone(); load(&mut v, true);
                 self.hit(match p.at(self.t.steps[s - 1].c.rip).map(|k| p.f[k.0].ins[k.1].i.flow_control()) { Some(FlowControl::Return) => "exit by return", Some(FlowControl::Call | FlowControl::IndirectCall) => "exit by call", Some(FlowControl::IndirectBranch) => "exit by indirect jump", _ => "exit by jump or fall-through" }); if let Some(d) = self.diff(&v, s, true) { return Verdict::Bad("state on leaving", format!("arriving at {ip:x} (step {s}): {d}")) }
             }
@@ -266,7 +267,7 @@ impl Run<'_> {
                     if let Some(a) = u.and_then(|u| u.t.map.get(&ip)) { push(&c); to = Some(*a); self.hit("enter through supervisor") }
                     else { match interp::step(&mut c, &x.i, &mut Checked) { Ok(true) => { c.rip = x.i.next_ip(); push(&c); self.cur += 1; self.hit("untranslated AVX-512"); continue } _ => return if last { Verdict::Good } else { Verdict::Bad("test", format!("model fault at {ip:x}")) } } } }
             }
-            if let Some(a) = to { match self.translated(c, a) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
+            if let Some(a) = to { self.floor = self.cur + 1; match self.translated(c, a) { Ok(d) => { c = d; lockstep = false; continue } Err(v) => return v } }
             // untranslated code: lower halves only, exactly what this CPU would do
             if self.t.steps[self.cur].skip { c.rip = x.i.next_ip() }
             else if is_branch(&x.i) { if branch(&mut c, &x.i).unwrap().is_err() { return if last { Verdict::Good } else { Verdict::Bad("test", "branch fault".into()) } } }
@@ -288,7 +289,7 @@ impl Run<'_> {
                     let bytes = unsafe { std::slice::from_raw_parts(c.rip as *const u8, 15) }; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
                     match interp::step(&mut c, &j, &mut Checked) { Ok(true) => { c.rip = j.next_ip(); s += 1; done += 1 } Ok(false) => return bad("control", format!("undefined instruction in the translation of {i}")), Err(_) => return Err(if s + 1 == self.t.steps.len() && matches!(self.t.stop, Stop::Fault) { Verdict::Good } else { Verdict::Bad("control", format!("unexpected fault in software at {i}")) }) }
                 }
-                if done == 0 { return bad("control", format!("invalid code in the translation of {i}")) } self.hit("software instruction"); push(&c); self.cur = s; at = c.rip; continue
+                if done == 0 { return bad("control", format!("invalid code in the translation of {i}")) } self.hit("software instruction"); push(&c); (self.cur, self.floor) = (s, s); at = c.rip; continue
             }
             // `Tracer::fault`
             load(&mut c, false); b.recover(&mut c, &area_now());
@@ -296,7 +297,7 @@ impl Run<'_> {
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
-            if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; self.cur = s + 1; self.hit("rewound, then done in software"); continue } }
+            if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
             if s + 1 != self.t.steps.len() || !matches!(self.t.stop, Stop::Fault) { return bad("control", format!("fault at {i}, which does not fault")) } self.hit("real fault delivered"); if let Some(d) = self.diff(&c, s, !store || !needs_avx512(i.code())) { return bad("state at a real fault", format!("{i}: {d}")) } return Err(Verdict::Good)
         }
     }
@@ -318,7 +319,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     if pool.bytes.len() > Pool::SIZE { return Verdict::Bad("translator error", "constant pool overflow".into()) }
     unsafe { std::ptr::copy_nonoverlapping(pool.bytes.as_ptr(), JIT as *mut u8, pool.bytes.len()); for (a, j) in &patch { std::ptr::copy_nonoverlapping(j.as_ptr(), *a as *mut u8, j.len()) } std::ptr::copy_nonoverlapping(a.as_ptr(), AREA as *mut u8, a.len()) } set_ram(&m);
     for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { *cov.forms.entry(p.f[k.0].ins[k.1].i.code()).or_default() += 1 } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
-    Run { p, t: &t, u, back, end, cur: 0, cov }.run(c)
+    Run { p, t: &t, u, back, end, cur: 0, floor: 0, cov }.run(c)
 }
 
 // ---- generating programs ----
