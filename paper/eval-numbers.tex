@@ -1,4 +1,104 @@
 % Written by eval/generate.py. Do not edit.
+\newcommand{\EvalCompareTable}{%
+\begin{tabular}{lrr}\toprule
+Program & First run & Second run \\ \midrule
+bash\_loop & 0.64 & 0.97 \\
+perl\_text & 0.62 & 0.99 \\
+py\_idle & 1.00 & 1.00 \\
+py\_json & 0.53 & 0.96 \\
+py\_sqlite & 0.42 & 0.69 \\
+np\_blas & 0.40 & 0.79 \\
+np\_blas\_mt & 0.23 & 0.46 \\
+np\_sort & 0.16 & 0.25 \\
+np\_ufunc & 0.19 & 0.35 \\
+torch\_mlp & 0.88 & 0.65 \\
+torch\_tf & 0.62 & 0.77 \\
+torch\_conv & 0.26 & 0.48 \\
+node\_json & 0.61 & 0.78 \\
+java & 0.47 & 0.81 \\
+redis & 0.68 & 0.96 \\
+sqlite\_cli & 0.66 & 0.95 \\
+gzip & 0.99 & 1.00 \\
+zstd & 1.00 & 1.00 \\
+xz & 0.79 & 0.79 \\
+openssl & 0.47 & 0.54 \\
+x264 & 0.54 & 0.55 \\
+x265 & 0.40 & 0.46 \\
+ffmpeg\_av1 & 0.23 & 0.86 \\
+llama & 0.43 & 0.74 \\
+llama\_avx512 & 0.43 & 0.71 \\
+go\_hash & 0.98 & 0.97 \\
+\midrule
+Geometric mean & 0.50 & 0.71 \\
+\bottomrule\end{tabular}}
+\newcommand{\EvalBothTable}{%
+\begin{tabular}{lrrrrr}\toprule
+ & & & & \multicolumn{2}{c}{Speed} \\
+Program & CRIU & \sys & Lines & first & now \\ \midrule
+bash\_loop & 0/6 & 6/6 & 681,084 & 0.64 & 0.97 \\
+perl\_text & 0/6 & 6/6 & 263,975 & 0.62 & 0.99 \\
+py\_idle & 0/6 & 6/6 & 598 & 1.00 & 1.00 \\
+py\_json & 0/6 & 6/6 & 62,170 & 0.53 & 0.96 \\
+py\_sqlite & 0/6 & 6/6 & 81,023 & 0.42 & 0.69 \\
+np\_blas & 0/6 & 6/6 & 30,154 & 0.40 & 0.79 \\
+np\_blas\_mt & 0/6 & 6/6 & 818 & 0.23 & 0.46 \\
+np\_sort & 0/6 & 6/6 & 7,132 & 0.16 & 0.25 \\
+np\_ufunc & 0/6 & 6/6 & 13,732 & 0.19 & 0.35 \\
+torch\_mlp & 0/6 & 6/6 & 31,114 & 0.88 & 0.65 \\
+torch\_tf & 0/6 & 6/6 & 741 & 0.62 & 0.77 \\
+torch\_conv & 0/6 & 6/6 & 1,630 & 0.26 & 0.48 \\
+node\_json & 0/6 & 6/6 & 128,244 & 0.61 & 0.78 \\
+java & 0/6 & 6/6 & 103,946 & 0.47 & 0.81 \\
+redis & 0/6 & 6/6 & 248,443 & 0.68 & 0.96 \\
+sqlite\_cli & 0/6 & 6/6 & 93,608 & 0.66 & 0.95 \\
+gzip & 0/6 & 6/6 & 6,852 & 0.99 & 1.00 \\
+zstd & 0/6 & 6/6 & 9,653 & 1.00 & 1.00 \\
+xz & 0/6 & 6/6 & 10,291 & 0.79 & 0.79 \\
+openssl & 0/6 & 6/6 & 15,977 & 0.47 & 0.54 \\
+x264 & 0/6 & 6/6 & 3,339 & 0.54 & 0.55 \\
+x265 & 0/6 & 6/6 & 1,597 & 0.40 & 0.46 \\
+ffmpeg\_av1 & 0/6 & 6/6 & 10,911 & 0.23 & 0.86 \\
+llama & 0/4 & 3/4 & 0 & 0.43 & 0.74 \\
+llama\_avx512 & 0/6 & 6/6 & 109 & 0.43 & 0.71 \\
+go\_hash & 0/6 & 6/6 & 130,719 & 0.98 & 0.97 \\
+\midrule
+Geometric mean & & & & 0.50 & 0.71 \\
+\midrule
+regs & 0/6 & 6/6 & 15,766 & -- & -- \\
+regs\_vex & 0/6 & 6/6 & 31,241 & -- & -- \\
+in\_handler & 0/6 & 6/6 & 40,842 & -- & -- \\
+throw & 0/6 & 6/6 & 114,457 & 0.40 & 0.64 \\
+\bottomrule\end{tabular}}
+\newcommand{\EvalStartTable}{%
+\begin{tabular}{lrrrrr}\toprule
+Program & Fresh & \multicolumn{2}{c}{First wake} & \multicolumn{2}{c}{Second wake} \\ & & older & newer & older & newer \\ \midrule
+bash\_loop & 2 & 66 & 36 & 62 & 20 \\
+perl\_text & 2 & 68 & 37 & 62 & 20 \\
+py\_idle & 14 & 85 & 54 & 82 & 25 \\
+py\_json & 21 & 84 & 51 & 74 & 38 \\
+py\_sqlite & 18 & 96 & 61 & 76 & 38 \\
+np\_blas & 79 & 158 & 128 & 112 & 66 \\
+np\_blas\_mt & 126 & 222 & 192 & 140 & 102 \\
+np\_sort & 78 & 500 & 468 & 162 & 100 \\
+np\_ufunc & 77 & 121 & 90 & 106 & 68 \\
+torch\_mlp & 1082 & 420 & 376 & 190 & 148 \\
+torch\_tf & 4164 & 575 & 539 & 308 & 248 \\
+torch\_conv & 1117 & 548 & 502 & 227 & 179 \\
+node\_json & 23 & 147 & 116 & 100 & 60 \\
+java & 110 & 308 & 273 & 196 & 152 \\
+redis & 127 & 132 & 93 & 111 & 64 \\
+sqlite\_cli & 13 & 129 & 85 & 118 & 36 \\
+gzip & 70 & 190 & 118 & 164 & 44 \\
+zstd & 63 & 182 & 130 & 169 & 58 \\
+xz & 116 & 183 & 137 & 157 & 64 \\
+openssl & 7 & 84 & 54 & 91 & 42 \\
+x264 & 194 & 474 & 425 & 268 & 194 \\
+x265 & 224 & 738 & 660 & 306 & 207 \\
+ffmpeg\_av1 & 55 & 320 & 267 & 256 & 213 \\
+llama & 278 & 214 & 195 & 169 & 129 \\
+llama\_avx512 & 300 & 438 & 398 & 349 & 304 \\
+go\_hash & 2 & 77 & 44 & 69 & 40 \\
+\bottomrule\end{tabular}}
 % runs 51795011144, 51797554668, 51800569157, 51812932929, 51806956217
 \newcommand{\EvalFirstTool}{18f6a0c}  % commit of the tool
 \newcommand{\EvalFirstPrograms}{26}  % real programs
@@ -95,75 +195,105 @@ regs\_vex & 0/6 & 6/6 & 26,737 & -- \\
 in\_handler & 0/6 & 6/6 & 36,863 & -- \\
 throw & 0/6 & 6/6 & 69,553 & 0.40 \\
 \bottomrule\end{tabular}}
-\newcommand{\EvalCompareTable}{%
-\begin{tabular}{lrr}\toprule
-Program & First run & Second run \\ \midrule
-bash\_loop & 0.64 & 0.97 \\
-perl\_text & 0.62 & 0.99 \\
-py\_idle & 1.00 & 1.00 \\
-py\_json & 0.53 & 0.96 \\
-py\_sqlite & 0.42 & 0.69 \\
-np\_blas & 0.40 & 0.79 \\
-np\_blas\_mt & 0.23 & 0.46 \\
-np\_sort & 0.16 & 0.25 \\
-np\_ufunc & 0.19 & 0.35 \\
-torch\_mlp & 0.88 & 0.65 \\
-torch\_tf & 0.62 & 0.77 \\
-torch\_conv & 0.26 & 0.48 \\
-node\_json & 0.61 & 0.78 \\
-java & 0.47 & 0.81 \\
-redis & 0.68 & 0.96 \\
-sqlite\_cli & 0.66 & 0.95 \\
-gzip & 0.99 & 1.00 \\
-zstd & 1.00 & 1.00 \\
-xz & 0.79 & 0.79 \\
-openssl & 0.47 & 0.54 \\
-x264 & 0.54 & 0.55 \\
-x265 & 0.40 & 0.46 \\
-ffmpeg\_av1 & 0.23 & 0.86 \\
-llama & 0.43 & 0.74 \\
-llama\_avx512 & 0.43 & 0.71 \\
-go\_hash & 0.98 & 0.97 \\
+% runs 51847946336, 51850381439
+\newcommand{\EvalThirdTool}{e36101c}  % commit of the tool
+\newcommand{\EvalThirdPrograms}{26}  % real programs
+\newcommand{\EvalThirdConstructed}{4}  % constructed programs
+\newcommand{\EvalThirdSnapshots}{178}  % all snapshots
+\newcommand{\EvalThirdSnapshotsReal}{154}  % of real programs
+\newcommand{\EvalThirdTargets}{AMD EPYC 7763, AMD EPYC 9V74 with AVX-512 hidden}  % CPUs without AVX-512
+\newcommand{\EvalThirdSources}{AMD EPYC 9V45, Intel Xeon Platinum 8573C, Intel Xeon 6973P-C, Intel Xeon 6975P-C}  % CPUs that froze
+\newcommand{\EvalThirdWindow}{30}  % seconds watched
+\newcommand{\EvalThirdCriu}{0 of 154}  % plain CRIU, real programs
+\newcommand{\EvalThirdPass}{153 of 154}  % transplant, first wakes, real programs
+\newcommand{\EvalThirdPassConstructed}{24 of 24}  % transplant, constructed programs
+\newcommand{\EvalThirdCached}{153 of 154}  % second wakes, real programs
+\newcommand{\EvalThirdDravx}{\pending{?}}  % Dr.avx attached, real programs
+\newcommand{\EvalThirdDravxBeside}{\pending{?}}  % transplant in the same run
+\newcommand{\EvalThirdSde}{\pending{?}}  % Intel SDE attached, real programs
+\newcommand{\EvalThirdSdeBeside}{\pending{?}}  % transplant in the same run
+\newcommand{\EvalThirdControl}{150 of 154}  % plain CRIU onto AVX-512
+\newcommand{\EvalThirdWrong}{0}  % real programs, wrong line
+\newcommand{\EvalThirdDead}{1}  % died
+\newcommand{\EvalThirdHang}{0}  % hung
+\newcommand{\EvalThirdRefused}{0}  % not restored
+\newcommand{\EvalThirdProgramsClean}{25}  % real programs without any failure
+\newcommand{\EvalThirdSpeed}{0.72}  % geometric mean of the medians, against a fresh start
+\newcommand{\EvalThirdSpeedOf}{26}  % programs in that mean
+\newcommand{\EvalThirdSpeedMin}{0.25}  % slowest program
+\newcommand{\EvalThirdSpeedMax}{1.01}  % fastest program
+\newcommand{\EvalThirdFirstLine}{0.13}  % s to the first new line, median over real programs, first wake
+\newcommand{\EvalThirdFirstLineAgain}{0.065}  % second wake
+\newcommand{\EvalThirdFirstLineFresh}{0.077}  % fresh start
+\newcommand{\EvalThirdStartFreshMin}{0.002}  % s to the first new line, fresh start: the program with the lowest median
+\newcommand{\EvalThirdStartFreshMax}{4.16}  % the highest
+\newcommand{\EvalThirdStartWokenMin}{0.036}  % s to the first new line, first wake: the program with the lowest median
+\newcommand{\EvalThirdStartWokenMax}{0.66}  % the highest
+\newcommand{\EvalThirdStartAgainMin}{0.019}  % s to the first new line, second wake: the program with the lowest median
+\newcommand{\EvalThirdStartAgainMax}{0.30}  % the highest
+\newcommand{\EvalThirdStartTorchTfFresh}{4.16}  % torch_tf, s to the first new line, median, fresh start
+\newcommand{\EvalThirdStartTorchTfWoken}{0.54}  % torch_tf, s to the first new line, median, first wake
+\newcommand{\EvalThirdStartTorchTfAgain}{0.25}  % torch_tf, s to the first new line, median, second wake
+\newcommand{\EvalThirdStartTorchMlpFresh}{1.08}  % torch_mlp, s to the first new line, median, fresh start
+\newcommand{\EvalThirdStartTorchMlpWoken}{0.38}  % torch_mlp, s to the first new line, median, first wake
+\newcommand{\EvalThirdStartTorchMlpAgain}{0.15}  % torch_mlp, s to the first new line, median, second wake
+\newcommand{\EvalThirdStartTorchConvFresh}{1.12}  % torch_conv, s to the first new line, median, fresh start
+\newcommand{\EvalThirdStartTorchConvWoken}{0.50}  % torch_conv, s to the first new line, median, first wake
+\newcommand{\EvalThirdStartTorchConvAgain}{0.18}  % torch_conv, s to the first new line, median, second wake
+\newcommand{\EvalThirdOldWoken}{0.18}  % the version of the second run in the same jobs, first wake: s to the first new line, median over real programs
+\newcommand{\EvalThirdGainWoken}{1.33}  % how many times as long it takes, first wake: geometric mean over real programs of the median over pairs
+\newcommand{\EvalThirdOldAgain}{0.15}  % the version of the second run in the same jobs, second wake: s to the first new line, median over real programs
+\newcommand{\EvalThirdGainAgain}{1.82}  % how many times as long it takes, second wake: geometric mean over real programs of the median over pairs
+\newcommand{\EvalThirdDriftAmdIntelCriu}{\pending{?}}  % torch_tf, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalThirdDriftAmdIntelOurs}{\pending{?}}  % torch_tf, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalThirdDriftIntelAmdCriu}{\pending{?}}  % torch_tf, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalThirdDriftIntelAmdOurs}{\pending{?}}  % torch_tf, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalThirdDriftIntelIntelCriu}{\pending{?}}  % torch_tf, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalThirdDriftIntelIntelOurs}{\pending{?}}  % torch_tf, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalThirdDriftAmdAmdCriu}{\pending{?}}  % torch_tf, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalThirdDriftAmdAmdOurs}{\pending{?}}  % torch_tf, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalThirdFrameAmdIntelCriu}{\pending{?}}  % in_handler frozen inside, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalThirdFrameAmdIntelOurs}{\pending{?}}  % in_handler frozen inside, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalThirdFrameIntelAmdCriu}{\pending{?}}  % in_handler frozen inside, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalThirdFrameIntelAmdOurs}{\pending{?}}  % in_handler frozen inside, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalThirdFrameIntelIntelCriu}{\pending{?}}  % in_handler frozen inside, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalThirdFrameIntelIntelOurs}{\pending{?}}  % in_handler frozen inside, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalThirdFrameAmdAmdCriu}{\pending{?}}  % in_handler frozen inside, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalThirdFrameAmdAmdOurs}{\pending{?}}  % in_handler frozen inside, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalThirdTable}{%
+\begin{tabular}{lrrrr}\toprule
+Program & CRIU & \sys & Lines & Speed \\ \midrule
+bash\_loop & 0/6 & 6/6 & 679,636 & 0.98 \\
+perl\_text & 0/6 & 6/6 & 265,520 & 0.99 \\
+py\_idle & 0/6 & 6/6 & 598 & 1.00 \\
+py\_json & 0/6 & 6/6 & 61,132 & 0.97 \\
+py\_sqlite & 0/6 & 6/6 & 80,605 & 0.69 \\
+np\_blas & 0/6 & 6/6 & 30,183 & 0.79 \\
+np\_blas\_mt & 0/6 & 6/6 & 829 & 0.46 \\
+np\_sort & 0/6 & 6/6 & 7,201 & 0.25 \\
+np\_ufunc & 0/6 & 6/6 & 13,731 & 0.35 \\
+torch\_mlp & 0/6 & 6/6 & 30,174 & 0.64 \\
+torch\_tf & 0/6 & 6/6 & 709 & 0.77 \\
+torch\_conv & 0/6 & 6/6 & 1,609 & 0.53 \\
+node\_json & 0/6 & 6/6 & 129,461 & 0.78 \\
+java & 0/6 & 6/6 & 102,769 & 0.80 \\
+redis & 0/6 & 6/6 & 247,472 & 0.97 \\
+sqlite\_cli & 0/6 & 6/6 & 92,981 & 0.95 \\
+gzip & 0/6 & 6/6 & 5,803 & 1.00 \\
+zstd & 0/6 & 6/6 & 9,546 & 1.01 \\
+xz & 0/6 & 6/6 & 10,343 & 0.79 \\
+openssl & 0/6 & 6/6 & 15,963 & 0.54 \\
+x264 & 0/6 & 6/6 & 3,323 & 0.56 \\
+x265 & 0/6 & 6/6 & 1,614 & 0.55 \\
+ffmpeg\_av1 & 0/6 & 6/6 & 10,984 & 0.86 \\
+llama & 0/4 & 3/4 & 0 & 0.71 \\
+llama\_avx512 & 0/6 & 6/6 & 107 & 0.73 \\
+go\_hash & 0/6 & 6/6 & 122,712 & 0.97 \\
 \midrule
-Geometric mean & 0.50 & 0.71 \\
-\bottomrule\end{tabular}}
-\newcommand{\EvalBothTable}{%
-\begin{tabular}{lrrrrr}\toprule
- & & & & \multicolumn{2}{c}{Speed} \\
-Program & CRIU & \sys & Lines & first & now \\ \midrule
-bash\_loop & 0/6 & 6/6 & 681,084 & 0.64 & 0.97 \\
-perl\_text & 0/6 & 6/6 & 263,975 & 0.62 & 0.99 \\
-py\_idle & 0/6 & 6/6 & 598 & 1.00 & 1.00 \\
-py\_json & 0/6 & 6/6 & 62,170 & 0.53 & 0.96 \\
-py\_sqlite & 0/6 & 6/6 & 81,023 & 0.42 & 0.69 \\
-np\_blas & 0/6 & 6/6 & 30,154 & 0.40 & 0.79 \\
-np\_blas\_mt & 0/6 & 6/6 & 818 & 0.23 & 0.46 \\
-np\_sort & 0/6 & 6/6 & 7,132 & 0.16 & 0.25 \\
-np\_ufunc & 0/6 & 6/6 & 13,732 & 0.19 & 0.35 \\
-torch\_mlp & 0/6 & 6/6 & 31,114 & 0.88 & 0.65 \\
-torch\_tf & 0/6 & 6/6 & 741 & 0.62 & 0.77 \\
-torch\_conv & 0/6 & 6/6 & 1,630 & 0.26 & 0.48 \\
-node\_json & 0/6 & 6/6 & 128,244 & 0.61 & 0.78 \\
-java & 0/6 & 6/6 & 103,946 & 0.47 & 0.81 \\
-redis & 0/6 & 6/6 & 248,443 & 0.68 & 0.96 \\
-sqlite\_cli & 0/6 & 6/6 & 93,608 & 0.66 & 0.95 \\
-gzip & 0/6 & 6/6 & 6,852 & 0.99 & 1.00 \\
-zstd & 0/6 & 6/6 & 9,653 & 1.00 & 1.00 \\
-xz & 0/6 & 6/6 & 10,291 & 0.79 & 0.79 \\
-openssl & 0/6 & 6/6 & 15,977 & 0.47 & 0.54 \\
-x264 & 0/6 & 6/6 & 3,339 & 0.54 & 0.55 \\
-x265 & 0/6 & 6/6 & 1,597 & 0.40 & 0.46 \\
-ffmpeg\_av1 & 0/6 & 6/6 & 10,911 & 0.23 & 0.86 \\
-llama & 0/4 & 3/4 & 0 & 0.43 & 0.74 \\
-llama\_avx512 & 0/6 & 6/6 & 109 & 0.43 & 0.71 \\
-go\_hash & 0/6 & 6/6 & 130,719 & 0.98 & 0.97 \\
-\midrule
-Geometric mean & & & & 0.50 & 0.71 \\
-\midrule
-regs & 0/6 & 6/6 & 15,766 & -- & -- \\
-regs\_vex & 0/6 & 6/6 & 31,241 & -- & -- \\
-in\_handler & 0/6 & 6/6 & 40,842 & -- & -- \\
-throw & 0/6 & 6/6 & 114,457 & 0.40 & 0.64 \\
+regs & 0/6 & 6/6 & 13,894 & -- \\
+regs\_vex & 0/6 & 6/6 & 31,227 & -- \\
+in\_handler & 0/6 & 6/6 & 40,804 & -- \\
+throw & 0/6 & 6/6 & 102,334 & 0.63 \\
 \bottomrule\end{tabular}}
 % runs 51818996226, 51822256628, 51824336280
 \newcommand{\EvalTool}{de3feb8}  % commit of the tool

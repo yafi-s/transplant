@@ -149,6 +149,39 @@ comes out: if the newer version fails where the older one passed, that stands in
   where 0.5 s from AMD and 1.6 s from Intel gave 1.0 s; where the two differ much, both are given.
 - **Expected failure:** `llama` frozen on a CPU with AMX.
 
+## Third registered run
+
+Written before it started, and after the results of the first two were known. The version after de3feb8 is meant to wake programs faster. The question is how long a wake takes to the first new line. Its results are not added to those of
+the other runs, and they are reported whatever comes out.
+
+- **The tool:** commit `e36101c4bd8b1a982876c2c6a39d69847a3f3ca6`, on `dev/start`. Named on 2026-12-25, before the run started. Every step uses it, and it does not change.
+- **Its tests** ran on ca8d3c8, whose `src/` is the same except for the test program `src/bin/seqtest.rs`. We read the logs. `arrive` and `vendor` 51846802459: on three EPYC 7763 each of the 60 tests passed once and 24 times more with ten at a
+  time. `memory_outlives_exec` 51846818947: 0 of 144 runs hung on two EPYC 7763; the version before, 8 of 144. `arrive` with frozen programs 51846834622: no failure on five EPYC 7763. `native` 51846849985 passed. Seqtest 51837574255
+  (1,058,495 programs, 0 failures) ran on an earlier version; of the tool's own code only `src/trace.rs`, the supervisor, has changed since.
+- **Why not ae8b0bb.** That commit was named first, on 2026-12-25, and nothing was run with it here. One of its tests, `thread_execs_while_translating`, hung on a machine without AVX-512 (run 51840975406, an EPYC 9V74 that hides
+  AVX-512), and the start was put on hold. The developers found an old race: when a thread that is not the first one calls `execve`, the kernel may still answer under that thread's old number, and the supervisor waited for it. They
+  report that de3feb8 hangs in the same way, in 5 % or more of the runs of that test under load. Looking further under load they found three more old races: a wait that has to be repeated and is stopped twice, an event that was
+  dropped because another process had just ended, and a timer that rang only once. All four are corrected in e36101c. **The version of the second run, which is also the older version here, has all four.** The programs of this evaluation start other programs only before they are frozen, if at all, so we do not expect it to show.
+- **The translator.** For ae8b0bb, since which only the supervisor has changed, the developers let it and de3feb8 translate the same frozen programs (`x265`, `openssl`, `ffmpeg_av1`, `torch_tf`: 92, 27, 205 and 41 functions, 465,990 generated instructions) and report that all of them
+  are identical.
+- **Snapshots:** the 178 of the second run (51818996226). Nothing is frozen. One of them, `llama` from a CPU with AMX, is known to be broken, fails with plain CRIU too, and is expected to fail again; it counts.
+- **Wakes,** all on machines without AVX-512, 30 s each, with the definition of success of the other runs: `criu`, `transplant` (first wake: everything the tool keeps beside the snapshot is deleted before), one fresh start on the same
+  machine after it, `transplant+cached` (second wake), and for the first of the three snapshots of each start `transplant+third`, a third wake. No repeat replaces a first wake.
+- **The older version in the same jobs.** The version of the second run, de3feb8, wakes the same snapshots on the same machines, first and second wake. These wakes are watched for 10 s, serve only to compare the start, and are in no total.
+  For half of the six snapshots of a program the older version goes first, and for the other half the newer one: from AMD the snapshots 0 and 2, from Intel the snapshot 1.
+- **Rehearsal** (51836392284; `torch_tf`, `gzip`, `bash_loop`, 18 snapshots, de3feb8 in both places, not a result): the two copies came out equal within 2 %: older / newer 1.00 to 1.02 in the median of each program, first and second
+  wakes. Single pairs differed by up to 13 %. Where the newer copy went first it seemed 1.8 % faster on average, where the older one did 0.0 %, and the newer one went first for 12 of the 18 snapshots. The order was balanced after that. Differences of a few percent in
+  the third run mean nothing.
+- **Why that is needed: our clock was too coarse.** In the first two runs the script looked every 50 ms whether the tool had woken the program, and watched the output only from then on. A line printed earlier was dated too late, by up to
+  50 ms. Now it looks every 2 ms and watches the output from the start. A fresh start is now timed from before the program is launched, 1 to 3 ms more. So the times of the second run and of the third must not be compared
+  directly; both are shown, and the comparison that counts is the one within the jobs of the third run.
+- **Main numbers:** for each program the median time from the start of a wake to its first whole new line, first and second wakes, for both versions; the median of older / newer over the pairs from the same snapshot; and the geometric
+  mean of that over the 26 real programs. All programs are listed, slower ones too.
+- **As always:** passes of first and second wakes, every failure, speed against a fresh start.
+- **Also recorded:** the tool's own account of a wake (`ms after the start: restored by CRIU, attached, cache read, approximations, running`).
+- **Not repeated:** freezing, `transplant+trap`, `transplant+soft`, moves between machines with AVX-512, Dr.avx, Intel SDE.
+- **The steps:** two halves of the wakes. `full.py --third` writes their requests.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.

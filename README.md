@@ -10,16 +10,17 @@ program anyway. It goes on where it stopped, with the same output.
 
 <sub>Drawn from [the record of a real wake](demo/recorded.txt); only the pace is not the real one.</sub>
 
-In two [evaluations registered beforehand](eval/RESULTS.md), 26 real programs (among them Redis, Node.js, Java, SQLite, ffmpeg, PyTorch training and a language model) were
+In [evaluations registered beforehand](eval/RESULTS.md), 26 real programs (among them Redis, Node.js, Java, SQLite, ffmpeg, PyTorch training and a language model) were
 frozen 310 times on servers with AVX-512 and woken on machines without:
 
-| Went on with exactly the output of the original | first run | second run, today's version |
-|---|---:|---:|
-| `transplant` | **156 of 156** | **153 of 154** |
-| CRIU alone | 0 of 156 | 0 of 154 |
+| Went on with exactly the output of the original | first run | second run | third run: today's version, same snapshots |
+|---|---:|---:|---:|
+| `transplant` | **156 of 156** | **153 of 154** | **153 of 154** |
+| CRIU alone | 0 of 156 | 0 of 154 | 0 of 154 |
 
-The one failure is a snapshot that CRIU had already damaged: it does not save the state of Intel's matrix unit (AMX). The price of a wake is speed: 0.71 times that of the same program
-started fresh on the new CPU, on average; many run at full speed, the slowest at a quarter.
+The one failure is a snapshot that CRIU had already damaged: it does not save the state of Intel's matrix unit (AMX). The price of a wake is speed: 0.72 times that of the same program
+started fresh on the new CPU, on average; many run at full speed, the slowest at a quarter. A program that has been woken before is back in 0.02 to 0.3 seconds: PyTorch training
+in 0.25 s instead of 4.2 s from scratch.
 
 ```
 criu dump -t PID -D SNAPSHOT --cpu-cap=cpu ...       # on the old machine: plain CRIU
@@ -66,15 +67,15 @@ Everything ran on GitHub's free machines and can be repeated from the workflows.
 [registered](eval/PLAN.md) before each run. [`eval/RESULTS.md`](eval/RESULTS.md) has the result for each program, and `eval/records` the raw records. A wake passes if the program is
 alive after 30 seconds (15 for the moves between machines with AVX-512) and every line it has printed equals what the original went on to print.
 
-| Snapshots woken | first run (18f6a0c) | second run (de3feb8) | CRIU alone, both |
-|---|---:|---:|---:|
-| 26 real programs, on CPUs without AVX-512 | 156 of 156 | 153 of 154 | 0 of 310 |
-| 4 programs built to be difficult | 24 of 24 | 24 of 24 | 0 of 48 |
-| the same a second time, with the translations kept from the first | 180 of 180 | 177 of 178 | |
-| PyTorch training, moved from AMD to Intel, both with AVX-512 | 30 of 30 | 15 of 15 | 0 of 45 |
-| frozen inside a signal handler, moved between AMD and Intel, both with AVX-512 | 30 of 30 | 32 of 32 | 0 of 62 |
+| Snapshots woken | first run (18f6a0c) | second run (de3feb8) | third run (e36101c), snapshots of the second | CRIU alone |
+|---|---:|---:|---:|---:|
+| 26 real programs, on CPUs without AVX-512 | 156 of 156 | 153 of 154 | 153 of 154 | 0 |
+| 4 programs built to be difficult | 24 of 24 | 24 of 24 | 24 of 24 | 0 |
+| the same a second time, with the translations kept from the first | 180 of 180 | 177 of 178 | 177 of 178 | |
+| PyTorch training, moved from AMD to Intel, both with AVX-512 | 30 of 30 | 15 of 15 | | 0 of 45 |
+| frozen inside a signal handler, moved between AMD and Intel, both with AVX-512 | 30 of 30 | 32 of 32 | | 0 of 62 |
 
-**Speed** against a fresh start of the same program on the same machine, which then uses its own AVX2 code: 0.71 on average (geometric mean), 0.50 in the first run.
+**Speed** against a fresh start of the same program on the same machine, which then uses its own AVX2 code: 0.72 on average (geometric mean) in the third run, 0.71 in the second, 0.50 in the first. By program, second run:
 
 | | |
 |---|---|
@@ -83,8 +84,15 @@ alive after 30 seconds (15 for the moves between machines with AVX-512) and ever
 | 0.45 to 0.7 | SQLite in Python, PyTorch MLP (0.96 if frozen on AMD, 0.34 on Intel), x264, OpenSSL, PyTorch convolutions, x265, NumPy products with several threads |
 | 0.25 to 0.35 | NumPy functions, NumPy sorting |
 
-**Start-up.** The first new line comes 0.07 to 0.7 s after the start of a wake, and 0.07 to 0.33 s after that of a later one. That pays off for programs that start slowly:
-PyTorch training a transformer needs 4.1 s from scratch, 0.6 s for its first wake and 0.3 s for the next. Most of our programs start in under a tenth of a second and gain nothing.
+**Start-up**, third run: time from starting the wake, CRIU's restore included, to the first new line of output, beside the version before on the same snapshots and machines. Files were in memory.
+
+| Median over 26 programs | version before | today |
+|---|---:|---:|
+| first wake of a snapshot | 0.18 s | 0.13 s |
+| later wakes | 0.15 s | **0.065 s** |
+
+A snapshot pays off for programs that start slowly: PyTorch training a transformer needs 4.2 s from scratch, 0.54 s for its first wake and 0.25 s for later ones. Later wakes are ahead of a fresh start
+in 13 of the 26 programs; those that start within a few milliseconds are faster from scratch.
 
 **Other tools**, attached to the restored programs, on the 156 snapshots of the first run. Neither was made for this.
 - Intel's emulator [SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) got 132 through, at an eighth of the speed of `transplant` (first version). If no thread
@@ -97,7 +105,7 @@ PyTorch training a transformer needs 4.1 s from scratch, 0.6 s for its first wak
 **Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.51 to 1.96 for single loops); 1.14 times if the AVX2 build
 unrolls its loops, which compilers do not do by default ([`bench`](bench), [run](https://github.com/yafi-s/transplant/actions/runs/51837697999)).
 
-**What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each run. Thirty correct seconds
+**What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each of the first two runs. Thirty correct seconds
 are thirty correct seconds. Earlier versions did fail, with wrong results as well; [`eval/RESULTS.md`](eval/RESULTS.md) lists those runs too.
 
 ## Tested
@@ -106,7 +114,7 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   identical. (Six more forms exist only on Knights Mill, which we could not get.) Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
 - Each translation against the model, on any CPU.
 - Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. More than a million
-  without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), the tool as in de3feb8). In one of six the
+  without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), and another million with today's version, [51837574255](https://github.com/yafi-s/transplant/actions/runs/51837574255)). In one of six the
   test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too. In another sixth it changes the
   program's code while it runs; all 35,693 changes were noticed.
 - 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down

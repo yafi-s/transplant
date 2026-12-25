@@ -1,15 +1,12 @@
 {
- "note": "second registered run, step vendor",
- "tool": "de3feb8e49615056e01f90d5ee86f59b4bc60e4d",
+ "note": "third registered run, step 2",
+ "tool": "e36101c4bd8b1a982876c2c6a39d69847a3f3ca6",
  "reuse_run": "51818996226",
- "window": 15,
- "minutes": 60,
- "methods": "criu,transplant",
- "fresh": false,
- "programs": [
-  "torch_tf",
-  "in_handler"
- ],
- "every_machine": true,
- "control_methods": "criu,transplant"
+ "window": 30,
+ "minutes": 150,
+ "methods": "criu,transplant,transplant+cached,transplant+third,transplant@de3feb8e4961,transplant@de3feb8e4961+cached",
+ "part": [
+  2,
+  2
+ ]
 }

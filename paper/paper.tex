@@ -24,7 +24,7 @@ eight ordinary programs there, \GateDead{} wakes survived. Platforms respond by 
 We present \sys, which lets the frozen process go on. It takes over an unmodified CRIU snapshot, catches the first missing instruction in each function,
 translates that function to AVX2 inside the live process, and hands what it cannot translate to a software model that runs there too. The state that the
 new CPU cannot hold lives in memory, including the one part of it that ordinary, non-trapping instructions change. Handlers, debuggers and
-unwinders keep seeing the program's own addresses and registers. In two evaluations registered beforehand, \EvalFirstPass{} and \EvalPass{} snapshots of \EvalPrograms{} real programs
+unwinders keep seeing the program's own addresses and registers. In evaluations registered beforehand, \EvalFirstPass{} and \EvalPass{} snapshots of \EvalPrograms{} real programs
 went on to print exactly what the original printed; the one that did not had been damaged by the freezing. With CRIU alone, none went on. The price depends on the program: between
 \EvalSpeedMin{} and \EvalSpeedMax{} times the speed of a fresh start on the new CPU, \EvalSpeed{} on average.
 
@@ -179,10 +179,14 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 3{,}000 that are reached first from where the program is, and more when it leaves them.
 
 \paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
-the original code. The next wake puts them in place before the program runs. Over the programs of our evaluation the median time from
-starting the wake to the first new line of output is \EvalFirstLine\,s for a first wake and \EvalFirstLineAgain\,s for a second. Half of these programs, started from scratch, print
-their first line within \EvalFirstLineFresh\,s, and gain nothing. The PyTorch training run takes \EvalStartTorchTfFresh\,s from scratch, \EvalStartTorchTfWoken\,s for a first wake and
-\EvalStartTorchTfAgain\,s for a second. In the earlier version a second wake took \EvalFirstFirstLineAgain\,s; asking the library again is not free, and is done for every process. (Our clock looked every 50\,ms, so single times can be that much too long.)
+the original code. The next wake puts them in place before the program runs. In the second evaluation wakes had become slower than in the first, because the library was asked again in every
+process. We changed three things: a single function is looked up in the sorted index that every library carries for exceptions, instead of listing all functions of the file, 350{,}000 in the case of
+PyTorch; the answers of the library are worked out once per file and kept beside the snapshot, bound to the files and the features of the CPU; and stored translations are read on several cores. A third registered run woke
+the snapshots of the second once more, with both versions in turn on the same machines (Table~\ref{tab:start}). The median time from starting the wake to the first new line of output fell from \EvalThirdOldWoken{} to
+\EvalThirdFirstLine\,s for a first wake and from \EvalThirdOldAgain{} to \EvalThirdFirstLineAgain\,s for a second, restoring by CRIU included.
+
+Whether a snapshot pays depends on what it saves. The PyTorch training run takes \EvalThirdStartTorchTfFresh\,s from scratch, \EvalThirdStartTorchTfWoken\,s for a first wake and \EvalThirdStartTorchTfAgain\,s for a second.
+A second wake is ahead of a fresh start in 13 of 26 programs; those that start within a few milliseconds are faster from scratch. All files were in memory.
 
 \section{Same features, other results}\label{sec:drift}
 \paragraph{Numbers.} While checking that our snapshots also survive between two machines with AVX-512, we found one that survived and was wrong. PyTorch, training a small
@@ -248,7 +252,7 @@ The last trial run before the first evaluation killed three PyTorch snapshots ou
 tests check the state we thought of comparing.
 
 \section{Evaluation}\label{sec:eval}
-Programs, number of snapshots, times and the definition of success were registered in the repository before each of two runs. The first was made with an earlier version, the second,
+Programs, number of snapshots, times and the definition of success were registered in the repository before each of three runs. The first was made with an earlier version, the second,
 which we describe here, after the work of \S\ref{sec:fast} on library functions, generated code and borrowed registers. \EvalSnapshots{} snapshots were taken of
 \EvalPrograms{} real programs and \EvalConstructed{} constructed ones, on machines with \EvalSources, and woken on eight machines with \EvalTargets. The originals ran on, and their complete output is the
 truth. A wake passes if the process is alive after \EvalWindow{} seconds and every line it has printed equals the original's. Most lines are hashes over all earlier work.
@@ -268,6 +272,13 @@ other kernels on Intel, and from there it reaches 0.34, from AMD 0.96; the first
 snapshots of the first evaluation passed; 20 were too slow to print three lines, and 4 went on with wrong numbers, probably because ordinary instructions between two traps clear upper halves that nobody
 then notices: what \S\ref{sec:state} is about.
 
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\EvalStartTable
+\caption{Third evaluation: milliseconds to the first new line of output, medians, for a fresh start and for wakes with the version of the second evaluation (older) and today's (newer), on the same snapshots and machines.}\label{tab:start}
+\end{table}
+
+The third evaluation, with today's version on the snapshots of the second, had the same result: \EvalThirdPass{} and \EvalThirdPassConstructed, the same snapshot failed, and speed was \EvalThirdSpeed{} of a fresh start.
+
 \paragraph{Rivals} ran beside the first version, on its snapshots. Intel's emulator SDE~\cite{intel_sde}, attached to the restored process, is the serious one: it passed \EvalFirstSde{} wakes of real programs,
 where \sys{} passed \EvalFirstSdeBeside. If no thread had been frozen at or near AVX-512 code, 120 of 124 passed. If one had, 12 of 32 did, and most others went on with wrong lines and no message. The likely reason, which
 we have not traced, is not its arithmetic: CRIU does not bring back registers that the CPU lacks, so nobody tells the emulator what was in them. Where it passed, it printed 0.12 times as many lines per second as
@@ -285,7 +296,7 @@ whose state CRIU does not save. Programs that use \ins{gs} themselves are only i
 \textbf{Approximations} are replaced in functions with known bounds; elsewhere they are counted, not replaced.
 \textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s in a virtual machine.
 \textbf{Rewriting} relies on finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
-\textbf{Evidence.} Of fifteen machines without AVX-512 in the two evaluations, fourteen were of one model; the other hides the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
+\textbf{Evidence.} Of 26 machines without AVX-512 in the three evaluations, 24 were of one model; the other two hide the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},
