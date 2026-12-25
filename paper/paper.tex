@@ -241,7 +241,9 @@ die during a translation, use hundreds of threads. \ArriveFailed{} of them were 
 \paragraph{What random tests missed.} Most of the serious bugs. Return addresses that unwinders do not know were found by thinking; wrong exception flags, by asking
 what NumPy reads; a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Four rounds of
 adversarial review, in which a reviewer had to show each fault with a program, found more than fifty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
-children born while their parent's code was being changed.
+children born while their parent's code was being changed. After the second evaluation, one of these small programs hung once on one cloud machine. We had run each of them once, on an idle machine. Running
+all of them dozens of times with ten at a time showed four more races within hours, all of them old: a thread that calls \ins{execve} and changes its number, a system call that was to be repeated when the thread was stopped
+again, an event dropped because the process whose memory the thread shares had just ended, and a timer that rang while nobody was waiting. After these were fixed, \StressRuns{} runs passed.
 The last trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
 tests check the state we thought of comparing.
 

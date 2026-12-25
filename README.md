@@ -114,8 +114,9 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
 - What random programs cannot see has 76 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
   translation, threads that end, code that changes, libraries that replace each other. 71 of them were seen to fail on a version before their fix.
 
-It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; and for
-some hours the tool silently used the wrong vendor's table. Each of these is now a test.
+It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; for
+some hours the tool silently used the wrong vendor's table; and four races, which had survived everything else, showed only when each of these tests ran dozens of times with ten at a time.
+Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times under load ([4,320 of 4,320](https://github.com/yafi-s/transplant/actions/runs/51846802459)).
 
 ## Limits
 
