@@ -283,17 +283,17 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         let entries = 1.0 + (0..n).filter(|j| is_call(*j)).map(freq).sum::<f64>(); for r in (0..16).filter(|r| more >> r & 1 != 0) { let writes: f64 = (0..n).filter(|j| (fx[*j].wr | fx[*j].clr | fx[*j].sse) >> r & 1 != 0).map(freq).sum(); if writes < 8.0 * entries { soon |= 1 << r } else { both |= 1 << r } }
     }
     // Who looks at the validity bytes: whatever can leave the function or fault. A byte that is written again before that need not be written.
-    let reach: Vec<bool> = ins.iter().map(touches_memory).collect(); let watches = |j: usize| slow.contains_key(&j) || !matches!(ins[j].flow_control(), FlowControl::Next | FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch) || reach[j];
+    let reach: Vec<bool> = ins.iter().map(touches_memory).collect(); let watches = |j: usize| slow.contains_key(&j) || !matches!(ins[j].flow_control(), FlowControl::Next | FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch) || matches!(ins[j].mnemonic(), Mnemonic::Div | Mnemonic::Idiv) || reach[j];
     let mut seen = vec![0u32; n]; let after_of = |seen: &Vec<u32>, j: usize| { let (s, out) = succ(j); if *out || s.is_empty() || matches!(ins[j].flow_control(), FlowControl::Next | FlowControl::ConditionalBranch) && ins.get(j + 1).map(|x| x.ip()) != Some(ins[j].next_ip()) { !0 } else { s.iter().fold(0, |a, k| a | seen[*k]) } };
     let mut ch = true; while ch { ch = false; for j in (0..n).rev() { let v = if watches(j) { !0 } else { after_of(&seen, j) & !(fx[j].wr | fx[j].clr) }; if v != seen[j] { seen[j] = v; ch = true } } } let note: Vec<u32> = (0..n).map(|j| after_of(&seen, j)).collect();
     // Signals can stop the program between any two instructions, and there such a byte may be out of date. What it should say follows from the last
-    // change, unless that is not the same on all paths. For each register, on some path to here: the byte is right; a full write was not noted; a
-    // cleared upper half was not noted; someone came in at an AVX-512 instruction, with all bytes 1 and all slots right.
-    let mut last = vec![[0u32; 4]; n]; let mut ch = true; while ch { ch = false; for j in 0..n {
-        let mut a = [if j == ei || pred[j].is_empty() { !0u32 } else { 0 }, 0, 0, if assume == 0 && foreign(ins[j].code()) { !0 } else { 0 }];
-        for p in &pred[j] { let (f, w, l) = (fx[*p], note[*p], last[*p]); let c = f.wr | f.clr; let x = if is_call(*p) || slow.get(p) == Some(&true) { [!0, 0, 0, 0] } else { [l[0] & !c | c & w, l[1] & !c | f.wr & !w, l[2] & !c | f.clr & !w, l[3] & !c] }; for k in 0..4 { a[k] |= x[k] } }
+    // change, unless that is not the same on all paths. For each register, on some path to here: the byte is right, and 1; right, and 0; right; a full write
+    // was not noted; a cleared upper half was not noted. Whoever comes in at an AVX-512 instruction, or back from the model, finds all bytes 1 and all slots right.
+    let settled = |l: u32| { let one = l | both; let zero = assume & !one; [one, zero, !(one | zero), 0, 0] }; let mut last = vec![[0u32; 5]; n]; let mut ch = true; while ch { ch = false; for j in 0..n {
+        let mut a = if j == ei { settled(live[ei]) } else if pred[j].is_empty() { [0, 0, !0, 0, 0] } else { [0; 5] }; if assume == 0 && foreign(ins[j].code()) { a[0] = !0 }
+        for p in &pred[j] { let (f, w, l) = (fx[*p], note[*p], last[*p]); let c = f.wr | f.clr; let x = if is_call(*p) { settled(live_out[*p]) } else if slow.get(p) == Some(&true) { [!0, 0, 0, 0, 0] } else { [l[0] & !c | f.wr & w, l[1] & !c | f.clr & w, l[2] & !c, l[3] & !c | f.wr & !w, l[4] & !c | f.clr & !w] }; for k in 0..5 { a[k] |= x[k] } }
         if a != last[j] { last[j] = a; ch = true } } }
-    let stale: Vec<(u32, u32, bool)> = (0..n).map(|j| { let [right, set, cleared, came] = last[j]; let old = live[j] & !seen[j]; let vague = set & right | cleared & (right | set | came); (old & set & !vague, old & cleared & !vague, old & vague != 0) }).collect();
+    let stale: Vec<(u32, u32, bool)> = (0..n).map(|j| { let [one, zero, right, set, cleared] = last[j]; let old = live[j] & !seen[j]; let vague = set & (zero | cleared | right) | cleared & (one | set | right); (old & set & !vague, old & cleared & !vague, old & vague != 0) }).collect();
     // What is known on every path: k1: the byte in memory is 1; m0: it is 0, or the slot itself is zero: so the supervisor leaves it when it has completed an
     // instruction after a fault. Either way a store can be skipped. k0: the upper half is zero.
     let know = |both: u32, assume: u32| -> (Vec<u32>, Vec<u32>, Vec<u32>) {
