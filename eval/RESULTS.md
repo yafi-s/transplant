@@ -166,9 +166,13 @@ Not made yet. Its plan is in [`PLAN.md`](PLAN.md).
 
 Written by hand.
 
-- **`regs`** (constructed, no speed against a fresh start) prints half as many lines per second as in the first run: 528 against 1,013 on the same model of CPU, in all six wakes of its first three snapshots. Its results are right. The developers'
+- **`regs`** (constructed, no speed against a fresh start) prints half as many lines per second as in the first run: 525 to 528 against about 1,010 on the same model of CPU, for all six snapshots. Its results are right. The developers'
   explanation, which they reproduced and we have not checked: 99 % of its time is a waiting loop of its own, `dec ecx; jne`, whose four translated bytes now lie across the border of a cache line, so that a round takes two cycles
   instead of one. In the version of the first run they happened to lie within one line.
+- **Second wakes are slower than in the first run**: 0.15 s to the first new line instead of 0.11 s, median over the 26 real programs. By the tool's own account the largest item is finding out where every thread stands, for instance
+  0.08 s of the 0.15 s of `gzip`. First wakes are faster at the median (0.17 s instead of 0.20 s), but not everywhere: `np_sort` 0.47 instead of 0.36 s, most of it translation; `torch_mlp` 0.42 instead of 0.33 s, where the
+  first run had snapshots from AMD only.
+- **`torch_mlp`** runs at 0.65 of a fresh start, below the 0.88 of the first run, because half of its snapshots now come from Intel, where it runs other code: 0.96 from AMD, 0.34 from Intel.
 - **`llama`** has 4 snapshots instead of 6. Frozen on a Xeon 6975P-C, which has AMX, the original died while CRIU took its second snapshot. The one snapshot from there fails with transplant and is counted as a failure. The snapshot
   itself is broken: with plain CRIU on an EPYC 9V45 with AVX-512 it dies at the same address (run 51818996226).
 
