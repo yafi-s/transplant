@@ -1,0 +1,35 @@
+# The same program, other numbers: AMD and Intel
+
+Both machines have AVX-512, CRIU restores the process, nothing crashes, and yet the program goes on with different numbers. In run 51724877483 this
+happened in 20 of 20 moves of `torch_tf` (PyTorch, training a small transformer) from AMD to Intel, and in 0 of 52 moves in any other direction.
+
+## Cause
+
+`rsqrtps`, an SSE instruction from 1999 that returns an approximate reciprocal square root. The manuals only bound its error, and AMD and Intel use
+different tables: for 53 % of significands the results differ (52 % for `rcpps`), by up to 0.04 %.
+
+| | |
+|---|---|
+| Operation | the square root in PyTorch's AdamW step, `exp_avg_sq.sqrt()` |
+| Library | `libtorch_cpu.so` 2.7.1, which contains Intel MKL |
+| On AMD CPUs | MKL picks its generic SSE kernel, `mkl_vml_kernel_sSqrt_EXHAynn`: `rsqrtps` at file offsets 0xa744820, 0xa74483e, 0xa744852, 0xa74485c (and 0xa745730 for the rest), then a refinement step |
+| On Intel CPUs | `mkl_vml_kernel_sSqrt_Z0HAynn`: `vrsqrt14ps` at 0xa7307b7. That instruction gives the same results on both vendors |
+
+MKL chooses once, when the program starts. A program started on AMD keeps the kernel with `rsqrtps` after a move to Intel, where the instruction returns
+other approximations. The refinement does not remove the difference, because this kernel does not round correctly in the last place: 3,444 of 20,000 square
+roots with AMD's table and 3,362 with Intel's are off. A program started on Intel uses `vrsqrt14ps` and is safe in both directions.
+
+## Evidence
+
+1. Hashes over every significand (`approx.c`). `rcpps`, `rcpss`, `rsqrtps`, `rsqrtss`, in SSE and VEX form: one result on EPYC 7763, 9V74 and 9V45,
+   another on Xeon 8573C, 6973P-C and 6975P-C. `vrcp14ps`, `vrsqrt14ps`, `vsqrtps`: the same everywhere.
+2. Stepping through the operation one instruction at a time (`step.c`) lists the instructions above, with their addresses.
+3. Exchange. MKL's AMD kernel called directly gives hash `40d74407…` on AMD and `553c440b…` on Intel. With AMD's table in place of the instruction, an Intel CPU
+   gives `40d74407…`; with Intel's table, an AMD CPU gives `553c440b…`.
+4. The frozen program itself. Its AdamW step printed `ee67ae1a121244f2` on AMD, and `a95f85e36fe88d66` after every move to Intel. On an AMD CPU, with only
+   `rsqrtps` replaced by Intel's table, it prints `a95f85e36fe88d66`.
+
+Records: [`../records/vendor`](../records/vendor). A first attempt at step 4 gave a third value: `step.c` follows one thread, and the program used four. With one
+thread every `rsqrtps` is replaced.
+
+A fresh start differs between vendors for this reason and for others: MKL then picks different kernels for `exp`, `log` and `tanh` too.
