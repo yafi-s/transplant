@@ -23,7 +23,7 @@ use std::arch::global_asm;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use transplant::xlate::{self, area, Back, Pool};
-use transplant::{interp, needs_avx512, soft, state::*};
+use transplant::{approx, foreign, interp, needs_avx512, soft, state::*};
 
 // ---- address space: everything at fixed places below 2 GB, so a program is the same bytes in every run ----
 const ORIG: u64 = 0x2000_0000; // original code, one 4 KB slot per function, filled with int3
@@ -140,19 +140,21 @@ struct Program { f: Vec<Func>, init: u64, start: u64, /// use side entries where
     side: bool, /// instructions without a lowering: 0 trap, 1 are run by the model inside the program, 2 the same, looking at the state before and after
     soft: u8, /// a third of the masks select a run of elements from the first. (Recorded programs without this field expect the older start.)
     tails: bool, /// a fault does not end the program: its handler makes the memory accessible and the instruction is repeated, in the original code
-    mend: bool }
+    mend: bool, /// the program expects the `rcpps` and `rsqrtps` of this vendor (`approx::INTEL`, `AMD`); 0: whatever this CPU has
+    from: u8, /// it starts with all upper halves of zmm0..15 empty and marked so, which the second version of a function is made for
+    zero: bool }
 
 impl Program {
     fn at(&self, ip: u64) -> Option<(usize, usize)> { let n = (ip.wrapping_sub(ORIG) / SLOT) as usize; let f = self.f.get(n)?; f.ins.binary_search_by_key(&ip, |x| x.i.ip()).ok().map(|k| (n, k)) }
     /// Is this instruction part of what the translator was given?
     fn listed(&self, (n, k): (usize, usize)) -> bool { let f = &self.f[n]; f.xlate && !(f.hole.0..f.hole.0 + f.hole.1).contains(&k) }
     fn line(&self) -> String {
-        let mut s = format!("init={:x} start={:x} side={} soft={} tails={} mend={}", self.init, self.start, self.side as u8, self.soft, self.tails as u8, self.mend as u8);
+        let mut s = format!("init={:x} start={:x} side={} soft={} tails={} mend={} from={} zero={}", self.init, self.start, self.side as u8, self.soft, self.tails as u8, self.mend as u8, self.from, self.zero as u8);
         for f in &self.f { let _ = write!(s, " f={}{},{},{},{}:", f.xlate as u8, f.patched as u8, f.hole.0, f.hole.1, f.entry); for b in &f.code { let _ = write!(s, "{b:02x}"); } } s
     }
     fn parse(s: &str) -> Self {
-        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0, tails: false, mend: false };
-        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(), "tails" => p.tails = v == "1", "mend" => p.mend = v == "1",
+        let mut p = Program { f: vec![], init: 0, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false };
+        for w in s.split_whitespace() { let Some((k, v)) = w.split_once('=') else { continue }; match k { "init" => p.init = u64::from_str_radix(v, 16).unwrap(), "start" => p.start = u64::from_str_radix(v, 16).unwrap(), "side" => p.side = v == "1", "soft" => p.soft = v.parse().unwrap(), "tails" => p.tails = v == "1", "mend" => p.mend = v == "1", "from" => p.from = v.parse().unwrap(), "zero" => p.zero = v == "1",
             "f" => { let (h, c) = v.split_once(':').unwrap(); let h: Vec<&str> = h.split(',').collect(); let code: Vec<u8> = (0..c.len() / 2).map(|i| u8::from_str_radix(&c[i * 2..][..2], 16).unwrap()).collect(); let n = p.f.len(); p.f.push(func(n, code, h[0].starts_with('1'), h[0].ends_with('1'), (h[1].parse().unwrap(), h[2].parse().unwrap()), h[3].parse().unwrap()).unwrap()) } _ => {} } } p
     }
     fn show(&self) -> String { let mut o = String::new(); for (n, f) in self.f.iter().enumerate() { let _ = writeln!(o, "  function {n}: {}{}{}", if f.xlate { "translated" } else { "untranslated" }, if f.patched { ", patched" } else { "" }, if f.hole.1 > 0 { format!(", instructions {}..{} unknown to the translator", f.hole.0, f.hole.0 + f.hole.1) } else { String::new() }); for x in &f.ins { let _ = writeln!(o, "    {:x}{} {}", x.i.ip(), if x.i.ip() == self.start { " *" } else { "  " }, x.i); } } o }
@@ -180,6 +182,7 @@ fn initial(p: &Program) -> (Cpu, Ram, [u8; area::USED], [Option<[u8; 32]>; 16]) 
     for (n, v) in m[256..512].chunks_mut(8).enumerate() { if n < 16 { for w in v.chunks_mut(4) { w.copy_from_slice(&(r.below(65) as i32 - 32).to_le_bytes()) } } else { v.copy_from_slice(&(r.below(65) as i64 - 32).to_le_bytes()) } }
     for z in c.z.iter_mut() { *z = r.vector(); match r.below(10) { 0..=2 => z[32..].fill(0), 3 => z.fill(0), 4 => z[16..].fill(0), _ => {} } } for k in c.k.iter_mut() { *k = match r.below(6) { 0 => !0, 1 => 0, 2 => r.next() >> r.below(64), _ => r.next() } }
     if p.tails { let mut r = Rng::new(p.init, 8); raised = if r.one_in(2) { 0 } else { r.next() as u32 & 0x3f }; for k in c.k.iter_mut() { if r.one_in(3) { *k = (1 << r.below(17)) - 1 } } } // exception flags only accumulate
+    if p.zero { for z in &mut c.z[..16] { z[32..].fill(0) } }
     for g in c.gpr.iter_mut() { *g = if r.one_in(3) { r.below(100) } else { r.next() } } c.gpr[14] = 1 + r.below(3); c.gpr[15] = 1 + r.below(3); c.gpr[4] = STACK + 2048 - 8 * r.below(8); c.gpr[6] = DATA + 2048; c.gpr[7] = DATA; let top = 4096 + (c.gpr[4] - STACK) as usize; m[top..top + 8].copy_from_slice(&END.to_le_bytes());
     c.rflags = 0x202 | r.next() & 0x8d5; c.mxcsr = 0x1f80 | if r.one_in(8) { r.pick(&[0x2000, 0x4000, 0x6000, 0x40, 0x8000, 0x8040]) } else { 0 } | raised; c.rip = p.start;
     // The area: any legal way of saying the same. V = 0 with a stale slot; V = 1 with a lower half that no longer matches; or plain.
@@ -187,6 +190,7 @@ fn initial(p: &Program) -> (Cpu, Ram, [u8; area::USED], [Option<[u8; 32]>; 16]) 
     for n in 0..32 { if c.z[n][32..] != [0; 32] { continue } let junk = r.vector(); let slot = if n < 16 { up + n * 32 } else { hi + (n - 16) * 64 + 32 };
         match r.below(4) { 0 => {} 1 => b[v + n] = 0, 2 => { b[v + n] = 0; b[slot..slot + 32].copy_from_slice(&junk[..32]); if n < 16 { b[low + n * 32..][..32].copy_from_slice(&r.vector()[..32]) } }
             _ if n < 16 => { let old: [u8; 32] = r.vector()[..32].try_into().unwrap(); if old != c.z[n][..32] { b[slot..slot + 32].copy_from_slice(&junk[..32]); b[low + n * 32..][..32].copy_from_slice(&old); pend[n] = Some(old) } } _ => {} } }
+    if p.zero { for n in 0..16 { b[v + n] = 0; b[up + n * 32..][..32].copy_from_slice(&r.vector()[..32]); pend[n] = None } }
     for n in area::SPILL as usize..area::SPILL as usize + 640 { b[n] = r.next() as u8 } (c, m, b, pend)
 }
 /// Execute a branch, call or return on `c`. `None` if it is not one.
@@ -223,7 +227,7 @@ fn jumps(p: &Program) -> BTreeMap<u64, Why> {
     let others = |n: usize| xlate::aims(p.f.iter().enumerate().filter(|f| f.0 != n).flat_map(|f| f.1.ins.iter().map(|x| &x.i))); let rest = |n: usize| -> Vec<Instruction> { p.f[n].ins.iter().enumerate().filter(|(k, _)| !p.listed((n, *k))).map(|(_, x)| x.i).collect() }; let mut v = BTreeMap::new();
     let units: Vec<(usize, Vec<Instruction>)> = p.f.iter().enumerate().filter(|f| f.1.xlate).map(|(n, f)| (n, f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect())).collect();
     for (n, ins) in &units { let f = &p.f[*n]; let room = xlate::Room::with(ins, &rest(*n), &others(*n)); let e = f.ins[f.entry].i.ip(); if f.patched && room.fits(e) { v.insert(e, Why::Entry); } for j in xlate::returns(ins, &xlate::Room::new(ins)) { let r = ins[j].next_ip(); if room.fits(r) && !xlate::clash(&v, r) { v.entry(r).or_insert(Why::Return); } } }
-    if p.side { for (n, ins) in &units { let room = xlate::Room::with(ins, &rest(*n), &others(*n)); for i in ins.iter().filter(|i| needs_avx512(i.code())) { let ip = i.ip(); if !Rng::new(p.init, ip).one_in(4) && room.fits(ip) && !xlate::clash(&v, ip) { v.entry(ip).or_insert(Why::Side); } } } }
+    if p.side { for (n, ins) in &units { let room = xlate::Room::with(ins, &rest(*n), &others(*n)); for i in ins.iter().filter(|i| foreign(i.code())) { let ip = i.ip(); if !Rng::new(p.init, ip).one_in(4) && room.fits(ip) && !xlate::clash(&v, ip) { v.entry(ip).or_insert(Why::Side); } } } }
     for a in xlate::covering(&v, p.start) { v.remove(&a); } v // no jump is written where a thread stands
 }
 
@@ -235,8 +239,8 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
         let mut q = [0u64; 8]; for a in 0..512 { if known[a * 8..a * 8 + 8].iter().all(|k| *k) { q[a / 64] |= 1 << (a % 64) } } t.steps.push(Step { c: c.clone(), ram: t.rams.len() - 1, skip: false, known: q, tr: false, exits: false, mended: false }); if c.rip == END { t.steps.last_mut().unwrap().exits = before; return if c.gpr[4] == STACK + top as u64 + 8 { Some(t) } else { None } } if t.steps.len() > 700 { return None }
         let (n, k) = p.at(c.rip)?; let x = &p.f[n].ins[k];
         // Which of the two runs it: calls are executed where they are; translated code is entered at a patched first instruction or at any AVX-512 instruction.
-        let listed = p.listed((n, k)); let patched = jumps.contains_key(&c.rip); let depth = callers.len(); let call = matches!(x.i.flow_control(), FlowControl::Call | FlowControl::IndirectCall); if !listed || unit != Some(n) || call { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && needs_avx512(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
-        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => callers.push(x.i.next_ip()), FlowControl::Return => { let to = callers.pop().unwrap_or(END); if peek(c.gpr[4]) != Some(to) { return None } unit = None } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
+        let listed = p.listed((n, k)); let patched = jumps.contains_key(&c.rip); let depth = callers.len(); let call = matches!(x.i.flow_control(), FlowControl::Call | FlowControl::IndirectCall); if !listed || unit != Some(n) || call { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && foreign(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
+        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => callers.push(x.i.next_ip()), FlowControl::Return => { let pushed = t.steps.len() > 1 && p.at(t.steps[t.steps.len() - 2].c.rip).is_some_and(|k| p.f[k.0].ins[k.1].i.code() == Code::Push_r64) && peek(c.gpr[4]).is_some_and(|a| p.at(a).is_some()); if !pushed { let to = callers.pop().unwrap_or(END); if peek(c.gpr[4]) != Some(to) { return None } } unit = None } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
         if i.memory_base() == Register::RSP && i.op0_kind() != OpKind::Memory { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
         if strays(&c, i) { return None }
@@ -244,7 +248,7 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
         if i.mnemonic() == Mnemonic::Popfq && peek(sp).is_none_or(|v| v & !0x8d5 != 0x202) { return None } // no single-stepping, no alignment checks
         // The program's handler opens the pages and returns to the instruction: from then on it runs in the original code.
         macro_rules! fault { () => {{ if !p.mend || is_open() { t.stop = Stop::Fault; return Some(t) } let s = t.steps.last_mut().unwrap(); s.mended = true; c = s.c.clone(); callers.truncate(depth); open(true); set_ram(t.rams.last().unwrap()); t.rams.push(ram()); unit = None; before = false; for a in xlate::covering(&jumps, c.rip) { jumps.remove(&a); } continue }} }
-        if needs_avx512(i.code()) {
+        if foreign(i.code()) {
             match interp::step(&mut c, i, &mut Checked) { Ok(true) => c.rip = i.next_ip(), Ok(false) => return None, Err(_) => fault!() }
             if i.op0_kind() == OpKind::Register && i.op0_register().is_vector_register() && i.op0_register().number() < 16 { pend[i.op0_register().number()] = None }
         } else if is_branch(i) { if branch(&mut c, i).unwrap().is_err() { fault!() } }
@@ -261,6 +265,25 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
         if x.writes || is_branch(i) { let now = ram(); if i.op0_kind() == OpKind::Memory && i.memory_base() == Register::RSP { let a = sp.wrapping_add(i.memory_displacement64()).wrapping_sub(STACK) as usize; let s = i.memory_size().size(); if a + s > 4096 { return None } known[a..a + s].fill(true) } if now[..] != t.rams.last().unwrap()[..] { t.rams.push(now) } }
         match i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { let q = (sp - STACK) as usize; known[..q].fill(false) } FlowControl::Return => { let q = (sp - STACK) as usize; known[..q + 8].fill(false) } _ => if c.gpr[4] < sp { known[(c.gpr[4] - STACK) as usize..(sp - STACK) as usize].fill(true) } else if c.gpr[4] > sp { known[..(c.gpr[4] - STACK) as usize - 128].fill(false) } }
     }
+}
+
+/// The exception flags that a vcvtps2ph with a memory operand raises in state `c`.
+fn half_flags(c: &Cpu, i: &Instruction) -> u32 {
+    let mut j = *i; j.set_code(if i.code() == Code::VEX_Vcvtps2ph_xmmm64_xmm_imm8 { Code::EVEX_Vcvtps2ph_xmmm64_k1z_xmm_imm8 } else { Code::EVEX_Vcvtps2ph_xmmm128_k1z_ymm_imm8 }); j.set_op0_kind(OpKind::Register); j.set_op0_register(Register::XMM0);
+    let mut d = c.clone(); d.mxcsr &= !0x3f; assert!(matches!(interp::step(&mut d, &j, &mut Checked), Ok(true))); d.mxcsr & 0x3f
+}
+/// What this CPU does with the flags of a VEX vcvtps2ph whose store faults, next to what the same conversion raises when the store succeeds.
+fn half() {
+    let p = Program::parse("init=1 start=20000000 side=0 soft=0 tails=0 mend=0 f=00,0,0,0:c4e3791d3a04c4e37d1d3a04c3"); let mut n = [[0u32; 4]; 2]; let mut wrong = 0;
+    run(&p, &mut Cover::default()); open(false); let mut r = Rng::new(1, 1); // `run` also writes the single steps used here
+    for t in 0..2000 { for (k, x) in p.f[0].ins[..2].iter().enumerate() {
+        let mut c = Cpu { mxcsr: 0x1f80, ..Default::default() }; c.rip = x.i.ip(); c.gpr[4] = STACK + 2048; c.gpr[2] = DATA + 64; let e = [0x3f80_0000u32, 0x3f80_0001, 0x4780_0000, 0x0000_0001, 0x7f80_0001, 0x3300_0000][t % 6];
+        for b in 0..8 { let v = if r.one_in(2) { e } else { r.next() as u32 }; c.z[7][b * 4..b * 4 + 4].copy_from_slice(&v.to_le_bytes()) }
+        let want = half_flags(&c, &x.i); let mut ok = c.clone(); let a = enter(&mut ok, x.step); if a != 0 || ok.mxcsr & 0x3f != want { wrong += 1 }
+        let mut bad = c.clone(); bad.gpr[2] = 0x10; let a = enter(&mut bad, x.step); if a != libc::SIGSEGV { wrong += 1 } let f = bad.mxcsr & 0x3f;
+        n[k][if want == 0 { 0 } else if f == 0 { 1 } else if f == want { 2 } else { 3 }] += 1;
+    } }
+    for (k, w) in ["xmm", "ymm"].iter().enumerate() { println!("vcvtps2ph {w}, store faults: {} raise nothing anyway, {} left MXCSR alone, {} set all their flags, {} set others", n[k][0], n[k][1], n[k][2], n[k][3]) } println!("{wrong} unexpected");
 }
 
 // ---- the translated run ----
@@ -311,9 +334,12 @@ impl Run<'_> {
             }
             if self.t.steps[self.cur].c.rip != ip { return Verdict::Bad("test", format!("lost step at {ip:x}")) } if ip == END { return if matches!(self.t.stop, Stop::End) { Verdict::Good } else { Verdict::Bad("control", "ended without the expected fault".into()) } }
             let (n, k) = p.at(ip).unwrap(); let f = &p.f[n]; let x = &f.ins[k]; let last = self.cur + 1 == self.t.steps.len(); let mut to = None; let was = c.clone();
-            if let Some(a) = xlate::covering(&self.jumps, ip).first() { return Verdict::Bad("covered", format!("the program arrives at {ip:x} (step {}), which the jump at {a:x} overwrites", self.cur)) }
-            if let Some((why, a)) = self.jumps.get(&ip).copied() { to = Some(a); self.hit(match why { Why::Entry => "enter function", Why::Return => "enter where a call returns", Why::Side => "enter through side entry" }) }
-            else if needs_avx512(x.i.code()) {
+            if let Some(a) = self.jumps.keys().find(|a| **a < ip && ip < **a + 5) { // not with `covering`, which is itself under test
+                return Verdict::Bad("covered", format!("the program arrives at {ip:x} (step {}), which the jump at {a:x} overwrites", self.cur)) }
+            if let Some((why, a)) = self.jumps.get(&ip).copied() { to = Some(a);
+                // Another legal way of saying the same: nothing in use up there.
+                if p.zero && !matches!(why, Why::Side) && self.t.steps[self.cur].c.z[..16].iter().all(|z| z[32..] == [0; 32]) { unsafe { std::ptr::write_bytes((AREA + area::V as u64) as *mut u8, 0, 16); std::ptr::write_bytes((AREA + area::UP as u64) as *mut u8, 0x5b, 512) } self.hit("function or return entered with empty upper halves") } self.hit(match why { Why::Entry => "enter function", Why::Return => "enter where a call returns", Why::Side => "enter through side entry" }) }
+            else if foreign(x.i.code()) {
                 let u = self.u[n].as_ref();
                 {
                     load(&mut c, true); if let Some(d) = self.diff(&c, self.cur, true) { return Verdict::Bad("state on leaving", format!("supervisor at {ip:x}: {d}")) }
@@ -361,7 +387,7 @@ impl Run<'_> {
                 load(&mut c, false); b.recover(&mut c, &area_now()); let Some(mut s) = self.asked(&c, b.ip) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
                 if let Some(d) = self.diff(&c, s, true) { return bad("state at software instruction", format!("before {} (step {s}): {d}", i)) } let mut done = 0;
                 loop {
-                    let o = (c.rip - JIT) as usize; let bytes = &self.image[o..(o + 15).min(self.image.len())]; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
+                    let o = (c.rip - JIT) as usize; let bytes = &self.image[o..(o + 15).min(self.image.len())]; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !foreign(j.code()) { break }
                     match interp::step(&mut c, &j, &mut Checked) { Ok(true) => { c.rip = j.next_ip(); s += 1; done += 1 } Ok(false) => return bad("control", format!("instruction the model does not know in the translation of {i}")), Err(_) if self.t.steps[s].mended => { push(&c); return Ok((self.mend(c, s), true)) } Err(_) => return Err(if s + 1 == self.t.steps.len() && matches!(self.t.stop, Stop::Fault) { Verdict::Good } else { Verdict::Bad("control", format!("unexpected fault in software at {i}")) }) }
                 }
                 if done == 0 { return bad("control", format!("invalid code in the translation of {i}")) } self.hit("software instruction"); push(&c); (self.cur, self.floor) = (s, s); at = c.rip; continue
@@ -370,26 +396,29 @@ impl Run<'_> {
             load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
-            // Seen on an Intel Xeon 6975P: the VEX form of vcvtps2ph, run by the CPU itself, sets its flags even if the store then faults.
-            if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) { if let Some(s) = steps.last() { c.mxcsr = c.mxcsr & !0x3f | self.t.steps[*s].c.mxcsr & 0x3f } }
+            // Some CPUs set the flags of the VEX form of vcvtps2ph even if its store then faults (`seqtest half` shows which). Such flags are no
+            // difference, provided the conversion raises them: compared with each step by itself, as an earlier pass may have fewer flags than a later one.
+            let mxcsr = c.mxcsr; let mut settle = |c: &mut Cpu, s: usize| { let w = &self.t.steps[s].c; c.mxcsr = mxcsr; if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) && mxcsr & !half_flags(w, &i) == w.mxcsr & !half_flags(w, &i) && w.mxcsr & !mxcsr == 0 { c.mxcsr = w.mxcsr } };
+            if let Some(s) = steps.iter().copied().find(|s| { settle(&mut c, *s); self.diff(&c, *s, !store).is_none() }) { settle(&mut c, s) }
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
-            if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
-            if self.t.steps[s].mended { push(&c); return Ok((self.mend(c, s), true)) } if s + 1 != self.t.steps.len() || !matches!(self.t.stop, Stop::Fault) { return bad("control", format!("fault at {i}, which does not fault")) } self.hit("real fault delivered"); if let Some(d) = self.diff(&c, s, !store || !needs_avx512(i.code())) { return bad("state at a real fault", format!("{i}: {d}")) } return Err(Verdict::Good)
+            if self.p.from > 0 && approx::is(i.code()) { self.hit("approximation of a certain vendor rewound after a fault") }
+            if foreign(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
+            if self.t.steps[s].mended { push(&c); return Ok((self.mend(c, s), true)) } if s + 1 != self.t.steps.len() || !matches!(self.t.stop, Stop::Fault) { return bad("control", format!("fault at {i}, which does not fault")) } self.hit("real fault delivered"); if let Some(d) = self.diff(&c, s, !store || !foreign(i.code())) { return bad("state at a real fault", format!("{i}: {d}")) } return Err(Verdict::Good)
         }
     }
 }
 
 fn run(p: &Program, cov: &mut Cover) -> Verdict {
-    unsafe { TICKS = 0 } open(false); let (c, m, a, pend) = initial(p);
+    unsafe { TICKS = 0 } approx::force(p.from); open(false); let (c, m, a, pend) = initial(p);
     unsafe { std::ptr::write_bytes(ORIG as *mut u8, 0xcc, p.f.len() * SLOT as usize) } let exit = seq_exit as *const () as u64;
-    for x in p.f.iter().flat_map(|f| &f.ins) { if needs_avx512(x.i.code()) || is_branch(&x.i) { continue } let mut e = Encoder::new(64); if e.encode(&x.i, x.step).is_err() { return Verdict::Skip } let mut b = e.take_buffer(); b.extend([0xff, 0x25, 0, 0, 0, 0]); b.extend(exit.to_le_bytes()); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), x.step as *mut u8, b.len()) } }
+    for x in p.f.iter().flat_map(|f| &f.ins) { if foreign(x.i.code()) || is_branch(&x.i) { continue } let mut e = Encoder::new(64); if e.encode(&x.i, x.step).is_err() { return Verdict::Skip } let mut b = e.take_buffer(); b.extend([0xff, 0x25, 0, 0, 0, 0]); b.extend(exit.to_le_bytes()); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), x.step as *mut u8, b.len()) } }
     let t = reference(p, c.clone(), &m, pend); open(false); let Some(t) = t else { return Verdict::Skip }; let planned = jumps(p); let mut placed: BTreeMap<u64, (Why, u64)> = BTreeMap::new();
     let mut pool = Pool::new(JIT); let mut end = JIT + Pool::SIZE as u64; let mut back = BTreeMap::new(); let mut u = vec![]; let mut image = vec![0u8; Pool::SIZE];
     for (n, f) in p.f.iter().enumerate() {
         if !f.xlate { u.push(None); continue } let ins: Vec<Instruction> = f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect();
         let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(_)) => { *cov.n.entry("programs with a function the translator refuses").or_default() += 1; return Verdict::Skip } Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
-        let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); image.resize((end - JIT) as usize, 0); image.extend(&t.code); let mut d = Decoder::with_ip(64, &t.code, end, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { put(i.ip(), &[0x0f, 0x0b]) } } end += (t.code.len() as u64 + 63) & !63;
+        let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); image.resize((end - JIT) as usize, 0); image.extend(&t.code); for from in [Some(0), t.second].into_iter().flatten() { let mut d = Decoder::with_ip(64, &t.code[from..], end + from as u64, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { put(i.ip(), &[0x0f, 0x0b]) } } } if t.second.is_some_and(|q| Decoder::with_ip(64, &t.code[q..], 0, DecoderOptions::NONE).into_iter().take_while(|i| i.code() != Code::Ud2).any(|i| i.mnemonic() == Mnemonic::Vpmaddubsw)) { *cov.n.entry("functions whose second version has a short vpdpbusd").or_default() += 1 } if t.second.is_some() { *cov.n.entry("functions with a second version").or_default() += 1 } end += (t.code.len() as u64 + 63) & !63;
         let mine = |a: u64| p.at(a).is_some_and(|k| k.0 == n); for (a, why) in planned.iter().filter(|x| mine(*x.0)) {
             let to = match why { Why::Entry => t.entry, Why::Return => match t.returns.iter().find(|r| r.0 == *a) { Some(r) => r.1, None => return Verdict::Bad("translator error", format!("no way back in at {a:x}")) },
                 Why::Side => { let Ok(s) = xlate::side_entry(&t.free, &t.homes, t.live[a], t.valid.get(a).copied().unwrap_or(0), t.map[a], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); let at = end; end += (s.len() as u64 + 63) & !63; at } }; placed.insert(*a, (*why, to)); }
@@ -397,10 +426,10 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
     }
     if pool.bytes.len() > Pool::SIZE { return Verdict::Bad("translator error", "constant pool overflow".into()) }
     unsafe { std::ptr::copy_nonoverlapping(pool.bytes.as_ptr(), JIT as *mut u8, pool.bytes.len()); for (a, (_, to)) in &placed { let mut j = [0xe9u8; 5]; j[1..].copy_from_slice(&(to.wrapping_sub(a + 5) as u32).to_le_bytes()); std::ptr::copy_nonoverlapping(j.as_ptr(), *a as *mut u8, 5) } std::ptr::copy_nonoverlapping(a.as_ptr(), AREA as *mut u8, a.len());
-        std::ptr::write_bytes((AREA + area::S_GPR as u64) as *mut u8, 0x5a, area::STATE - area::S_GPR as usize); for (o, v) in [(area::S_SELF, AREA), (area::S_FN, if p.soft == 2 { GATE } else { soft::transplant_soft_entry as *const () as u64 })] { *((AREA + o as u64) as *mut u64) = v } } set_ram(&m);
+        std::ptr::write_bytes((AREA + area::S_GPR as u64) as *mut u8, 0x5a, area::STATE - area::S_GPR as usize); for (o, v) in [(area::S_SELF, AREA), (area::S_TAB, approx::tables()), (area::S_FN, if p.soft == 2 { GATE } else { soft::transplant_soft_entry as *const () as u64 })] { *((AREA + o as u64) as *mut u64) = v } } set_ram(&m);
     let homed: Vec<usize> = u.iter().enumerate().filter(|(_, x)| x.as_ref().is_some_and(|x| !x.t.homes.is_empty())).map(|(n, _)| n).collect(); *cov.n.entry("translated functions with homes").or_default() += homed.len() as u64;
     if t.steps.iter().any(|s| s.tr && p.at(s.c.rip).is_some_and(|k| homed.contains(&k.0))) { *cov.n.entry("programs that run code with homes").or_default() += 1 }
-    for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { *cov.forms.entry(p.f[k.0].ins[k.1].i.code()).or_default() += 1 } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
+    for s in &t.steps { if let Some(k) = p.at(s.c.rip) { if s.tr { let code = p.f[k.0].ins[k.1].i.code(); *cov.forms.entry(code).or_default() += 1; if p.from > 0 && approx::is(code) { *cov.n.entry("approximations of a certain vendor in translated code").or_default() += 1 } } } } *cov.n.entry("instructions hidden from the translator by design, skipped").or_default() += t.skipped as u64; *cov.n.entry("reference steps").or_default() += t.steps.len() as u64;
     Run { p, t: &t, u, jumps: placed, back, image, end, cur: 0, floor: 0, cov }.run(c)
 }
 
@@ -413,7 +442,7 @@ enum To { Op(u32), Func(usize), End }
 #[derive(Clone)]
 struct Op { id: u32, i: Instruction, to: Option<To> }
 #[derive(Clone)]
-struct Draft { f: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)>, init: u64, start: Option<u32>, side: bool, soft: u8, mend: bool }
+struct Draft { f: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)>, init: u64, start: Option<u32>, side: bool, soft: u8, mend: bool, from: u8 }
 
 /// What one function may use.
 struct Style { low: Vec<u32>, high: Vec<u32>, edge: u64, faulty: bool, mem: u64 }
@@ -456,7 +485,7 @@ fn fill(code: Code, r: &mut Rng, st: &Style) -> Option<Vec<Instruction>> {
 
 impl Menu {
     fn new() -> Self {
-        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0, tails: false, mend: false }); set_ram(&ram0);
+        use CpuidFeature as F; let mut m = Menu { fast: vec![], slow: vec![], vex: vec![], sse: vec![], int: vec![] }; let mut r = Rng::new(1, 1); let st = Style { low: (0..16).collect(), high: (16..32).collect(), edge: 0, faulty: false, mem: 30 }; let (c0, ram0, ..) = initial(&Program { f: vec![], init: 1, start: 0, side: false, soft: 0, tails: false, mend: false, from: 0, zero: false }); set_ram(&ram0);
         for code in Code::values() {
             let oc = code.op_code(); if !oc.is_instruction() || !oc.mode64() { continue } let f = code.cpuid_features(); let name = format!("{code:?}");
             if needs_avx512(code) {
@@ -480,11 +509,12 @@ impl Menu {
     }
 }
 
-struct Maker<'a> { r: Rng, m: &'a Menu, next: u32, st: Style }
+const APPROX: [Code; 12] = { use Code::*; [Rcpps_xmm_xmmm128, Rcpss_xmm_xmmm32, Rsqrtps_xmm_xmmm128, Rsqrtss_xmm_xmmm32, VEX_Vrcpps_xmm_xmmm128, VEX_Vrcpps_ymm_ymmm256, VEX_Vrcpss_xmm_xmm_xmmm32, VEX_Vrsqrtps_xmm_xmmm128, VEX_Vrsqrtps_ymm_ymmm256, VEX_Vrsqrtss_xmm_xmm_xmmm32, Rcpps_xmm_xmmm128, VEX_Vrsqrtps_ymm_ymmm256] };
+struct Maker<'a> { from: u8, r: Rng, m: &'a Menu, next: u32, st: Style }
 impl Maker<'_> {
     fn op(&mut self, i: Instruction, to: Option<To>) -> Op { self.next += 1; Op { id: self.next, i, to } }
     fn any(&mut self, list: u8) -> Vec<Op> {
-        for _ in 0..20 { let m = self.m; let code = match list { 0 => { if self.r.one_in(12) { self.r.pick(&m.slow) } else { self.r.pick(&m.fast) } } 1 => self.r.pick(&m.vex), 2 => self.r.pick(&m.sse), _ => self.r.pick(&m.int) };
+        for _ in 0..20 { let m = self.m; let code = match list { 0 | 1 | 2 if self.from > 0 && self.r.one_in(6) => self.r.pick(&APPROX), 0 => { if self.r.one_in(12) { self.r.pick(&m.slow) } else { self.r.pick(&m.fast) } } 1 => self.r.pick(&m.vex), 2 => self.r.pick(&m.sse), _ => self.r.pick(&m.int) };
             if let Some(v) = fill(code, &mut self.r, &self.st) { return v.into_iter().map(|i| self.op(i, None)).collect() } } vec![]
     }
     /// Common instructions, so that values flow from one to the next more often than among a thousand forms.
@@ -504,6 +534,29 @@ impl Maker<'_> {
         if self.r.one_in(2) { let st = Style { low: self.st.low.clone(), high: self.st.high.clone(), edge: 100, faulty: true, mem: 100 }; for _ in 0..8 { let c = if self.r.one_in(4) { self.r.pick(&self.m.sse) } else { self.r.pick(&self.m.fast) }; if let Some(f) = fill(c, &mut self.r, &st) { if f.len() == 1 && f[0].op_kinds().any(|k| k == OpKind::Memory) { let i = f[0]; v.push(self.op(i, None)); break } } } } v }
     /// `rax` = address of a place, as a label the translator can see or as a plain number.
     fn address(&mut self, id: u32, plain: bool) -> Op { let i = if plain { Instruction::with2(Code::Mov_r32_imm32, Register::EAX, 0u32) } else { Instruction::with2(Code::Lea_r64_m, Register::RAX, MemoryOperand::with_displ(0, 8)) }.unwrap(); self.op(i, Some(To::Op(id))) }
+    /// This form on these registers.
+    fn form(&mut self, code: Code, regs: &[u32]) -> Op {
+        let oc = code.op_code(); let mut i = Instruction::default(); i.set_code(code); let mut v = regs.iter();
+        for n in 0..oc.op_count() { let k = format!("{:?}", oc.op_kind(n)); if k.contains("mm_") { let b = if k.starts_with('z') { Register::ZMM0 } else if k.starts_with('y') { Register::YMM0 } else { Register::XMM0 }; i.set_op_kind(n, OpKind::Register); i.set_op_register(n, b + *v.next().unwrap()) } else { i.set_op_kind(n, OpKind::Immediate8); i.set_immediate8(self.r.next() as u8) } }
+        if code.encoding() == EncodingKind::EVEX && self.r.below(5) < 2 { i.set_op_mask(Register::K1 + self.r.below(7) as u32); i.set_zeroing_masking(self.r.one_in(2)) } self.op(i, None)
+    }
+    /// Absolute values of bytes that are moved about and end up as the unsigned operand of `vpdpbusd`, for which the translator has a shorter way
+    /// if it can prove that no byte is above 128. Some of what happens to them keeps that true, some looks as if it did.
+    fn absolute(&mut self, calls: &[usize]) -> Vec<Op> {
+        use Code::*; const ABS: [Code; 7] = [EVEX_Vpabsb_zmm_k1z_zmmm512, EVEX_Vpabsb_zmm_k1z_zmmm512, EVEX_Vpabsb_ymm_k1z_ymmm256, EVEX_Vpabsb_xmm_k1z_xmmm128, VEX_Vpabsb_ymm_ymmm256, VEX_Vpsignb_ymm_ymm_ymmm256, Pabsb_xmm_xmmm128];
+        const ONE: [Code; 20] = [EVEX_Vmovdqa64_zmm_k1z_zmmm512, EVEX_Vmovdqu8_zmm_k1z_zmmm512, EVEX_Vmovdqu8_zmm_k1z_zmmm512, EVEX_Vmovdqa32_ymm_k1z_ymmm256, EVEX_Vmovaps_zmm_k1z_zmmm512, VEX_Vmovdqa_ymm_ymmm256, VEX_Vmovdqu_xmm_xmmm128, Movdqa_xmm_xmmm128, EVEX_Vpermq_zmm_k1z_zmmm512b64_imm8, EVEX_Vpermq_ymm_k1z_ymmm256b64_imm8, EVEX_Vpermpd_zmm_k1z_zmmm512b64_imm8, VEX_Vpermq_ymm_ymmm256_imm8, EVEX_Vpshufd_zmm_k1z_zmmm512b32_imm8, EVEX_Vpbroadcastd_zmm_k1z_xmmm32, EVEX_Vpbroadcastq_zmm_k1z_xmmm64, EVEX_Vextracti32x4_xmmm128_k1z_zmm_imm8, EVEX_Vextracti64x4_ymmm256_k1z_zmm_imm8, VEX_Vextracti128_xmmm128_ymm_imm8, EVEX_Vpabsb_zmm_k1z_zmmm512, EVEX_Vpsllw_zmm_k1z_zmmm512_imm8];
+        const TWO: [Code; 26] = [EVEX_Vpermq_zmm_k1z_zmm_zmmm512b64, EVEX_Vpermq_ymm_k1z_ymm_ymmm256b64, EVEX_Vpermpd_zmm_k1z_zmm_zmmm512b64, EVEX_Vpshufb_zmm_k1z_zmm_zmmm512, EVEX_Vpandd_zmm_k1z_zmm_zmmm512b32, EVEX_Vpandnq_zmm_k1z_zmm_zmmm512b64, EVEX_Vpminub_zmm_k1z_zmm_zmmm512, EVEX_Vpunpcklbw_zmm_k1z_zmm_zmmm512, EVEX_Vpunpckhqdq_zmm_k1z_zmm_zmmm512b64, EVEX_Vpunpckldq_ymm_k1z_ymm_ymmm256b32, EVEX_Vinserti64x4_zmm_k1z_zmm_ymmm256_imm8, EVEX_Vinserti32x4_zmm_k1z_zmm_xmmm128_imm8, EVEX_Vshufi32x4_zmm_k1z_zmm_zmmm512b32_imm8, EVEX_Vshufi64x2_zmm_k1z_zmm_zmmm512b64_imm8, VEX_Vpunpcklqdq_ymm_ymm_ymmm256, VEX_Vinserti128_ymm_ymm_xmmm128_imm8, VEX_Vpand_ymm_ymm_ymmm256, VEX_Vpsignb_ymm_ymm_ymmm256, EVEX_Vpaddb_zmm_k1z_zmm_zmmm512, EVEX_Vpord_zmm_k1z_zmm_zmmm512b32, EVEX_Vpmaxub_zmm_k1z_zmm_zmmm512, EVEX_Vpminsb_zmm_k1z_zmm_zmmm512, EVEX_Vpxord_zmm_k1z_zmm_zmmm512b32, VEX_Vpor_ymm_ymm_ymmm256, Por_xmm_xmmm128, Pshufb_xmm_xmmm128];
+        let high = self.r.one_in(3); let mut all: Vec<u32> = if high { (0..32).collect() } else { (0..16).collect() }; for n in (1..all.len()).rev() { let k = self.r.below(n as u64 + 1) as usize; all.swap(n, k) } let (t, u, acc) = (all[..3].to_vec(), all[3..5].to_vec(), all[5]);
+        let ok = move |c: Code| !high || c.encoding() == EncodingKind::EVEX; let abs = |s: &mut Self, d: u32| { let c = loop { let c = s.r.pick(&ABS); if ok(c) { break c } }; let x = if s.r.one_in(2) { s.r.pick(&u) } else { d }; let regs = [d, x, x]; let mut o = s.form(c, if c == VEX_Vpsignb_ymm_ymm_ymmm256 { &regs } else { &regs[..2] }); if s.r.below(3) != 0 { o.i.set_op_mask(Register::None); o.i.set_zeroing_masking(false) } o };
+        let step = |s: &mut Self| { let two = s.r.one_in(2); let c = loop { let c = if two { s.r.pick(&TWO) } else { s.r.pick(&ONE) }; if ok(c) { break c } }; let d = s.r.pick(&t); let any = |s: &mut Self| if s.r.one_in(4) { s.r.pick(&u) } else { s.r.pick(&t) }; let (a, b) = (any(s), any(s)); if two && c.encoding() != EncodingKind::Legacy { s.form(c, &[d, a, b]) } else { s.form(c, &[d, a]) } };
+        let dot = |s: &mut Self| { let c = s.r.pick(&[EVEX_Vpdpbusd_zmm_k1z_zmm_zmmm512b32, EVEX_Vpdpbusd_zmm_k1z_zmm_zmmm512b32, EVEX_Vpdpbusd_ymm_k1z_ymm_ymmm256b32]); let (a, b) = (s.r.pick(&t), s.r.pick(&u)); s.form(c, &[acc, a, b]) };
+        let br = |s: &mut Self, c: Code, id: u32| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(To::Op(id))) }; let mut o = vec![]; for d in t.clone() { if self.r.one_in(8) { continue } let x = abs(self, d); o.push(x) } for _ in 0..self.r.below(3) { let x = step(self); o.push(x) }
+        let n = 1 + self.r.below(4) as u32; o.push(self.mov(Register::R15D, n)); let top = self.nop(); let id = top.id; o.push(top);
+        for _ in 0..1 + self.r.below(3) {
+            for _ in 0..self.r.below(3) { let x = step(self); if self.r.one_in(3) { let end = self.nop(); let c = self.r.pick(&[Je_rel32_64, Jb_rel32_64, Js_rel32_64, Jp_rel32_64]); o.push(br(self, c, end.id)); o.push(x); o.push(end) } else { o.push(x) } }
+            if self.r.one_in(4) { let d = self.r.pick(&t); let x = abs(self, d); o.push(x) } if !calls.is_empty() && self.r.one_in(12) { let f = self.r.pick(calls); let i = Instruction::with_branch(Call_rel32_64, 0).unwrap(); o.push(self.op(i, Some(To::Func(f)))) } let x = dot(self); o.push(x); }
+        if self.r.one_in(2) { let x = step(self); o.push(x) } let i = Instruction::with1(Dec_rm32, Register::R15D).unwrap(); o.push(self.op(i, None)); o.push(br(self, Jne_rel32_64, id)); o
+    }
     /// A counted loop; sometimes the counter's flags must survive a lowering.
     fn counted(&mut self, budget: i64, depth: usize, calls: &[usize], w: [u64; 5]) -> Vec<Op> {
         use Code::*; let mut o = vec![]; let nop = |s: &mut Self| s.op(Instruction::with(Nopd), None); let br = |s: &mut Self, c: Code, t: To| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(t)) };
@@ -522,14 +575,18 @@ impl Maker<'_> {
             10 => { // the red zone below rsp belongs to the function
                 let at = red(self); let z = Register::ZMM0 + self.r.pick(&self.st.low.clone()); let g = Register::RAX + self.r.pick(&GP); let m = MemoryOperand::with_base_displ(Register::RSP, at); let i = if at == -128 { Instruction::with2(EVEX_Vmovdqu32_zmmm512_k1z_zmm, m, z) } else { Instruction::with2(Mov_rm64_r64, m, g) }.unwrap(); o.push(self.op(i, None)); let w2 = [w[0], w[1], w[2], w[3], 0]; o.extend(self.block(3, 2, &[], w2)); let i = if at == -128 { Instruction::with2(EVEX_Vmovdqu32_zmm_k1z_zmmm512, z, m) } else { Instruction::with2(Mov_r64_rm64, g, m) }.unwrap(); o.push(self.op(i, None)) }
             _ => { // a jump table: an indirect jump to a place in this function
-                let mut mid = self.block(2, 2, &[], w); let v = self.tight(calls); mid.extend(v); let end = nop(self); let plain = self.r.one_in(2); o.push(self.address(end.id, plain)); let i = Instruction::with1(Jmp_rm64, Register::RAX).unwrap(); o.push(self.op(i, None)); o.extend(mid); o.push(end) }
+                let mut mid = self.block(2, 2, &[], w); let v = self.tight(calls); mid.extend(v); let end = nop(self); let plain = self.r.one_in(2);
+                // or, as code that switches stacks does, by returning to an address it has pushed
+                if self.r.one_in(3) { o.push(self.address(end.id, false)); let i = Instruction::with1(Push_r64, Register::RAX).unwrap(); o.push(self.op(i, None)); let i = Instruction::with(Retnq); o.push(self.op(i, None)) } else { o.push(self.address(end.id, plain)); let i = Instruction::with1(Jmp_rm64, Register::RAX).unwrap(); o.push(self.op(i, None)) } o.extend(mid); o.push(end) }
         } o
     }
 }
 fn make(seed: u64, index: u64, m: &Menu) -> Draft {
     let mut r = Rng::new(seed, index); let nf = 2 + r.below(4) as usize; let mut kinds = vec![(false, false)]; for n in 1..nf { kinds.push(if n > 1 && r.one_in(3) { (false, false) } else { (true, r.below(3) != 0) }) }
-    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2) }; let faulty = r.one_in(4); let mem = r.pick(&[10, 30, 50]); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: 10, faulty, mem } };
+    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2), from: 0 }; { let mut r = Rng::new(!seed, index); if r.one_in(4) { d.from = 1 + r.below(2) as u8; if !r.one_in(10) { d.soft = 1 + r.below(2) as u8 } } } let faulty = r.one_in(4); let mem = r.pick(&[10, 30, 50]); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { from: d.from, r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: 10, faulty, mem } };
     let mut cold: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)> = vec![];
+    // One program in six has the `absolute` pattern, most of these with the empty upper halves that lead to the second version of a function.
+    let absolute = { let mut r = Rng::new(seed ^ 0xab5, index); if r.one_in(6) { if r.below(4) != 0 { d.init |= 1 << 17 } Some(1 + r.below(2) as usize) } else { None } };
     for n in 0..nf {
         // Some functions use all sixteen low registers and leave no scratch, others three or four; most share a few with their callers.
         let r = &mut k.r; k.st.low = match r.below(4) { 0 => (0..16).collect(), 1 => shared.clone(), 2 => { let a = r.below(13) as u32; (a..a + 3).collect() } _ => { let mut v = shared.clone(); let a = r.below(10) as u32; v.extend(a..a + 6); v } }; let calls: Vec<usize> = (n + 1..nf).collect(); let (x, p) = kinds[n];
@@ -539,13 +596,13 @@ fn make(seed: u64, index: u64, m: &Menu) -> Draft {
             else if !x { let b = 1 + k.r.below(5) as i64; let w = k.r.pick(&[[0, 4, 2, 2, 0], [1, 4, 1, 1, 0], [0, 1, 5, 0, 0]]); k.block(b, 2, &[], w) }
             else if hot { let w = k.r.pick(&[[12, 1, 1, 2, 2], [9, 3, 2, 2, 3], [14, 0, 0, 1, 0], [8, 1, 1, 1, 5]]); let mut o = k.block(k.r.clone().below(4) as i64, 2, &calls, w); let b = 8 + 2 * k.r.below(14) as i64; o.extend(k.counted(b, 0, &calls, w)); if k.r.one_in(3) { o.extend(k.counted(b / 2, 0, &calls, w)) } let b = k.r.below(4) as i64; o.extend(k.block(b, 2, &calls, w)); o }
             else { let b = 5 + k.r.below(if k.r.clone().one_in(3) { 50 } else { 16 }) as i64; let w = k.r.pick(&[[9, 3, 2, 4, 3], [12, 1, 0, 1, 2], [5, 5, 5, 3, 3], [6, 2, 2, 6, 5], [10, 3, 1, 0, 0]]); k.block(b, 0, &calls, w) };
-        let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None));
+        if x && absolute.is_some_and(|a| a >= n) { let v = k.absolute(&calls); ops.extend(v) } let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None));
         // A cold part in a function of its own, which comes back to the middle of this one: directly, or, as exception handlers do, to a place that
         // only says so by its `endbr64` or by standing behind an instruction that does not fall through.
         if x && k.r.one_in(3) && ops.len() > 6 {
             let id = nf + cold.len(); let at = 1 + k.r.below(ops.len() as u64 - 3) as usize; let way = k.r.below(3); let callee = calls.first().copied(); let far = |k: &mut Maker, c: Code, to: To| { let i = Instruction::with_branch(c, 0).unwrap(); k.op(i, Some(to)) };
             let pad = if way == 1 { let i = Instruction::with(Code::Endbr64); k.op(i, None) } else { k.nop() }; let over = k.nop(); let (to, over_id) = (pad.id, over.id); let mut v = vec![];
-            if way == 0 { v.push(far(&mut k, Code::Jmp_rel32_64, To::Op(over_id))) } if let Some(f) = callee { v.push(far(&mut k, Code::Call_rel32_64, To::Func(f))) } if way == 0 { let i = Instruction::with(Code::Retnq); v.push(k.op(i, None)) } else { v.push(k.nop()) } v.push(pad); v.push(over);
+            if way == 0 { v.push(far(&mut k, Code::Jmp_rel32_64, To::Op(over_id))) } if let Some(f) = callee { v.push(far(&mut k, Code::Call_rel32_64, To::Func(f))) } if way == 0 { let i = Instruction::with(Code::Retnq); v.push(k.op(i, None)) } else { v.push(k.nop()) } v.push(pad); v.push(k.mov(Register::EAX, 7)); v.push(over); // the `mov` keeps `over`, a visible target, out of reach
             let q = at + k.r.below((ops.len() - at) as u64) as usize; ops.splice(q..q, v); let c = k.r.pick(&[Code::Je_rel32_64, Code::Jne_rel32_64, Code::Jb_rel32_64, Code::Js_rel32_64]); let j = far(&mut k, c, To::Func(id)); ops.insert(at, j);
             let b = 1 + k.r.below(4) as i64; let mut o = k.block(b, 2, &[], [4, 2, 1, 2, 0]); if way == 2 { o.push(far(&mut k, Code::Jmp_rel32_64, To::Op(to))) } else { o.push(k.address(to, true)); let i = Instruction::with1(Code::Jmp_rm64, Register::RAX).unwrap(); o.push(k.op(i, None)) } let first = o[0].id; let t = k.r.one_in(2); cold.push((o, t, t && k.r.one_in(2), (0, 0), first))
         }
@@ -562,7 +619,7 @@ impl Draft {
         let mut at: HashMap<u32, u64> = HashMap::new(); let mut entry = vec![]; let mut lens = vec![];
         for (n, f) in self.f.iter().enumerate() { let mut ip = ORIG + n as u64 * SLOT; let base = ip; if f.0.is_empty() { return None } let mut l = vec![]; for o in &f.0 { at.insert(o.id, ip); let k = enc(&aim(o, base), ip)?.len() as u64; l.push(k); ip += k } if ip - base > SLOT - 32 { return None } lens.push(l); entry.push(at.get(&f.4).copied().unwrap_or(base)) }
         // A target that was removed stands for the next instruction that is left.
-        let find = |n: usize, id: u32| -> u64 { let f = &self.f[n].0; at.get(&id).copied().unwrap_or_else(|| at[&f.last().unwrap().id]) }; let mut p = Program { f: vec![], init: self.init, start: self.start.and_then(|s| at.get(&s).copied()).unwrap_or(ORIG), side: self.side, soft: self.soft, tails: true, mend: self.mend };
+        let find = |n: usize, id: u32| -> u64 { let f = &self.f[n].0; at.get(&id).copied().unwrap_or_else(|| at[&f.last().unwrap().id]) }; let mut p = Program { f: vec![], init: self.init, start: self.start.and_then(|s| at.get(&s).copied()).unwrap_or(ORIG), side: self.side, soft: self.soft, tails: true, mend: self.mend, from: self.from, zero: self.init >> 17 & 1 == 1 };
         for (n, f) in self.f.iter().enumerate() {
             let mut code = vec![]; for (o, l) in f.0.iter().zip(&lens[n]) { let ip = ORIG + n as u64 * SLOT + code.len() as u64; let t = match o.to { Some(To::Op(id)) => find(n, id), Some(To::Func(k)) => *entry.get(k)?, Some(To::End) => END, None => 0 }; let b = enc(&aim(o, t), ip)?; if b.len() as u64 != *l { return None } code.extend(b) }
             let pos = |id: u32| f.0.iter().position(|o| o.id == id); let hole = match (pos(f.3 .0), pos(f.3 .1)) { (Some(a), Some(b)) if b > a && a > 0 => (a, b - a), _ => (0, 0) }; let e = pos(f.4).unwrap_or(0); let e = if (hole.0..hole.0 + hole.1).contains(&e) { 0 } else { e };
@@ -585,6 +642,7 @@ fn main() {
     let one = |p: &Program| -> Verdict { let mut c = Cover::default(); let v = run(p, &mut c); if std::env::var_os("SEQ_VERBOSE").is_some() { eprintln!("{:?}", c.n) } v };
     match a.first().map(|s| s.as_str()) {
         Some("replay") => { let p = Program::parse(&a[1..].join(" ")); print!("{}", p.show()); println!("{:?}", one(&p)); return }
+        Some("half") => return half(),
         Some("regress") => { let mut bad = 0; let mut n = 0; for l in include_str!("../../tests/seq.txt").lines() { let l = l.trim(); if l.is_empty() || l.starts_with('#') { continue } n += 1; let v = one(&Program::parse(l)); if v != Verdict::Good { bad += 1; println!("{v:?}\n{}", Program::parse(l).show()) } } println!("{n} recorded programs, {bad} fail"); std::process::exit((bad > 0) as i32) }
         _ => {}
     }

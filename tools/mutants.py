@@ -2,7 +2,7 @@
 """Does seqtest have teeth? Put one deliberate bug at a time into a copy of the translator and count the random programs until it is caught.
 usage: mutants.py REPO WORKDIR [NAME-PART] [MAX-PROGRAMS] [SHARD/SHARDS]      (WORKDIR gets a copy of the sources and its own target directory)"""
 import os, re, shutil, subprocess, sys, time
-X, S, O = "src/xlate.rs", "src/soft.rs", "src/opt.rs"
+X, S, O, A = "src/xlate.rs", "src/soft.rs", "src/opt.rs", "src/xlate/approx.rs"
 M = [
  # name, file, text, replacement, occurrences
  ("pack: validity byte only for non-zero upper halves (2f869dd)", X, "b[V as usize..][..32].fill(1); for n in 0..8 {", "for n in 0..32 { b[V as usize + n] = (z[n][32..] != [0; 32]) as u8 } for n in 0..8 {", 1),
@@ -11,9 +11,9 @@ M = [
  ("guard does not mark what it has settled", X, "self.valid(set, 1)?; // the slots", "// the slots", 1),
  ("side entry: assumed-valid registers not guarded", X, "g.guard(live | valid, Some(free))?", "g.guard(live, Some(free))?", 1),
  ("side entry: settled registers not guarded", X, "(i.ip(), live[j] | exact[j])", "(i.ip(), live[j])", 1),
- ("known-zero survives a place where code is entered", X, "if foreign(ins[j].code()) { (b, c) = (0, 0) }", "", 1),
- ("known-one survives a call", X, "if is_call(*p) { (live_out[*p] | both, 0, 0) }", "if is_call(*p) { (k1[*p] | live_out[*p] | both, 0, 0) }", 1),
- ("known-zero survives a call", X, "if is_call(*p) { (live_out[*p] | both, 0, 0) }", "if is_call(*p) { (live_out[*p] | both, k0[*p], m0[*p]) }", 1),
+ ("known-zero survives a place where code is entered", X, "if assume == 0 && foreign(ins[j].code()) { (b, c) = (0, 0) }", "", 1),
+ ("known-one survives a call", X, "if is_call(*p) { enter(live_out[*p]) }", "if is_call(*p) { let e = enter(live_out[*p]); (e.0 | k1[*p], e.1, e.2) }", 1),
+ ("known-zero survives a call", X, "if is_call(*p) { enter(live_out[*p]) }", "if is_call(*p) { (live_out[*p] | both, k0[*p], m0[*p]) }", 1),
  ("an SSE write counts as settling the upper half", X, "fx[j].sse |= m; fx[j].rd |= m }", "fx[j].sse |= m }", 1, ("a &= exact[*p] | f.wr | f.clr;", "a &= exact[*p] | f.wr | f.clr | f.sse;"), ("& !(exact[j] | f.wr | f.clr) }", "& !(exact[j] | f.wr | f.clr | f.sse) }")),
  ("leaving right after a call: LOW taken anew", X, "let after = if is_call(j) { 0 } else {", "let after = if false { 0 } else {", 1),
  ("SSE write does not dirty LOW", X, "d |= dirty[*p] | f.wr | f.clr | f.sse }", "d |= dirty[*p] | f.wr | f.clr }", 1),
@@ -22,7 +22,7 @@ M = [
  ("registers written on some paths not settled at entry", X, "g.guard(live[ei] | both, None)?", "g.guard(live[ei], None)?", 1),
  ("registers written on some paths not settled after a call", X, "let lv = live_out[j] | both;", "let lv = live_out[j];", 1),
  ("no guard at function entry", X, "g.guard(live[ei] | both, None)?", "", 1),
- ("no guard after a call", X, "g.guard(lv, None)?;", "let _ = lv;", 1),
+ ("no guard after a call", X, "else { g.guard(lv, None)? }", "else { let _ = lv; }", 1),
  ("LOW not taken before return", X, "FlowControl::Return => { g.restore_free()?; g.lows(maybe)?;", "FlowControl::Return => { g.restore_free()?;", 1),
  ("LOW not taken before a call", X, "FlowControl::Call | FlowControl::IndirectCall => { g.restore_free()?; g.lows(maybe)?;", "FlowControl::Call | FlowControl::IndirectCall => { g.restore_free()?;", 1),
  ("LOW not taken before an indirect jump", X, "FlowControl::IndirectBranch => { g.restore_free()?; g.lows(maybe)?;", "FlowControl::IndirectBranch => { g.restore_free()?;", 1),
@@ -56,8 +56,8 @@ M = [
  ("borrowed vector registers not given back", O, "if !vec.is_empty() { for r in &vec { out.push(fill(*r)) } }", "if !vec.is_empty() { for r in &vec[1..] { out.push(fill(*r)) } }", 1),
  ("scratch registers not restored before a software instruction", X, "or_default() += 1; g.restore_free()?; if dispatch", "or_default() += 1; if dispatch", 1),
  ("registers in use not saved after a software instruction", X, "else { g.same(i)? } g.save_free()?; g.mark(mark::LOAD)?;", "else { g.same(i)? } g.mark(mark::LOAD)?;", 1),
- ("landing: registers in use not saved", X, "landing.push((i.next_ip(), l)); g.save_free()?;", "landing.push((i.next_ip(), l));", 1),
- ("landing: homes not loaded", X, "g.guard(lv, None)?; g.mark(mark::LOAD)? } }", "g.guard(lv, None)?; } }", 1),
+ ("landing: registers in use not saved", X, ".unwrap().1)? } g.save_free()?;", ".unwrap().1)? }", 1),
+ ("landing: homes not loaded", X, "else { g.guard(lv, None)? } g.mark(mark::LOAD)? } }", "else { g.guard(lv, None)? } } }", 1),
  ("landing: leads to the call instead of behind it", X, "out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect();", "out.returns = landing.iter().map(|(a, _)| (*a, out.entry)).collect();", 1),
  ("call made by the translation: its return address is on the stack", X, "g.a.jmp(i.ip())?; if back_in", "g.same(i)?; if back_in", 1),
  # where jumps may stand
@@ -125,9 +125,47 @@ M = [
  ("widening: first half computed before the second is loaded", X, "if i.op1_kind() == OpKind::Memory && halves == 2 && raises(m) {", "if false {", 1),
  ("model: flags raised in the program are lost", S, "b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());", "", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),
+ # the approximations of another vendor
+ ("approx: this CPU's own instruction is left in place", X, "if !foreign(i.code()) { let z", "if !crate::needs_avx512(i.code()) { let z", 1),
+ ("approx: table of the other kind", A, "crate::approx::table(root)", "crate::approx::table(!root)", 1),
+ ("approx: tiny results computed", A, "0x7e7f_ffff", "0x7f7f_ffff", 1),
+ ("approx: infinities and NaNs computed", A, "if root { 0x7f7f_ffff }", "if root { 0x7fff_ffff }", 1),
+ ("approx: zeros and denormals computed", A, "self.i3(or, bad, bad, all)?;", "", 1),
+ ("approx: parity of the exponent wrong way round", A, "self.i3(add, idx, src, m)?; 24 }", "let _ = m; self.i(Instruction::with2(pick(VEX_Vmovdqa_xmm_xmmm128, VEX_Vmovdqa_ymm_ymmm256), idx, src))?; 24 }", 1),
+ ("approx: sign of a reciprocal lost", A, "self.i3(or, val, val, src)? }", "}", 1),
+ ("approx: old scalar form clears the rest", A, "self.i(Instruction::with3(Code::Insertps_xmm_xmmm32_imm8, x(d), gs(BUF), 0u32))? }", "self.a.add_instruction(m)? }", 1),
+ ("approx: scalar takes the rest from the destination", A, "dx, x(i.op1_register().number()), vx)", "dx, dx, vx)", 1),
+ ("approx: scalar loads sixteen bytes", A, "(true, Some(m)) => Instruction::with2(VEX_Vbroadcastss_xmm_m32, src, m)", "(true, Some(m)) => Instruction::with2(VEX_Vmovdqu_xmm_xmmm128, src, m)", 1),
+ ("approx: borrowed registers not returned for the model", A, "self.asked = true; self.unborrow()?;", "self.asked = true;", 1),
+ # the second version of a function, and what is known about bytes in it
+ ("second version entered with upper halves in use", X, "if let Some(q) = quick { g.unless_zero(q.other.entry)? }", "", 1),
+ ("second version entered after a call with upper halves in use", X, "if let Some(q) = quick { g.unless_zero(q.other.returns.iter().find(|r| r.0 == i.next_ip()).unwrap().1)? }", "", 1),
+ ("second version: only half of the registers looked at", X, "a, gs(V + 8)))?;", "a, gs(V)))?;", 1),
+ ("second version: rax lost on the way in", X, "self.i(Instruction::with2(Code::Mov_r64_rm64, a, gs(GPR)))?; self.a.jrcxz(ok)?;", "self.a.jrcxz(ok)?;", 1),
+ ("second version: stale slots taken for zeros", X, "if few >> n & 1 != 0 { self.st(gs(half(n, 1)), t)? }", "let _ = n;", 1, ("self.zero_slots(few)?", "")),
+ ("second version: zeroed slots not marked valid", X, "self.valid(few, 1)? } self.guard(set & !0xffff, None)", "} self.guard(set & !0xffff, None)", 1),
+ ("second version: zmm16-31 not looked at", X, "self.guard(set & !0xffff, None)", "Ok(())", 1),
+ ("second version: settled registers still thought marked empty", X, "assume & !(l | both));", "assume);", 1),
+ ("second version: assumes empty zmm16-31 too", X, "if quick.is_some() { 0xffff } else { 0 }", "if quick.is_some() { !0 } else { 0 }", 1),
+ ("second version: its stretches unknown to the supervisor", X, "t.returns = q.returns; t.back.extend(q.back);", "t.returns = q.returns;", 1),
+ ("second version: way out by what was known before the instruction", X, "!(k0[j] & !f.wr) & !soon", "!k0[j] & !soon", 1),
+ ("second version: thought marked empty after a fault was dealt with", X, "|| foreign(ins[*p].code()) && touches_memory(&ins[*p]) { 0", "{ 0", 1),
+ ("bounded: every operand", X, "quick.is_some() && small[j]", "quick.is_some()", 1),
+ ("bounded: used in the first version too", X, "quick.is_some() && small[j]", "small[j]", 1),
+ ("bounded: vpermq by a bounded order", X, "is(if i.op_kind(2) == OpKind::Immediate8 { 1 } else { 2 })", "is(1)", 1),
+ ("bounded: merging into an unbounded register", X, "|| i.zeroing_masking() || k & d != 0)", "|| true)", 1),
+ ("bounded: old forms clear the rest", X, "good && i.encoding() != iced_x86::EncodingKind::Legacy &&", "good &&", 1),
+ ("bounded: one of two sources is enough", X, "Vshufi32x4 | Vshufi64x2 => is(1) && is(2)", "Vshufi32x4 | Vshufi64x2 => is(1) || is(2)", 1),
+ ("bounded: vpshufb by a bounded order", X, "Vpshufb => is(1), Vpand", "Vpshufb => is(1) || is(2), Vpand", 1),
+ ("bounded: survives being overwritten", X, "let kept = k & !(f.wr | f.clr | f.sse);", "let kept = k & !f.sse;", 1),
+ ("bounded: survives being overwritten by an old form", X, "let kept = k & !(f.wr | f.clr | f.sse);", "let kept = k & !(f.wr | f.clr);", 1),
+ ("bounded: survives a call", X, "a &= if is_call(*p) { 0 } else { after(*p, known[*p]) }", "a &= after(*p, known[*p])", 1),
+ ("bounded: known at the function's entry", X, "let mut a = if j == ei || pred[j].is_empty() { 0 } else { !0 };", "let mut a = !0;", 1),
+ ("bounded: one way to a place is enough", X, "for p in &pred[j] { a &= if is_call(*p) { 0 }", "for p in pred[j].iter().take(1) { a &= if is_call(*p) { 0 }", 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
+ "(unmodified)": "this is the translator as it is",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
@@ -136,15 +174,17 @@ HARMLESS = {
  "copy removed although the copy is written in place": "the next test in the same loop refuses that too",
  "home written while a lowering is outside": "between OUT and BACK no slot is touched",
  "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
+ "room: places calls return to": "whatever covers such a place covers the end of the call before it, which is refused already",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
  "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
 }
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
-    for at, (name, file, old, new, count, *more) in enumerate(M):
+    # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
         if part not in name or at % n != k: continue
-        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
+        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break
             t = t.replace(a, b)

@@ -41,3 +41,16 @@ init=6d7003039170 start=20000000 side=0 soft=0 tails=1 f=00,0,0,0:e8fb0f0000 f=1
 # a jump table in the part of the function that is not translated leads behind a jump
 init=706875d1784f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:e812100000c3 f=10,1,3,6:90c5ed5fd2b818200020ffe062b27dcb13d4e8e90f0000909041ffcf0f85deffffffc3 f=11,0,0,0:c3
 init=2bdaa0cf027f start=20000000 side=0 soft=0 tails=1 mend=0 f=00,0,0,0:e8fb0f0000c3 f=10,1,2,0:c5f9918715080000b81b100020ffe062927d2a1cf0e8e60f00009090e900000000c3 f=11,0,0,0:c3
+# The test took the flags of the last pass for a fault in the first one (VEX vcvtps2ph in a loop)
+init=8ee5776b4878 start=20001000 side=0 soft=0 tails=1 mend=1 f=00,0,0,0:c3 f=11,0,0,0:62f2cd0872f641bf0200000090e8ee2f000041ffcf0f85f1ffffffc3 f=10,0,0,0:c3 f=00,0,0,0:c3 f=11,0,0,0:488d963bf8ffffc4e3791dbac0ffffffdfc3
+# vpermq with the order in a register: bounded order, unbounded data
+init=58846b172b22 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:62617e486f76e462227d44929cf700080000627125c5ef8f0000000062427d081cfc62d2852036ec62c2554850f9c3
+# second version: what is known before an instruction, or before a fault that the supervisor has dealt with, used after it
+init=6e6122af0c44 start=20000000 side=0 soft=0 tails=1 mend=0 from=1 zero=1 f=00,0,0,0:e8fb0f0000c3 f=10,2,1,0:e8fb0f000062f17dceef86c0070000c4c2e8f5c162f2fd4f4ed3c4c21508e59062525dae50f541ffcf0f85f0ffffffc3 f=00,0,0,0:c3
+init=496cf27fedf2 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:62927d2e24cd6253fdab26ea8e62c27dad89e162b11d4874f26762f305471e96cc070000da62a155c6e8e762a2458b76e462f3fdcf3bc20b6263fd4e3beb08c3
+init=769cd027de57 start=20000000 side=0 soft=1 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb2f0000c3 f=10,0,0,0:c3 f=11,0,0,0:c3 f=10,4,1,0:e8fb0f0000c5f877c5e5dec862f17cde588c17010600000f85060000006291fd182fc0c3 f=00,0,0,0:c3
+init=8ee7afab5a6d start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000 f=10,4,1,0:488d05f91f0000ffd0488d8e53efffff62f27d4813b13012000062e27dac44cf62b1354367ebc5cd71e54162f2fd0855b57f00000062f3d50820aed5ffffff0b9062f1552967f70f85f3ffffff f=00,0,0,0:c3 f=11,0,0,0:c3
+init=17141df52dd start=20000000 side=0 soft=0 tails=1 mend=0 from=1 zero=1 f=00,0,0,0:e8fb1f0000 f=10,0,0,0:c3 f=10,2,2,0:e8fb0f000062f3654d25dd1f0f861b000000c4c178918d00000000e90d0000009062527d281cff62e205ca50c10f85edffffff f=10,0,0,0:c3
+init=df84b81b8c48 start=20000000 side=0 soft=0 tails=1 mend=0 from=1 zero=1 f=00,0,0,0:e8fb0f0000c3 f=10,2,1,0:e8fb0f00006273c5c13acfbe41bf010000009062d2354850d741ffcf0f85f0ffffffc3 f=00,0,0,0:c3
+init=f394a77682af start=20001000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:c3 f=10,7,1,0:62f325401efcb4c5f87762f1550efee5e8eb0f0000c5f877488d96e6feffff62f12550efaa0800000041ffcf0f8500000000c3 f=00,0,0,0:c3
+init=c092060f7060 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000 f=10,5,1,0:488d05f90f0000ffd0904c8da68d00000062527d4a5b842400000000664d0f3a60c101c4427920c9c4413c57c04a0faf8ccec00200006251bd0a14c10f85c7ffffff62527e4d13c9 f=00,0,0,0:c3
