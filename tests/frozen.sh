@@ -16,7 +16,7 @@ case $1 in
         for p in ${@:-$ALL}; do for how in on off; do [ $p$how = pending_signaloff ] && continue; n=0; b=0
             for d in $p.*/; do rm -f result detail $d/transplant*cache; TRANSPLANT_REDISPATCH=$how TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout 90 "$T" wake $d > /dev/null 2> err; e=$?; n=$((n + 1)); got="$(cat result 2> /dev/null), exit $e"
                 k=$(sed -n 's/^transplant: \([0-9]*\) functions of the C library replaced.*/\1/p' err); [ $p = library_choices ] && { [ $how = on ] && [ "${k:-0}" -lt 20 ] && got="$got, only ${k:-0} functions replaced"; [ $how = off ] && [ -n "$k" ] && got="$got, replaced although switched off"; }
-                [ "$got" = "$(wants $p), exit 0" ] || { b=$((b + 1)); echo "    $d $got"; cat detail 2> /dev/null | cut -c1-160 | sed 's/^/        /'; grep -v "^ \|events\|entry patched" err | tail -2 | cut -c1-200 | sed 's/^/        /'; }; done
+                [ "$got" = "$(wants $p), exit 0" ] || { b=$((b + 1)); echo "    $d $got"; cat detail 2> /dev/null | cut -c1-160 | sed 's/^/        /'; grep -v "^ \|^transplant:  \|events\|entry patched" err | tail -2 | cut -c1-200 | sed 's/^/        /'; }; done
             t=$p; [ $how = off ] && t="$p, redispatch off"; [ $n -gt 0 ] && [ $b = 0 ] && echo "ok    $t, $n snapshots" || { echo "FAIL  $t: $b of $n snapshots"; bad=1; }; done; done; exit $bad ;;
     *) echo "usage: frozen.sh build DIR | freeze DIR | wake TRANSPLANT [NAME...]"; exit 2 ;;
 esac
