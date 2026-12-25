@@ -28,3 +28,9 @@ init=85f513e9af1c start=20001000 side=0 f=00,0,0,0:c3 f=10,0,0,0:62122d502ccdc3
 init=f6b72653bc3a start=20001006 side=0 soft=0 f=00,0,0,0:c3 f=10,3,1,0:62f17c285bff62f2cd2bbab62c010000e8eb0f0000480f44d266440f38dbdfc3 f=00,0,0,0:c4c23903f8c3
 # vfpclass: with denormals-are-zero a negative denormal is a negative zero
 init=55cde8adc810 start=20000000 side=0 soft=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:62d3fd4966e904c3
+# the entry point is also reached from inside the function, where a validity byte was 0
+init=67460af532d5 start=20001000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,2:62f17e486f7ee667c569fc8e58fcffff6262c58ea696fbfdffff62517d4fefc862427ecf23cac3
+# so many slots lived in registers that an instruction outside the loop found none to borrow
+init=ef4ff08e443d start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=11,0,0,0:9062936dc525fcf86221344058c30f85ecffffff6262452d2ced
+init=3d4981fa0dcb start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,0:62a1fe4e7fff62924522a6e962b14dcafef262e3bdc13ac7036291554274d56293d50d3ec10462617e486f46e462b27d4690bc470008000062927d4821ef62035d4025fb0162f24dc13dff62a14cae57ee62934d481ed1b162a17f8f70ee0362e2d54f76dd
+init=17bf650fc628 start=20000000 side=0 soft=0 f=00,0,0,0:c3 f=10,0,0,0:c3 f=11,0,0,0:62e1fe4b7ff462f165c969e362f255cf16e39062a17f497fe66282d54db8db0f85edffffff62627e4838ec

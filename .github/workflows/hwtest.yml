@@ -1,6 +1,6 @@
 name: hwtest
 # Compare the software model with real AVX-512 hardware. The runner's CPU cannot be chosen, so several start and those without AVX-512 stop early.
-on: { workflow_dispatch: {}, push: { paths: ['src/**', 'Cargo.toml', '.github/workflows/hwtest.yml'] } }
+on: { workflow_dispatch: {}, push: { branches: [main], paths: ['src/interp/**', 'src/state.rs', 'src/bin/hwtest.rs', 'Cargo.toml', '.github/workflows/hwtest.yml'] } }
 concurrency: { group: 'hwtest-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   hw:
