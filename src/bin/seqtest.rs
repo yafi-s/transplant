@@ -390,7 +390,7 @@ impl Run<'_> {
     /// Sometimes the thread is put there, and goes on: in what state and where. `Tracer::go_in`.
     fn arrived(&mut self, c: &Cpu) -> Result<Option<(Cpu, u64)>, Verdict> {
         let at = c.rip; let b = self.back[&at].clone(); let (n, k) = self.p.at(b.ip).unwrap(); let i = self.p.f[n].ins[k].i; self.hit("walk: in front of an instruction");
-        let Some(s) = (self.cur.max(self.past)..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && self.t.steps[*s].tr) else { return Err(Verdict::Bad("walk: control", format!("in front of {i}, which the reference does not reach again"))) }; self.past = s + 1; self.cur = s; self.floor = self.floor.max(s);
+        let Some(s) = (self.cur.max(self.past)..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip && (self.t.steps[*s].tr || matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall))) /* the call itself is executed where it is */ else { return Err(Verdict::Bad("walk: control", format!("in front of {i}, which the reference does not reach again"))) }; self.past = s + 1; self.cur = s; self.floor = self.floor.max(s);
         let mut st = area_now(); let o = area::V as usize; let mut valid: [u8; 32] = st[o..o + 32].try_into().unwrap(); let Some(b) = b.begin(&mut valid) else { self.hit("walk: state not known there"); return Ok(None) }; st[o..o + 32].copy_from_slice(&valid);
         let mut v = c.clone(); let (z, k) = area::unpack(&st); for n in 0..32 { if n >= 16 { v.z[n] = z[n] } else { v.z[n][32..].copy_from_slice(&z[n][32..]) } } v.k = k; v.rip = b.ip; b.recover(&mut v, &st);
         let w = &self.t.steps[s].c; let what = format!("in front of {i} (step {s})"); let bad = |k, d: String| Err(Verdict::Bad(k, format!("{what}: {d}")));
