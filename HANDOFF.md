@@ -9,8 +9,9 @@
 - Borrowed registers stay borrowed over neighbouring instructions (src/opt.rs); translations for vgf2p8affineqb, vpshufbitqmb, vrcp14, vrsqrt14, vpcompress and others.
 - The search for approximate instructions works in blocks on several threads (4 to 5 times faster); short waits do not sleep.
 
-Its suites, all green: seqtest 51816269048 (1,056,485 programs), hwtest 51816272041, approx 51816432877, native 51816429926, arrive and vendor 51816947499 (really run on two machines
-without AVX-512), frozen 51816427405 (all right; `strstr` see above). Careful: a green arrive or frozen run shows nothing if every machine it got had AVX-512.
+Its suites. Green: seqtest 51816269048 (1,056,485 programs), hwtest 51816272041, approx 51816432877, native 51816429926, arrive and vendor 51816947499 (really run on two machines
+without AVX-512; the job is called `older` but tested the branch itself). Red: frozen 51816427405, only because `strstr` is not the version a fresh start uses; every result was right.
+All ran on `dev/lower`, whose src/ differs from de3feb8 only in src/bin/seqtest.rs. Careful: a green arrive or frozen run shows nothing if every machine it got had AVX-512.
 
 **Running**
 - The second registered evaluation, plan in `eval/PLAN.md` on `dev/eval`. `eval/generate.py second` writes the tables; the paper then uses its numbers and names the first run beside them.
