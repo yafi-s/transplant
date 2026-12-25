@@ -209,7 +209,7 @@ impl Tracer {
     fn equip(&mut self, tid: i32, pid: i32) -> Result<()> {
         if !self.th.values().any(|x| x.pid == pid && x.area.is_none() && x.started && x.waits.is_none()) { return Ok(()) }
         let held = self.stop_others(tid); let all: Vec<i32> = self.th.iter().filter(|(_, x)| x.pid == pid && x.area.is_none() && x.started && x.waits.is_none()).map(|(t, _)| *t).collect();
-        for t in all { let a = match self.new_area_for(tid)? { a => a }; let was = self.th[&t].sh.clone(); let k = self.th.get_mut(&t).unwrap(); k.area = Some(a); k.sh = was; self.push(t)?; if t != tid { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { r.gs_base = a; pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize)?; } } }
+        for t in all { let a = match self.new_area_for(tid)? { a => a }; let was = self.th[&t].sh.clone(); let k = self.th.get_mut(&t).unwrap(); k.area = Some(a); k.sh = was; self.push(t)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { r.gs_base = a; pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize)?; } }
         for t in held { let _ = pt(libc::PTRACE_CONT, t, 0, 0); } Ok(())
     }
     /// A program that uses `gs` itself (Wine, some runtimes) keeps it; it is then interpreted only.
@@ -346,14 +346,15 @@ impl Tracer {
     /// Threads may have been frozen inside a signal handler. The state it interrupted is in a frame that the kernel of the old CPU wrote; this kernel
     /// will ignore what it does not know there, so we have to be present when the handler returns.
     pub fn watch_returns(&mut self, pid: i32, at: &[u64]) -> Result<()> {
-        if self.native && approx::source() == 0 { return Ok(()) } for a in at { let mut b = [0u8; 8]; if Remote(pid).read(*a, &mut b).is_err() || !(b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] || b[..5] == [0xb8, 15, 0, 0, 0]) { continue } self.spaces.entry(pid).or_default().returns.insert(*a, b[0]); poke(pid, *a, &[0xcc])? } Ok(())
+        for a in at { let mut b = [0u8; 8]; if Remote(pid).read(*a, &mut b).is_err() || !(b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] || b[..5] == [0xb8, 15, 0, 0, 0]) { continue } self.spaces.entry(pid).or_default().returns.insert(*a, b[0]); poke(pid, *a, &[0xcc])? } Ok(())
     }
-    /// The vector state in a signal frame of a CPU with AVX-512, if there is one at `rsp`.
+    /// The vector state in a signal frame that the kernel of another CPU has written, if there is one at `rsp`. This one cannot read it: it takes a frame
+    /// that is too large for one without AVX, and faults on parts it does not have. Even two Intel models differ in that.
     fn old_frame(&self, pid: i32, rsp: u64) -> Option<Cpu> {
         let mut m = Remote(pid); let mut p = [0u8; 8]; m.read(rsp + 224, &mut p).ok()?; let fp = u64::from_le_bytes(p); let mut h = [0u8; 576]; m.read(fp, &mut h).ok()?; let w = |o: usize| u32::from_le_bytes(h[o..o + 4].try_into().unwrap()); let size = w(480) as usize;
         if w(464) != 0x4650_5853 || w(472) & 0xe0 == 0 || !(2432..65536).contains(&size) { return None } let mut x = vec![0u8; size]; m.read(fp, &mut x).ok()?; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap());
         // Intel leaves a gap for a feature that is gone; AMD does not. The size tells which.
-        let (k, high, more) = if size >= 2688 { (1088, 1152, 1664) } else { (832, 896, 1408) }; if self.native && unsafe { std::arch::x86_64::__cpuid_count(13, 5) }.ebx as usize == k { return None } /* the kernel can read it */ let mut c = Cpu { mxcsr: w(24), ..Default::default() };
+        let (k, high, more) = if size >= 2688 { (1088, 1152, 1664) } else { (832, 896, 1408) }; if self.native && own_frame() == (size as u32, u64::from_le_bytes(h[472..480].try_into().unwrap())) { return None } let mut c = Cpu { mxcsr: w(24), ..Default::default() };
         for n in 0..16 { if bv & 2 != 0 { c.z[n][..16].copy_from_slice(&x[160 + 16 * n..][..16]) } if bv & 4 != 0 { c.z[n][16..32].copy_from_slice(&x[576 + 16 * n..][..16]) } if bv & 0x40 != 0 { c.z[n][32..].copy_from_slice(&x[high + 32 * n..][..32]) } if bv & 0x80 != 0 { c.z[16 + n].copy_from_slice(&x[more + 64 * n..][..64]) } }
         if bv & 0x20 != 0 { for n in 0..8 { c.k[n] = u64::from_le_bytes(x[k + 8 * n..][..8].try_into().unwrap()) } } Some(c)
     }
@@ -373,9 +374,8 @@ impl Tracer {
         // Let the kernel do its part now, so that no other signal comes in between, when the registers are still those of the handler. The mask to go on
         // with comes from the frame.
         if n > 0 {
-            // This kernel would take masks and upper halves from where its own CPU puts them, which is not where the other vendor's does. Leave it the part
-            // that is the same everywhere (832 bytes: x87, SSE, AVX); the rest is written afterwards.
-            if self.native && old.is_some() { let mut m = Remote(pid); let mut q = [0u8; 8]; let dead = |_| Error::from_raw_os_error(libc::ESRCH); m.read(r.rsp + 224, &mut q).map_err(dead)?; let fp = u64::from_le_bytes(q); m.read(fp + 512, &mut q).map_err(dead)?; let bv = u64::from_le_bytes(q) & 7; m.read(fp + 472, &mut q).map_err(dead)?; let have = u64::from_le_bytes(q) & 7;
+            // Leave the kernel the part that is the same everywhere (832 bytes: x87, SSE, AVX); the rest is written afterwards.
+            if old.is_some() { let mut m = Remote(pid); let mut q = [0u8; 8]; let dead = |_| Error::from_raw_os_error(libc::ESRCH); m.read(r.rsp + 224, &mut q).map_err(dead)?; let fp = u64::from_le_bytes(q); m.read(fp + 512, &mut q).map_err(dead)?; let bv = u64::from_le_bytes(q) & 7; m.read(fp + 472, &mut q).map_err(dead)?; let have = u64::from_le_bytes(q) & 7;
                 for (at, b) in [(512, &bv.to_le_bytes()[..]), (468, &836u32.to_le_bytes()[..]), (472, &have.to_le_bytes()[..]), (480, &832u32.to_le_bytes()[..]), (832, &0x4650_5845u32.to_le_bytes()[..])] { m.write(fp + at, b).map_err(dead)? } }
             Self::hold(tid)?; pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let st = self.await_one(tid).unwrap_or(0); if !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
             if let Some(o) = old { // then add what it has left out
@@ -631,6 +631,12 @@ impl Tracer {
         let t = &self.th[&tid]; let pid = t.pid; if t.area.is_none() { if !self.th.iter().any(|(k, x)| *k != tid && x.pid == pid && x.area.is_some()) && self.spaces.get(&pid).is_none_or(|s| s.regions.is_empty()) { return Ok(()) } let a = self.new_area(tid)?; self.th.get_mut(&tid).unwrap().area = Some(a); self.push(tid)? }
         let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = self.th[&tid].area.unwrap(); pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize).map(|_| ())
     }
+    /// The program is about to die of this signal: say where.
+    fn last_words(&mut self, tid: i32, sig: i32) -> Result<()> {
+        let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; let maps = elf::maps(pid)?; let name = |a: u64| maps.iter().find(|x| x.start <= a && a < x.end).map_or("?".to_string(), |x| format!("{}+{:#x}", x.name, a - x.start + x.off)); let mut st = vec![0u8; 256]; let _ = Remote(pid).read(r.rsp, &mut st); let mut code = [0u8; 16]; let _ = Remote(pid).read(r.rip, &mut code);
+        eprintln!("transplant: thread {tid} dies of signal {sig} at {:#x} ({}{}), bytes {code:02x?}, address {:#x}", r.rip, name(r.rip), if self.in_code(pid, r.rip) { ", ours" } else { "" }, unsafe { *((&si as *const _ as *const u8).add(16) as *const u64) }); eprintln!("transplant: rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} rsp {:#x} r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x}", r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15);
+        for v in st.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).filter(|v| maps.iter().any(|x| x.exec && x.start <= *v && *v < x.end)) { eprintln!("transplant:   on the stack {v:#x} {}", name(v)) } Ok(())
+    }
     fn event(&mut self, tid: i32, sig: i32, ev: i32) -> Result<()> {
         match ev {
             libc::PTRACE_EVENT_CLONE | libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK => {
@@ -657,7 +663,7 @@ impl Tracer {
             _ if self.native && ev == 0 && self.th[&tid].area.is_none() => { pt(libc::PTRACE_CONT, tid, 0, sig as usize)?; }
             _ if sig == libc::SIGTRAP && self.returning(tid)? => { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             _ => { if sig == libc::SIGTRAP && self.verbose { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; eprintln!("transplant: a SIGTRAP of the program itself at {:#x}, code {}, event {ev}", r.rip, si.si_code) }
-                let s = self.raised(tid, sig)?; if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid, s)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { pt(libc::PTRACE_CONT, tid, 0, s as usize)?; } }
+                let s = self.raised(tid, sig)?; if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid, s)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { if self.verbose && matches!(s, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGABRT) { self.last_words(tid, s)? } pt(libc::PTRACE_CONT, tid, 0, s as usize)?; } }
         }
         Ok(())
     }
@@ -675,6 +681,14 @@ fn again(t: i32) {
     let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_err() || r.rax as i64 != -(libc::EINTR as i64) || !matches!(r.orig_rax as i64, libc::SYS_epoll_wait | libc::SYS_epoll_pwait | libc::SYS_epoll_pwait2 | libc::SYS_semop | libc::SYS_semtimedop | libc::SYS_rt_sigtimedwait | libc::SYS_io_getevents) { return }
     let s = std::fs::read_to_string(format!("/proc/{t}/status")).unwrap_or_default(); let mask = |k: &str| s.lines().find_map(|l| u64::from_str_radix(l.strip_prefix(k)?.trim(), 16).ok()).unwrap_or(0); if (mask("SigPnd:") | mask("ShdPnd:")) & !mask("SigBlk:") != 0 { return }
     r.rax = r.orig_rax; r.orig_rax = !0; r.rip -= 2; let _ = pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize);
+}
+/// Size and parts of the register state in a signal frame, as this kernel writes them for a program that has not asked for anything special. What the
+/// CPU supports does not tell; so look at one.
+fn own_frame() -> (u32, u64) {
+    static F: std::sync::OnceLock<(u32, u64)> = std::sync::OnceLock::new(); static SEEN: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2]; use std::sync::atomic::Ordering::Relaxed;
+    // `uc_mcontext.fpregs`, and in there the bytes the kernel uses for itself
+    extern "C" fn look(_: i32, _: *mut libc::siginfo_t, u: *mut libc::c_void) { unsafe { let f = *((u as *const u8).add(224) as *const *const u8); if f.is_null() || (f.add(464) as *const u32).read_unaligned() != 0x4650_5853 { return } SEEN[0].store((f.add(480) as *const u32).read_unaligned() as u64, Relaxed); SEEN[1].store((f.add(472) as *const u64).read_unaligned(), Relaxed) } }
+    *F.get_or_init(|| unsafe { let (mut a, mut old): (libc::sigaction, libc::sigaction) = (std::mem::zeroed(), std::mem::zeroed()); a.sa_sigaction = look as extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) as *const () as usize; a.sa_flags = libc::SA_SIGINFO; libc::sigaction(libc::SIGURG, &a, &mut old); libc::raise(libc::SIGURG); libc::sigaction(libc::SIGURG, &old, std::ptr::null_mut()); (SEEN[0].load(Relaxed) as u32, SEEN[1].load(Relaxed)) })
 }
 /// Do these two run in the same memory?
 fn same_memory(a: i32, b: i32) -> bool { unsafe { libc::syscall(libc::SYS_kcmp, a, b, 1, 0, 0) == 0 } }
