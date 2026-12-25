@@ -6,7 +6,7 @@ src = open("tools/mutants.py", encoding="utf-8").read(); g = {}; exec(src.split(
 runs = [a.split("=", 1) for a in sys.argv[1:]]; at = dict(a.split("@") for a, _ in runs); runs = [(a.split("@")[0], d) for a, d in runs]
 # What is known about those that got through, until a later run has caught them.
 WHY = {"comparison: red zone overwritten": "a gap in the test: the red-zone stores of random programs never reached rsp-8, where it writes. Since 3e50e43 they do, and a trial by hand noticed the bug at program 55; `tests/seq.txt` holds two programs that see it. To be repeated with the others",
-       "begin: said to be known where it depends on the way": "a gap in the test: it takes a place that is reached with an upper half set on one way and cleared on the other, which random programs hardly had. `joined` in seqtest makes them now, and `tests/seq.txt` holds one; not run yet"}
+       "begin: said to be known where it depends on the way": "a gap in the test: it takes a place that is reached with an upper half set on one way and cleared on the other, which random programs hardly had, and a thread that has not been put back just before. `joined` in seqtest makes such places now"}
 found = {}; control = {}
 names = [m[0] for m in g["M"]]
 for run, where in runs:

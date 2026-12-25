@@ -233,7 +233,8 @@ def main():
     for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M + [("(unmodified, every state put back)", X, "use area::*;\n", "use area::*;\n", 1)]):
         if not any(q in name for q in part.split("|")) and not name.startswith("(unmodified") or at % n != k: continue
         # What only a signal handler gets to see shows only in programs that are walked through.
-        now = dict(env, SEQ_STEP="2") if name.startswith(("(unmodified,", "begin:", "dress:")) else env
+        # Put back at every place, a validity byte is never out of date, so what `begin` does about that needs places in between.
+        now = dict(env, SEQ_STEP="1") if name.startswith("begin:") else dict(env, SEQ_STEP="2") if name.startswith(("(unmodified,", "dress:")) else env
         shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A, B)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break

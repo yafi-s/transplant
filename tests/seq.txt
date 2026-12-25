@@ -63,5 +63,6 @@ init=d9aca7d751c9 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00
 init=748c0367d0e6 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 hard=1 step=0 loose=1 within=0 f=00,0,0,0:e8fb3f0000c3 f=11,0,0,0:c3 f=11,0,0,0:50 f=00,0,0,0:c3 f=11,0,0,0:9c9d0f84f81f000090c3 f=00,0,0,0:ffe0 f=11,0,0,0:e903e0ffff
 # the same, entered in the middle of a function, between a store at rsp-8 and its load
 init=13 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=0 hard=0 step=0 loose=1 within=1 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:48894424f862f16d48fecb488b4c24f8c3
-# an upper half that one way has set and the other cleared, with a validity byte that is out of date: no thread may be stopped where they meet
-init=11 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 hard=0 step=2 loose=0 within=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:b80100000085c00f840b00000062b17540fecae904000000c5edfecb62b17548fee162b17540fec9c3
+# an upper half that one way has set and the other cleared, with a validity byte that is out of date: no thread may be stopped where they meet (this
+# shows only if the state is put back at some places: put back everywhere, the byte is always right)
+init=7b9fbe9be534 start=20001000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 hard=0 step=1 loose=0 within=0 f=00,0,0,0:c3 f=11,0,0,0:c4e27d19d262f16d28fee362e27e0d24ea9062e1fe2ae6fac5f5fed2488b2e0f8a0600000062b14540fed69062b16d48fecf62b14540fed6c3
