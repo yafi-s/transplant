@@ -124,7 +124,10 @@ Written down before it started, on 2026-12-25.
 Written before it started, and after the results of the first run were known. A faster version of the tool gets an evaluation of its own. Its results are never added to those of the first run. Both are reported whatever
 comes out: if the newer version fails where the older one passed, that stands in the same place as a better result would.
 
-- **The tool:** commit *(filled in before the run starts)*. Every step uses it, and it does not change.
+- **The tool:** commit `de3feb8e49615056e01f90d5ee86f59b4bc60e4d`, on `dev/next`. Named on 2026-12-25, before anything of this run started. Every step uses it, and it does not change.
+- **Its tests, as its developers report them:** seqtest 51816269048 (1,056,485 generated programs, 0 failures), hwtest 51816272041, approx 51816432877, native 51816429926 and frozen 51816427405 passed. The tests `arrive` and `vendor` passed on a
+  Ryzen 7 5800X; on the runners `arrive` was still going on when this was written (51816947499).
+- **Rehearsal:** the changed capture is tried first on three programs, with the tool of the first run. It counts for nothing.
 - **The same as in the first run:** the 30 programs, the outcomes and the definition of success, 30 s per wake, snapshots at random moments, two captures of three snapshots for every program (180 snapshots), first and second
   wakes, one fresh start after every first wake on the same machine, plain CRIU on machines with AVX-512 as the control, and the rule that no repeat replaces a first wake.
 - **The steps:** freezing and the first half of the wakes; the second half; the moves of `torch_tf` and `in_handler` between machines with AVX-512, plain CRIU beside transplant. `full.py --second` writes their requests.
