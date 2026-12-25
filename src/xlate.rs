@@ -67,7 +67,7 @@ use area::*;
 /// Constants the generated code refers to, placed at the start of every code region.
 pub struct Pool { pub bytes: Vec<u8>, map: HashMap<[u8; 32], u64>, pub base: u64 }
 impl Pool {
-    pub const SIZE: usize = 4096;
+    pub const SIZE: usize = 16384;
     pub fn new(base: u64) -> Self { Pool { bytes: vec![], map: HashMap::new(), base } }
     /// Take over constants that are already in place.
     pub fn fill(&mut self, b: &[u8]) { for c in b.chunks_exact(32) { self.at(c.try_into().unwrap()); } }

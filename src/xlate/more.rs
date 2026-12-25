@@ -49,6 +49,17 @@ impl Gen<'_> {
             Vpinsrb | Vpinsrw | Vpinsrd | Vpinsrq | Vinsertps => self.insert_element(i),
             Vpextrb | Vpextrw | Vpextrd | Vpextrq | Vextractps => self.extract_element(i),
             Vmovlps | Vmovlpd | Vmovhps | Vmovhpd => self.move_half(i),
+            Vpopcntb | Vpopcntw | Vpopcntd | Vpopcntq => self.popcount(i),
+            Vplzcntd | Vplzcntq => self.leading_zeros(i),
+            Vpconflictd | Vpconflictq => self.conflict(i),
+            Vpcompressb | Vpcompressw | Vpcompressd | Vpcompressq | Vcompressps | Vcompresspd | Vpexpandb | Vpexpandw | Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd => self.pack_elements(i),
+            Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast | Vpclmulqdq => self.lanes128(i),
+            Vpmadd52luq | Vpmadd52huq => self.madd52(i),
+            Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => self.get_exponent(i),
+            Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => self.get_mantissa(i),
+            Vrangeps | Vrangepd | Vrangess | Vrangesd => self.range(i),
+            Vreduceps | Vreducepd | Vreducess | Vreducesd => self.reduce(i),
+            Vscalefpd | Vscalefsd => self.scale_double(i),
             _ => self.convert(i),
         }
     }
@@ -609,5 +620,303 @@ impl Gen<'_> {
         if in_mem(i, 0) { let c = match m { Vmovlps => VEX_Vmovlps_m64_xmm, Vmovlpd => VEX_Vmovlpd_m64_xmm, Vmovhps => VEX_Vmovhps_m64_xmm, _ => VEX_Vmovhpd_m64_xmm }; let a = self.load_low(i, 1, t[0])?; self.i(Instruction::with2(c, mem(i, 0).unwrap(), a))?; return Ok(true) }
         if !in_mem(i, 2) { return Ok(false) }
         let c = match m { Vmovlps => VEX_Vmovlps_xmm_xmm_m64, Vmovlpd => VEX_Vmovlpd_xmm_xmm_m64, Vmovhps => VEX_Vmovhps_xmm_xmm_m64, _ => VEX_Vmovhpd_xmm_xmm_m64 }; let a = self.load_low(i, 1, t[0])?; self.i(Instruction::with3(c, x(t[1].number()), a, mem(i, 0).unwrap()))?; self.set_low(i, t[1])?; Ok(true)
+    }
+}
+
+// ---- bit counting, element packing, AES, carry-less multiplication, 52-bit multiply-add ----
+/// Bit counting, conflict detection, byte and word compress and expand, AES, carry-less multiply and 52-bit multiply-add.
+impl Gen<'_> {
+    /// Ones counted per element of `es` bytes, from a nibble table. `u` and `v` are scratch.
+    fn count_ones(&mut self, out: Register, a: Register, es: usize, u: Register, v: Register) -> E {
+        use Code::*; let (nibble, table) = (self.kbytes([0x0f; 32]), self.kbytes(c8(|j| (j % 16).count_ones() as u8)));
+        self.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, nibble)?; self.by(VEX_Vpsrlw_ymm_ymm_imm8, v, a, 4)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, v, v, nibble)?;
+        self.ld(out, table)?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, u, out, u)?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, v, out, v)?; self.i3(VEX_Vpaddb_ymm_ymm_ymmm256, out, u, v)?;
+        match es {
+            1 => Ok(()), 8 => { self.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, u, u)?; self.i3(VEX_Vpsadbw_ymm_ymm_ymmm256, out, out, u) }
+            _ => { let ones = self.kbytes([1; 32]); self.i3(VEX_Vpmaddubsw_ymm_ymm_ymmm256, out, out, ones)?; if es == 4 { let w = self.k64(0x0001_0001_0001_0001); self.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, out, out, w)? } Ok(()) }
+        }
+    }
+    fn popcount(&mut self, i: &Instruction) -> R {
+        let es = match i.mnemonic() { Mnemonic::Vpopcntb => 1, Mnemonic::Vpopcntw => 2, Mnemonic::Vpopcntd => 4, _ => 8 };
+        self.each(i, es, &[1], 2, |g, s, out, t| g.count_ones(out, s[0], es, t[0], t[1]))
+    }
+    /// Leading zeros: copy the highest one into every bit below it, then count the zeros left.
+    fn leading_zeros(&mut self, i: &Instruction) -> R {
+        use Code::*; let q = i.mnemonic() == Mnemonic::Vplzcntq; let (es, shift) = if q { (8, VEX_Vpsrlq_ymm_ymm_imm8) } else { (4, VEX_Vpsrld_ymm_ymm_imm8) };
+        self.each(i, es, &[1], 4, |g, s, out, t| {
+            let (w, u, v, p) = (t[0], t[1], t[2], t[3]); g.ld(w, s[0])?; for n in [1u32, 2, 4, 8, 16, 32].into_iter().take_while(|n| *n < 8 * es as u32) { g.by(shift, u, w, n)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, w, w, u)? }
+            let ones = g.kbytes([0xff; 32]); g.i3(VEX_Vpxor_ymm_ymm_ymmm256, p, w, ones)?; g.count_ones(out, p, es, u, v)
+        })
+    }
+    /// Element `j` gets a bit for every earlier element equal to it. The source is copied to BUF and compared one element at a time.
+    fn conflict(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let q = i.mnemonic() == Mnemonic::Vpconflictq; let es = if q { 8 } else { 4 };
+        let (bc, eq, gt, sub, add) = if q { (VEX_Vpbroadcastq_ymm_xmmm64, VEX_Vpcmpeqq_ymm_ymm_ymmm256, VEX_Vpcmpgtq_ymm_ymm_ymmm256, VEX_Vpsubq_ymm_ymm_ymmm256, VEX_Vpaddq_ymm_ymm_ymmm256) } else { (VEX_Vpbroadcastd_ymm_xmmm32, VEX_Vpcmpeqd_ymm_ymm_ymmm256, VEX_Vpcmpgtd_ymm_ymm_ymmm256, VEX_Vpsubd_ymm_ymm_ymmm256, VEX_Vpaddd_ymm_ymm_ymmm256) };
+        // the whole source is read, whatever the writemask: elements that are off still count for the others
+        let t = self.take_early(i, 9, None)?;
+        for h in 0..halves { let a = self.load(i, 1, h, t[0])?; self.st(gs(BUF + 32 * h as i64), a)? }
+        for h in 0..halves {
+            let (v, seen, cur, bit, ones, b, after, index) = (t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
+            self.ld(v, gs(BUF + 32 * h as i64))?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, seen, seen, seen)?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, cur, cur, cur)?; self.i3(VEX_Vpcmpeqd_ymm_ymm_ymmm256, ones, ones, ones)?;
+            let first_one = if q { self.k64(1) } else { self.k64(0x0000_0001_0000_0001) }; self.ld(bit, first_one)?;
+            let at = if q { c64(|j| (4 * h + j) as u64) } else { c32(|j| (8 * h + j) as u32) }; let at = self.kbytes(at); self.ld(index, at)?;
+            // element k is compared only for the elements after it: `cur` is k and `bit` is 1 << k
+            for k in 0..vl / es { self.i(Instruction::with2(bc, b, gs(BUF + (es * k) as i64)))?; self.i3(eq, b, b, v)?; self.i3(gt, after, index, cur)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, b, b, after)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, b, b, bit)?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, seen, seen, b)?; self.i3(sub, cur, cur, ones)?; self.i3(add, bit, bit, bit)? }
+            if vl == 16 { self.low128(seen)? } self.hold(i, h, seen, es, t[8])?;
+        }
+        Ok(true)
+    }
+    /// Compress and expand, one element at a time through BUF: what `lower1` leaves of them (bytes and words, no writemask, or a source
+    /// in memory).
+    fn pack_elements(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let nm = format!("{:?}", i.mnemonic()); let expand = nm.contains("expand"); let es: usize = match nm.as_bytes()[nm.len() - 1] { b'b' => 1, b'w' => 2, b'd' if !nm.ends_with("pd") => 4, b's' => 4, _ => 8 };
+        let n = vl / es; let tomem = in_mem(i, 0); let from_mem = in_mem(i, 1); if tomem && expand { return Ok(false) }
+        let t = self.take(i, 2)?; let m = self.gpr(i)?; let c = self.gpr(i)?; let j = self.gpr(i)?; let v = self.gpr(i)?; let a = if tomem || from_mem { Some(self.gpr(i)?) } else { None };
+        // BUF: the source in the first 64 bytes, what becomes of the destination in the next 64
+        if !from_mem { for h in 0..halves { let r = self.load(i, 1, h, t[0])?; self.st(gs(BUF + 32 * h as i64), r)? } }
+        if !tomem { let d = i.op0_register().number(); for h in 0..halves { if i.zeroing_masking() || i.op_mask() == Register::None { self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[0], t[0], t[0])? } else { let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t[0], s)? } self.st(gs(BUF + 64 + 32 * h as i64), t[0])? } }
+        self.save_flags()?; if tomem { self.i(Instruction::with2(Lea_r64_m, a.unwrap(), mem(i, 0).unwrap()))? } if from_mem { self.i(Instruction::with2(Lea_r64_m, a.unwrap(), mem(i, 0).unwrap()))? }
+        // the selected elements, as bits of m
+        let select = |g: &mut Self| -> E { if i.op_mask() == Register::None { g.i(Instruction::with2(Mov_r64_imm64, m, if n == 64 { !0u64 } else { (1 << n) - 1 })) } else { g.i(Instruction::with2(Mov_r64_rm64, m, kslot(i)))?; if n < 64 { g.i(Instruction::with2(Mov_r64_imm64, c, n as u64))?; g.i(Instruction::with3(VEX_Bzhi_r64_rm64_r64, m, m, c))? } Ok(()) } };
+        let element = |base: i64, index: Register| MemoryOperand::new(Register::None, index, es as u32, base, 8, false, Register::GS);
+        let move_element = |g: &mut Self, to: MemoryOperand, from: MemoryOperand| -> E { let (v32, v16) = (v.full_register32(), Register::AX + v.number() as u32);
+            match es { 1 => { g.i(Instruction::with2(Movzx_r32_rm8, v32, from))?; g.i(Instruction::with2(Mov_rm8_r8, to, low8(v))) } 2 => { g.i(Instruction::with2(Movzx_r32_rm16, v32, from))?; g.i(Instruction::with2(Mov_rm16_r16, to, v16)) } 4 => { g.i(Instruction::with2(Mov_r32_rm32, v32, from))?; g.i(Instruction::with2(Mov_rm32_r32, to, v32)) } _ => { g.i(Instruction::with2(Mov_r64_rm64, v, from))?; g.i(Instruction::with2(Mov_rm64_r64, to, v)) } } };
+        if from_mem {
+            // as many elements as are selected, from consecutive addresses, all read before anything is written
+            select(self)?; self.i(Instruction::with2(Popcnt_r64_rm64, m, m))?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
+            let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?;
+            move_element(self, element(BUF, c), MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32))?; self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with1(Dec_rm64, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+        }
+        select(self)?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
+        { let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r64_rm64, j, m))?;
+            if expand { move_element(self, element(BUF + 64, j), element(BUF, c))? } else { move_element(self, element(BUF + 64, c), element(BUF, j))? }
+            self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with2(VEX_Blsr_r64_rm64, m, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; }
+        if tomem {
+            // c elements to consecutive addresses: the first and last byte are probed before anything is written
+            let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, c, c))?; self.a.je(end)?;
+            self.i(Instruction::with2(Lea_r64_m, j, MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32)))?;
+            for probe in [MemoryOperand::with_base_displ(j, -1), MemoryOperand::with_base(a.unwrap())] { let mut p = Instruction::with2(Or_rm8_imm8, probe, 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+            self.i(Instruction::with2(Xor_r32_rm32, j.full_register32(), j.full_register32()))?; self.a.set_label(&mut top)?;
+            move_element(self, MemoryOperand::with_base_index_scale(a.unwrap(), j, es as u32), element(BUF + 64, j))?; self.i(Instruction::with1(Inc_rm64, j))?; self.i(Instruction::with2(Cmp_r64_rm64, j, c))?; self.a.jb(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+        }
+        self.restore_flags()?;
+        if !tomem { let d = i.op0_register().number(); for h in 0..halves { self.ld(t[h], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.low128(t[h])? } if d < 16 && h == 0 { self.ld(y(d), t[h])? } else { self.st(gs(half(d, h)), t[h])? } } }
+        Ok(true)
+    }
+    /// AES rounds and carry-less multiplication, one 128-bit lane at a time with the VEX.128 instructions.
+    fn lanes128(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let vl = shape(i).0; let m = i.mnemonic(); let have = if m == Vpclmulqdq { std::arch::is_x86_feature_detected!("pclmulqdq") } else { std::arch::is_x86_feature_detected!("aes") }; if !have { return Ok(false) }
+        let c = match m { Vaesenc => VEX_Vaesenc_xmm_xmm_xmmm128, Vaesenclast => VEX_Vaesenclast_xmm_xmm_xmmm128, Vaesdec => VEX_Vaesdec_xmm_xmm_xmmm128, Vaesdeclast => VEX_Vaesdeclast_xmm_xmm_xmmm128, _ => VEX_Vpclmulqdq_xmm_xmm_xmmm128_imm8 };
+        let imm = if m == Vpclmulqdq { Some(i.immediate8() as u32) } else { None };
+        let one = |g: &mut Self, d: Register, a: Register, b: Register| -> E { let (d, a, b) = (x(d.number()), x(a.number()), x(b.number())); match imm { Some(n) => g.i(Instruction::with4(c, d, a, b, n)), None => g.i(Instruction::with3(c, d, a, b)) } };
+        self.each(i, 8, &[1, 2], 3, |g, s, out, t| {
+            one(g, out, s[0], s[1])?; if vl == 16 { return Ok(()) }
+            for (k, r) in [s[0], s[1]].into_iter().enumerate() { g.i(Instruction::with3(VEX_Vextracti128_xmmm128_ymm_imm8, x(t[k].number()), r, 1u32))? }
+            one(g, t[2], t[0], t[1])?; g.i(Instruction::with4(VEX_Vinserti128_ymm_ymm_xmmm128_imm8, out, out, x(t[2].number()), 1u32))
+        })?; Ok(true)
+    }
+    /// vpmadd52: the 104-bit product from four products of 26-bit halves.
+    fn madd52(&mut self, i: &Instruction) -> R {
+        use Code::*; let upper = i.mnemonic() == Mnemonic::Vpmadd52huq; let (m26, m52) = (self.k64((1 << 26) - 1), self.k64((1 << 52) - 1));
+        self.each(i, 8, &[0, 1, 2], 6, |g, s, out, t| {
+            let (d, a, b) = (s[0], s[1], s[2]); let (a0, a1, b0, b1, mid, u) = (t[0], t[1], t[2], t[3], t[4], t[5]);
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, a0, a, m26)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, a1, a, 26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, a1, a1, m26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, b0, b, m26)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, b1, b, 26)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, b1, b1, m26)?;
+            g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, mid, a1, b0)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, a0, b1)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, mid, mid, u)?;
+            // the low 52 bits of the product are those of lo + (low 26 bits of mid << 26)
+            g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, out, a0, b0)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, mid, m26)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, u, u, 26)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)?;
+            if upper { g.by(VEX_Vpsrlq_ymm_ymm_imm8, out, out, 52)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, mid, mid, 26)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, mid)?; g.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, u, a1, b1)?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, u)? } else { g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, m52)? }
+            g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, d)
+        })
+    }
+}
+
+// ---- floating-point functions without a VEX twin ----
+fn xmm(r: Register) -> Register { x(r.number()) }
+/// The constants of a floating-point format, repeated over a qword.
+#[derive(Clone, Copy)]
+struct Format { double: bool, fraction: u32, abs: u64, sign: u64, inf: u64, quiet: u64, least: u64, one: u64 }
+impl Format {
+    fn new(es: usize) -> Format {
+        if es == 8 { Format { double: true, fraction: 52, abs: !SIGN, sign: SIGN, inf: 0x7ff0 << 48, quiet: 1 << 51, least: 1 << 52, one: 0x3ff0 << 48 } }
+        else { Format { double: false, fraction: 23, abs: twice(0x7fff_ffff), sign: twice(1 << 31), inf: twice(0x7f80_0000), quiet: twice(1 << 22), least: twice(1 << 23), one: twice(0x3f80_0000) } }
+    }
+}
+
+impl Gen<'_> {
+    /// Element-wise functions of floating-point values. Packed forms run the kernel on each half, with the elements that take no part
+    /// made zero; scalar forms run it on element 0 with everything else zero. No kernel raises a flag for zeros.
+    fn kernel(&mut self, i: &Instruction, es: usize, ops: &[u32], ntmp: usize, mut f: impl FnMut(&mut Self, &[Register], Register, &[Register]) -> E) -> R {
+        use Code::*; let n = ops.len();
+        if !i.code().op_code().is_lig() {
+            let mut half = 0;
+            return self.each(i, es, ops, n + ntmp, |g, s, out, t| { for j in 0..n { let r = g.active(i, es, half, s[j], t[j], out)?; g.ld(t[j], r)? } half += 1; f(g, &t[..n], out, &t[n..]) });
+        }
+        let t = self.take(i, n + 2 + ntmp.max(3))?; let (m, out, tmp) = (t[n], t[n + 1], &t[n + 2..]); let masked = i.op_mask() != Register::None; let only = self.kbytes(first(es));
+        if masked { self.mask(i.op_mask().number(), es, 0, m)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, m, m, only)? } else { self.ld(m, only)? }
+        for (j, &o) in ops.iter().enumerate() {
+            if in_mem(i, o) { let (q, to) = (mem(i, 0).unwrap(), x(t[j].number())); if masked { self.i(Instruction::with3(if es == 4 { VEX_Vpmaskmovd_xmm_xmm_m128 } else { VEX_Vpmaskmovq_xmm_xmm_m128 }, to, x(m.number()), q))? } else { self.i(Instruction::with2(if es == 4 { VEX_Vmovd_xmm_rm32 } else { VEX_Vmovq_xmm_xmmm64 }, to, q))? } }
+            else { let r = self.load(i, o, 0, t[j])?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[j], m, r)? }
+        }
+        f(self, &t[..n], out, tmp)?;
+        // element 0: the result, or the old one; the rest of the low 128 bits from the first source
+        self.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, m)?;
+        if masked && !i.zeroing_masking() { let d = i.op0_register().number(); let old: Src = if d < 16 { y(d).into() } else { gs(half(d, 0)).into() }; self.i3(VEX_Vpandn_ymm_ymm_ymmm256, tmp[0], m, only)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, tmp[0], tmp[0], old)?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, tmp[0])? }
+        let a = self.load(i, 1, 0, tmp[1])?; self.ld(tmp[2], only)?; self.i3(VEX_Vpandn_xmm_xmm_xmmm128, x(tmp[2].number()), x(tmp[2].number()), x(a.number()))?; self.i3(VEX_Vpor_xmm_xmm_xmmm128, x(out.number()), x(out.number()), x(tmp[2].number()))?;
+        self.set_low(i, out)?; Ok(true)
+    }
+    /// All ones if MXCSR.DAZ is set. Raises nothing. `BUF + 96` is used.
+    fn daz_mask(&mut self, d: Register) -> E { self.i(Instruction::with1(Code::VEX_Vstmxcsr_m32, gs(BUF + 96)))?; self.i(Instruction::with2(Code::VEX_Vpbroadcastd_ymm_xmmm32, d, gs(BUF + 96)))?; self.by(Code::VEX_Vpslld_ymm_ymm_imm8, d, d, 25)?; self.by(Code::VEX_Vpsrad_ymm_ymm_imm8, d, d, 31) }
+    fn gt(&mut self, f: Format, d: Register, a: Register, b: impl Into<Src>) -> E { self.i3(if f.double { Code::VEX_Vpcmpgtq_ymm_ymm_ymmm256 } else { Code::VEX_Vpcmpgtd_ymm_ymm_ymmm256 }, d, a, b) }
+    fn eq(&mut self, f: Format, d: Register, a: Register, b: impl Into<Src>) -> E { self.i3(if f.double { Code::VEX_Vpcmpeqq_ymm_ymm_ymmm256 } else { Code::VEX_Vpcmpeqd_ymm_ymm_ymmm256 }, d, a, b) }
+    /// `d = m ? yes : no`, where `m` is all ones or all zeros in each element.
+    fn choose(&mut self, d: Register, no: Register, yes: Register, m: Register) -> E { self.i(Instruction::with4(Code::VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, d, no, yes, m)) }
+    /// All ones where `x` is negative.
+    fn negative(&mut self, f: Format, d: Register, x: Register) -> E { if f.double { self.i3(Code::VEX_Vpxor_ymm_ymm_ymmm256, d, d, d)?; self.gt(f, d, d, x) } else { self.by(Code::VEX_Vpsrad_ymm_ymm_imm8, d, x, 31) } }
+    /// Unordered compare: the mask of NaN pairs, and the flags that looking at the operands raises (signalling NaN, denormal).
+    fn unordered(&mut self, f: Format, d: Register, a: Register, b: Register) -> E { self.i(Instruction::with4(if f.double { Code::VEX_Vcmppd_ymm_ymm_ymmm256_imm8 } else { Code::VEX_Vcmpps_ymm_ymm_ymmm256_imm8 }, d, a, b, 3u32)) }
+    fn shift_elements(&mut self, f: Format, left: bool, d: Register, s: Register, n: u32) -> E { use Code::*; self.by(match (f.double, left) { (true, true) => VEX_Vpsllq_ymm_ymm_imm8, (true, false) => VEX_Vpsrlq_ymm_ymm_imm8, (false, true) => VEX_Vpslld_ymm_ymm_imm8, _ => VEX_Vpsrld_ymm_ymm_imm8 }, d, s, n) }
+    fn multiply(&mut self, f: Format, d: Register, a: Register, b: impl Into<Src>) -> E { self.i3(if f.double { Code::VEX_Vmulpd_ymm_ymm_ymmm256 } else { Code::VEX_Vmulps_ymm_ymm_ymmm256 }, d, a, b) }
+    /// Replace the denormals that `den` marks in `v` by 2^64 times their value, which is normal and exact.
+    fn normalize(&mut self, f: Format, v: Register, den: Register, t: Register) -> E {
+        let big = self.k64(if f.double { 0x43f0 << 48 } else { twice(0x5f80_0000) }); self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, v, den)?; self.multiply(f, t, t, big)?; self.choose(v, v, t, den)
+    }
+    /// vgetexp: the unbiased exponent as a number.
+    fn get_exponent(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let es = if matches!(m, Vgetexppd | Vgetexpsd) { 8 } else { 4 }; let f = Format::new(es); let op = if i.code().op_code().is_lig() { 2 } else { 1 };
+        let (abs, least, inf, quiet, sign_inf, bias, adjust) = (self.k64(f.abs), self.k64(f.least), self.k64(f.inf), self.k64(f.quiet), self.k64(f.sign | f.inf), self.k64(if f.double { 1023 } else { twice(127) }), self.k64(if f.double { 64 } else { twice(64) }));
+        let even = self.kbytes(c32(|j| (2 * (j % 4)) as u32));
+        self.kernel(i, es, &[op], 6, |g, s, out, t| {
+            let (x, nan, mag, zero, den, v, u) = (s[0], t[0], t[1], t[2], t[3], t[4], t[5]);
+            g.unordered(f, nan, x, x)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, mag, x, abs)?;
+            g.ld(u, least)?; g.gt(f, v, u, mag)?; g.daz_mask(den)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, den, den, v)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, u, u)?; g.eq(f, zero, mag, u)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, zero, zero, den)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, den, zero, v)?;
+            g.ld(v, mag)?; g.normalize(f, v, den, u)?;
+            g.shift_elements(f, false, v, v, f.fraction)?; g.i3(if f.double { VEX_Vpsubq_ymm_ymm_ymmm256 } else { VEX_Vpsubd_ymm_ymm_ymmm256 }, v, v, bias)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, den, adjust)?; g.i3(if f.double { VEX_Vpsubq_ymm_ymm_ymmm256 } else { VEX_Vpsubd_ymm_ymm_ymmm256 }, v, v, u)?;
+            if f.double { g.ld(u, even)?; g.i3(VEX_Vpermd_ymm_ymm_ymmm256, v, u, v)?; g.i(Instruction::with2(VEX_Vcvtdq2pd_ymm_xmmm128, out, xmm(v)))? } else { g.i(Instruction::with2(VEX_Vcvtdq2ps_ymm_ymmm256, out, v))? }
+            g.ld(u, inf)?; g.eq(f, v, mag, u)?; g.choose(out, out, u, v)?; g.ld(u, sign_inf)?; g.choose(out, out, u, zero)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, x, quiet)?; g.choose(out, out, u, nan)
+        })
+    }
+    /// vgetmant: the significand, brought into the interval the immediate names.
+    fn get_mantissa(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let es = if matches!(m, Vgetmantpd | Vgetmantsd) { 8 } else { 4 }; let f = Format::new(es); let op = if i.code().op_code().is_lig() { 2 } else { 1 }; let imm = i.immediate8();
+        let (abs, least, inf, quiet, one, minus) = (self.k64(f.abs), self.k64(f.least), self.k64(f.inf), self.k64(f.quiet), self.k64(f.one), self.k64(f.one | f.sign)); let sign = self.k64(f.sign);
+        let (fraction, low, top, step) = (self.k64(if f.double { (1 << 52) - 1 } else { twice(0x007f_ffff) }), self.k64(if f.double { 1 } else { twice(1) }), self.k64(if f.double { 1 << 51 } else { twice(1 << 22) }), self.k64(f.least));
+        self.kernel(i, es, &[op], 8, |g, s, out, t| {
+            let (x, nan, mag, zero, den, v, u, invalid, root) = (s[0], t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, mag, x, abs)?;
+            g.ld(u, least)?; g.gt(f, v, u, mag)?; g.daz_mask(den)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, den, den, v)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, u, u, u)?; g.eq(f, zero, mag, u)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, zero, zero, den)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, den, zero, v)?;
+            // negative numbers the immediate refuses raise the invalid flag and nothing else
+            if imm & 8 != 0 {
+                g.negative(f, invalid, x)?; g.ld(u, inf)?; g.gt(f, v, mag, u)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, invalid, v, invalid)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, invalid, zero, invalid)?;
+                g.ld(u, one)?; g.ld(v, minus)?; g.choose(u, u, v, invalid)?; g.i(Instruction::with2(if f.double { VEX_Vsqrtpd_ymm_ymmm256 } else { VEX_Vsqrtps_ymm_ymmm256 }, root, u))?;
+                g.i3(VEX_Vpandn_ymm_ymm_ymmm256, u, invalid, x)?; g.unordered(f, nan, u, u)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, den, invalid, den)?;
+            } else { g.unordered(f, nan, x, x)? }
+            g.ld(v, mag)?; g.normalize(f, v, den, u)?;
+            // the result's exponent is 0, or -1 where the interval says so
+            match imm & 3 {
+                0 => g.ld(out, one)?,
+                1 => { g.shift_elements(f, false, u, v, f.fraction)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, low)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, out)?; g.eq(f, u, u, out)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, step)?; g.ld(out, one)?; g.i3(if f.double { VEX_Vpsubq_ymm_ymm_ymmm256 } else { VEX_Vpsubd_ymm_ymm_ymmm256 }, out, out, u)? }
+                2 => { g.ld(out, one)?; g.i3(if f.double { VEX_Vpsubq_ymm_ymm_ymmm256 } else { VEX_Vpsubd_ymm_ymm_ymmm256 }, out, out, step)? }
+                _ => { g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, v, top)?; g.eq(f, u, u, top)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, step)?; g.ld(out, one)?; g.i3(if f.double { VEX_Vpsubq_ymm_ymm_ymmm256 } else { VEX_Vpsubd_ymm_ymm_ymmm256 }, out, out, u)? }
+            }
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, v, v, fraction)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, v)?;
+            // the sign, and the values that give a signed one
+            if imm & 4 != 0 { g.i3(VEX_Vpxor_ymm_ymm_ymmm256, v, v, v)? } else { g.i3(VEX_Vpand_ymm_ymm_ymmm256, v, x, sign)? }
+            g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, v)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, v, v, one)?; g.ld(u, inf)?; g.eq(f, u, mag, u)?; g.choose(out, out, v, u)?;
+            if imm & 8 != 0 { g.choose(out, out, root, invalid)? }
+            g.choose(out, out, v, zero)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, x, quiet)?; g.choose(out, out, u, nan)
+        })
+    }
+    /// vrange: minimum or maximum, by value or by magnitude, with the sign the immediate asks for.
+    fn range(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let es = if matches!(i.mnemonic(), Vrangepd | Vrangesd) { 8 } else { 4 }; let f = Format::new(es); let imm = i.immediate8();
+        let (abs, least, inf, quiet, sign) = (self.k64(f.abs), self.k64(f.least), self.k64(f.inf), self.k64(f.quiet), self.k64(f.sign));
+        self.kernel(i, es, &[1, 2], 6, |g, s, out, t| {
+            let (a, b, ka, kb, less, u, v, nan) = (s[0], s[1], t[0], t[1], t[2], t[3], t[4], t[5]);
+            g.unordered(f, nan, a, b)?;
+            // denormals are zeros with MXCSR.DAZ, also in what is returned
+            g.daz_mask(v)?; for x in [a, b] { g.ld(u, least)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, ka, x, abs)?; g.gt(f, ka, u, ka)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, ka, ka, v)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, x, sign)?; g.choose(x, x, u, ka)? }
+            // a total order on the encodings: negative numbers have their other bits inverted
+            for (x, k) in [(a, ka), (b, kb)] { g.negative(f, u, x)?; g.shift_elements(f, false, u, u, 1)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, k, x, u)? }
+            g.gt(f, less, kb, ka)?;
+            if imm & 2 != 0 { g.i3(VEX_Vpand_ymm_ymm_ymmm256, ka, a, abs)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, kb, b, abs)?; g.eq(f, u, ka, kb)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, less, less, u)?; g.gt(f, u, kb, ka)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, less, less, u)? }
+            if imm & 1 == 0 { g.choose(out, b, a, less)? } else { g.choose(out, a, b, less)? }
+            // a NaN gives way to a number; `b` is looked at first
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, ka, a, abs)?; g.gt(f, ka, ka, inf)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, ka, ka, nan)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, kb, b, abs)?; g.gt(f, kb, kb, inf)?; g.choose(out, out, b, ka)?; g.choose(out, out, a, kb)?;
+            match imm >> 2 & 3 { 0 => { g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, abs)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, sign)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, u)? } 1 => {} 2 => g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, abs)?, _ => g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, sign)? }
+            // signalling NaNs win, `a` before `b`
+            for (x, is) in [(b, kb), (a, ka)] { g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, x, quiet)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, v, v, v)?; g.eq(f, u, u, v)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, is)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, v, x, quiet)?; g.choose(out, out, v, u)? }
+            Ok(())
+        })
+    }
+    /// vreduce: what rounding to a multiple of 2^-M takes away. Only the subtraction can count as inexact.
+    fn reduce(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let es = if matches!(i.mnemonic(), Vreducepd | Vreducesd) { 8 } else { 4 }; let f = Format::new(es); let op = if i.code().op_code().is_lig() { 2 } else { 1 }; let imm = i.immediate8() as u32; let m = (imm >> 4) as u64; let how = if imm & 4 != 0 { 4 } else { imm & 3 };
+        let (abs, inf, sign, least) = (self.k64(f.abs), self.k64(f.inf), self.k64(f.sign), self.k64(f.least));
+        // 2^M, 2^-M, from where on a number has no bits below 2^-M, below what it rounds like a quarter, and a quarter
+        let power = |e: i64| if f.double { ((1023 + e) as u64) << 52 } else { twice(((127 + e) as u32) << 23) };
+        let (up, down, large, tiny, quarter) = (self.k64(power(m as i64)), self.k64(power(-(m as i64))), self.k64(power(f.fraction as i64 - m as i64) - 1), self.k64(power(-(m as i64) - 2)), self.k64(power(-2)));
+        let (rest, rc, keep) = (self.k64(twice(!0x6000)), self.k64(twice((imm & 3) << 13)), self.k64(twice(1 | if imm & 8 == 0 { 32 } else { 0 })));
+        let round = if f.double { VEX_Vroundpd_ymm_ymmm256_imm8 } else { VEX_Vroundps_ymm_ymmm256_imm8 };
+        self.kernel(i, es, &[op], 6, |g, s, out, t| {
+            let (x, v, whole, mag, big, u, w) = (s[0], t[0], t[1], t[2], t[3], t[4], t[5]);
+            g.i(Instruction::with1(VEX_Vstmxcsr_m32, gs(BUF + 96)))?;
+            // infinities reduce to +0 quietly
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, mag, x, abs)?; g.ld(u, inf)?; g.eq(f, u, mag, u)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, v, u, x)?;
+            if m == 0 { g.i(Instruction::with3(round, whole, v, how | 8))? } else {
+                g.ld(u, large)?; g.gt(f, big, mag, u)?;
+                // magnitudes too small to matter are replaced by a quarter, so that flushing and denormals play no part
+                g.ld(u, tiny)?; g.gt(f, w, u, mag)?; g.ld(u, least)?; g.gt(f, u, u, mag)?; g.daz_mask(out)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, out)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, out)?; g.eq(f, out, mag, out)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, u, out)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, w, u, w)?;
+                g.i3(VEX_Vpandn_ymm_ymm_ymmm256, whole, big, v)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, whole, w, whole)?; g.multiply(f, whole, whole, up)?;
+                g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, v, sign)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, u, quarter)?; g.choose(whole, whole, u, w)?; g.i(Instruction::with3(round, whole, whole, how | 8))?; g.multiply(f, whole, whole, down)?; g.choose(whole, whole, v, big)?;
+            }
+            if imm & 4 == 0 { let w_ = xmm(w); g.i(Instruction::with2(VEX_Vmovd_xmm_rm32, w_, gs(BUF + 96)))?; g.i3(VEX_Vpand_xmm_xmm_xmmm128, w_, w_, rest)?; g.i3(VEX_Vpor_xmm_xmm_xmmm128, w_, w_, rc)?; g.i(Instruction::with2(VEX_Vmovd_rm32_xmm, gs(BUF + 100), w_))?; g.i(Instruction::with1(VEX_Vldmxcsr_m32, gs(BUF + 100)))? }
+            g.i3(if f.double { VEX_Vsubpd_ymm_ymm_ymmm256 } else { VEX_Vsubps_ymm_ymm_ymmm256 }, out, v, whole)?;
+            // MXCSR as it was, plus the flags that count
+            let (w_, u_) = (xmm(w), xmm(u)); g.i(Instruction::with1(VEX_Vstmxcsr_m32, gs(BUF + 104)))?; g.i(Instruction::with2(VEX_Vmovd_xmm_rm32, w_, gs(BUF + 104)))?; g.i3(VEX_Vpand_xmm_xmm_xmmm128, w_, w_, keep)?; g.i(Instruction::with2(VEX_Vmovd_xmm_rm32, u_, gs(BUF + 96)))?; g.i3(VEX_Vpor_xmm_xmm_xmmm128, w_, w_, u_)?; g.i(Instruction::with2(VEX_Vmovd_rm32_xmm, gs(BUF + 104), w_))?; g.i(Instruction::with1(VEX_Vldmxcsr_m32, gs(BUF + 104)))?;
+            g.ld(u, inf)?; g.eq(f, u, mag, u)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, out, u, out)
+        })
+    }
+    /// vscalefpd: a * 2^floor(b). The significand of `a`, in [1, 2), is scaled by its exponent plus floor(b) in two multiplications, the
+    /// first exact, so that the value is rounded once.
+    fn scale_double(&mut self, i: &Instruction) -> R {
+        use Code::*; let f = Format::new(8);
+        let (abs, inf, sign, least, one, minus, quiet) = (self.k64(f.abs), self.k64(f.inf), self.k64(f.sign), self.k64(f.least), self.k64(f.one), self.k64(f.one | f.sign), self.k64(f.quiet));
+        let (two54, plus, under) = (self.k64(0x4350 << 48), self.k64(2200f64.to_bits()), self.k64((-2200f64).to_bits()));
+        let (bias, most, least_step, lowest, fifty) = (self.k64(1023), self.k64(1023), self.k64(-60i64 as u64), self.k64(-1022i64 as u64), self.k64(54)); let kept = self.k64(SIGN | ((1 << 52) - 1));
+        let rc = self.round_in(i)?;
+        self.kernel(i, 8, &[1, 2], 6, |g, s, out, t| {
+            let (a, b, u, v, w, main, den, z) = (s[0], s[1], t[0], t[1], t[2], t[3], t[4], t[5]);
+            // what looking at the operands raises: of `b` only a signalling NaN shows
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, b, abs)?; g.gt(f, u, u, inf)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, b)?; g.unordered(f, z, a, u)?;
+            // main: both finite and `a` not zero
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, abs)?; g.ld(v, inf)?; g.gt(f, main, v, u)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, w, b, abs)?; g.gt(f, w, v, w)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, main, main, w)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, main, z, main)?;
+            g.ld(v, least)?; g.gt(f, den, v, u)?; g.daz_mask(w)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, w, w, den)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, v, v, v)?; g.eq(f, v, u, v)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, w, w, v)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, main, w, main)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, a, main)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, den, den, main)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, out, den)?; g.multiply(f, u, u, two54)?; g.choose(out, out, u, den)?;
+            // u = the exponent of `a`, less 54 where it was scaled up; out = its significand, or zero
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, out, abs)?; g.by(VEX_Vpsrlq_ymm_ymm_imm8, u, u, 52)?; g.i3(VEX_Vpsubq_ymm_ymm_ymmm256, u, u, bias)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, den, den, fifty)?; g.i3(VEX_Vpsubq_ymm_ymm_ymmm256, u, u, den)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, kept)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, out, out, one)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, out, out, main)?;
+            // v = floor(b), limited, as qwords, plus that exponent
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, v, b, main)?; g.i(Instruction::with3(VEX_Vroundpd_ymm_ymmm256_imm8, v, v, 9u32))?; g.i3(VEX_Vminpd_ymm_ymm_ymmm256, v, v, plus)?; g.i3(VEX_Vmaxpd_ymm_ymm_ymmm256, v, v, under)?; g.i(Instruction::with2(VEX_Vcvtpd2dq_xmm_ymmm256, xmm(v), v))?; g.i(Instruction::with2(VEX_Vpmovsxdq_ymm_xmmm128, v, xmm(v)))?; g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, v, v, u)?;
+            // k1 = that, limited to [-1022, 1023], where the significand stays normal; k2 = the rest, limited to what matters
+            g.ld(den, lowest)?; g.gt(f, w, den, v)?; g.choose(u, v, den, w)?; g.ld(den, most)?; g.gt(f, w, u, den)?; g.choose(u, u, den, w)?; g.i3(VEX_Vpsubq_ymm_ymm_ymmm256, v, v, u)?;
+            g.gt(f, w, v, den)?; g.choose(v, v, den, w)?; g.ld(den, least_step)?; g.gt(f, w, den, v)?; g.choose(v, v, den, w)?;
+            for k in [u, v] { g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, k, k, bias)?; g.by(VEX_Vpsllq_ymm_ymm_imm8, k, k, 52)?; g.multiply(f, out, out, k)? }
+            // special values, the ones that win last. An infinite or zero `a` stays, zero also where DAZ made it
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, abs)?; g.ld(v, least)?; g.gt(f, v, v, u)?; g.daz_mask(w)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, w, w, v)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, v, v, v)?; g.eq(f, v, u, v)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, den, w, v)?; // den = a counts as zero
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, w, a, sign)?; g.choose(w, a, w, den)?; g.ld(v, inf)?; g.eq(f, u, u, v)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, main, u, den)?; g.choose(out, out, w, main)?; // main = a infinite or zero
+            // b infinite: signed zero or infinity, unless that is 0 times infinity
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, v, b, abs)?; g.eq(f, v, v, inf)?; g.negative(f, w, b)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, z, a, sign)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, main, z, inf)?; g.choose(main, main, z, w)?; g.choose(out, out, main, v)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, w)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, den, w, den)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, u, u, den)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, v)?;
+            g.ld(v, one)?; g.ld(w, minus)?; g.choose(v, v, w, u)?; g.i(Instruction::with2(VEX_Vsqrtpd_ymm_ymmm256, v, v))?; g.choose(out, out, v, u)?;
+            // NaNs: b's gives way to a's, and a quiet NaN `a` to an infinite b
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, b, abs)?; g.gt(f, u, u, inf)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, v, b, quiet)?; g.choose(out, out, v, u)?;
+            // main = a NaN that keeps itself: b is NaN or not infinite, or a signals
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, v, b, abs)?; g.eq(f, v, v, inf)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, w, a, quiet)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, den, den, den)?; g.eq(f, w, w, den)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, main, w, v)?; // main = b infinite and a quiet
+            g.negative(f, w, b)?; g.ld(v, inf)?; g.i3(VEX_Vpandn_ymm_ymm_ymmm256, v, w, v)?; // v = +0 for b = -inf, else +inf
+            g.i3(VEX_Vpor_ymm_ymm_ymmm256, w, a, quiet)?; g.choose(v, w, v, main)?;
+            g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, abs)?; g.gt(f, u, u, inf)?; g.choose(out, out, v, u)
+        })?;
+        self.round_out(rc)?; Ok(true)
     }
 }
