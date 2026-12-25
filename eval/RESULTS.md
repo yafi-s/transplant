@@ -153,6 +153,17 @@ The version 3a82c9e had failed all 18 wakes of the six snapshots frozen outside 
 Not made yet. Its plan is in [`PLAN.md`](PLAN.md).
 <!-- second registered run: end -->
 
+### What these numbers do and do not say
+
+Written by hand.
+
+- **`regs`** (constructed, no speed against a fresh start) prints half as many lines per second as in the first run: 528 against 1,013 on the same model of CPU, in all six wakes of its first three snapshots. Its results are right. The developers'
+  explanation, which they reproduced and we have not checked: 99 % of its time is a waiting loop of its own, `dec ecx; jne`, whose four translated bytes now lie across the border of a cache line, so that a round takes two cycles
+  instead of one. In the version of the first run they happened to lie within one line.
+- **`llama`** has 4 snapshots instead of 6. Frozen on a Xeon 6975P-C, which has AMX, the original died while CRIU took its second snapshot. The one snapshot from there fails with transplant and is counted as a failure. The snapshot
+  itself is broken: with plain CRIU on an EPYC 9V45 with AVX-512 it dies at the same address (run 51818996226).
+
+
 # The runs before them
 
 These runs came before the first registered one, each with another version of the tool, so they must not be added up.
