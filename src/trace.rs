@@ -50,7 +50,8 @@ struct Region { base: u64, used: u64, pool: std::sync::Arc<std::sync::Mutex<Pool
 const REGION: u64 = 4 << 20;
 
 #[derive(Default, Debug)]
-pub struct Stats { pub traps: u64, pub executed: u64, pub cleared: u64, pub ambiguous: u64, pub rewound: u64, /// samples per address: original address for translated code, page for the rest
+pub struct Stats { pub traps: u64, pub executed: u64, pub cleared: u64, pub ambiguous: u64, pub rewound: u64, /// signal frames of the CPU before, completed by hand
+    pub frames: u64, /// samples per address: original address for translated code, page for the rest
     pub profile: Option<HashMap<(u64, bool), u64>>, pub functions: u64, /// taken over from earlier wakes
     pub recalled: u64, /// events by kind: how many, and microseconds spent handling them
     pub events: BTreeMap<String, (u64, f64)>, pub slow_forms: BTreeMap<String, u64>, pub by_form: BTreeMap<String, u64> }
@@ -258,14 +259,33 @@ impl Tracer {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut m = Remote(pid); let mut b = [0u8; 8]; if m.read(r.rsp, &mut b).is_err() { return Ok(()) } let back = u64::from_le_bytes(b);
         self.th.get_mut(&tid).unwrap().frames.last_mut().unwrap().rsp = r.rsp + 8; let s = self.spaces.entry(pid).or_default(); if !s.returns.contains_key(&back) { let mut o = [0u8]; if m.read(back, &mut o).is_ok() { s.returns.insert(back, o[0]); poke(pid, back, &[0xcc])?; } } Ok(())
     }
+    /// Threads may have been frozen inside a signal handler. The state it interrupted is in a frame that the kernel of the old CPU wrote; this kernel
+    /// will ignore what it does not know there, so we have to be present when the handler returns.
+    pub fn watch_returns(&mut self, pid: i32, at: &[u64]) -> Result<()> {
+        if self.native { return Ok(()) } for a in at { let mut b = [0u8; 8]; if Remote(pid).read(*a, &mut b).is_err() || !(b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] || b[..5] == [0xb8, 15, 0, 0, 0]) { continue } self.spaces.entry(pid).or_default().returns.insert(*a, b[0]); poke(pid, *a, &[0xcc])? } Ok(())
+    }
+    /// The vector state in a signal frame of a CPU with AVX-512, if there is one at `rsp`.
+    fn old_frame(&self, pid: i32, rsp: u64) -> Option<Cpu> {
+        let mut m = Remote(pid); let mut p = [0u8; 8]; m.read(rsp + 224, &mut p).ok()?; let fp = u64::from_le_bytes(p); let mut h = [0u8; 576]; m.read(fp, &mut h).ok()?; let w = |o: usize| u32::from_le_bytes(h[o..o + 4].try_into().unwrap()); let size = w(480) as usize;
+        if w(464) != 0x4650_5853 || w(472) & 0xe0 == 0 || !(2432..65536).contains(&size) { return None } let mut x = vec![0u8; size]; m.read(fp, &mut x).ok()?; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap());
+        // Intel leaves a gap for a feature that is gone; AMD does not. The size tells which.
+        let (k, high, more) = if size >= 2688 { (1088, 1152, 1664) } else { (832, 896, 1408) }; let mut c = Cpu { mxcsr: w(24), ..Default::default() };
+        for n in 0..16 { if bv & 2 != 0 { c.z[n][..16].copy_from_slice(&x[160 + 16 * n..][..16]) } if bv & 4 != 0 { c.z[n][16..32].copy_from_slice(&x[576 + 16 * n..][..16]) } if bv & 0x40 != 0 { c.z[n][32..].copy_from_slice(&x[high + 32 * n..][..32]) } if bv & 0x80 != 0 { c.z[16 + n].copy_from_slice(&x[more + 64 * n..][..64]) } }
+        if bv & 0x20 != 0 { for n in 0..8 { c.k[n] = u64::from_le_bytes(x[k + 8 * n..][..8].try_into().unwrap()) } } Some(c)
+    }
     /// Is this the breakpoint where a handler returns? Then bring the interrupted state back.
     fn returning(&mut self, tid: i32) -> Result<bool> {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let at = r.rip - 1; let Some(&byte) = self.spaces.get(&pid).and_then(|s| s.returns.get(&at)) else { return Ok(false) };
         // Handlers left by longjmp never come back here; drop their frames too.
+        let old = if self.th[&tid].frames.iter().any(|f| f.rsp == r.rsp) { None } else { self.old_frame(pid, r.rsp) };
         let t = self.th.get_mut(&tid).unwrap(); if let Some(i) = t.frames.iter().rposition(|f| f.rsp == r.rsp) { let cut = t.frames.split_off(i); let gone: Vec<u64> = cut[1..].iter().filter_map(|f| f.area).chain(t.area).collect(); let f = cut.into_iter().next().unwrap(); t.area = f.area; if f.area.is_none() { t.sh = f.sh } else { r.gs_base = f.area.unwrap() } if let Some(s) = self.spaces.get_mut(&pid) { s.areas.extend(gone) } }
         // Perform the instruction the breakpoint replaced: glibc and musl use `mov rax, 15` (7 bytes) or `mov eax, 15` (5 bytes), then `syscall`.
         let mut b = [0u8; 8]; let _ = Remote(pid).read(at, &mut b); b[0] = byte; let n = if b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] { 7 } else if b[..5] == [0xb8, 15, 0, 0, 0] { 5 } else { eprintln!("transplant: unusual signal return at {at:#x}"); 0 };
-        if n > 0 { r.rax = 15; r.rip = at + n } else { poke(pid, at, &[byte])?; self.spaces.get_mut(&pid).unwrap().returns.remove(&at); r.rip = at } r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; Ok(true)
+        if n > 0 { r.rax = 15; r.rip = at + n } else { poke(pid, at, &[byte])?; self.spaces.get_mut(&pid).unwrap().returns.remove(&at); r.rip = at } r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?;
+        if let Some(o) = old.filter(|_| n > 0) { // let the kernel do its part, then add what it has left out
+            pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
+            let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; self.store(tid, &mut r, &c)?; for s in late { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, s) }; } self.stats.frames += 1;
+        } Ok(true)
     }
 
     /// A memory access in translated code faulted. Go back to the state before the original instruction and perform it in software, which
@@ -410,7 +430,7 @@ impl Tracer {
                 self.th.insert(new, Thread { pid, sh, started: false, area: na, frames: vec![], entering: false }); if pid == old { if let Some(a) = na { let k = self.th.get_mut(&tid).unwrap(); let (sa, ss) = (k.area.replace(a), std::mem::replace(&mut k.sh, self_shadow(&c))); self.push(tid)?; let k = self.th.get_mut(&tid).unwrap(); k.area = sa; k.sh = ss; } } if let Some(s) = self.early.remove(&new) { self.event(new, libc::WSTOPSIG(s), s >> 16)? }
                 pt(libc::PTRACE_CONT, tid, 0, 0)?;
             }
-            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); t.pid = tid; t.area = None; self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
+            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); t.pid = tid; t.area = None; self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } if let Some(v) = std::env::var("TRANSPLANT_TEST_RETURN").ok().and_then(|v| u64::from_str_radix(&v, 16).ok()) { self.watch_returns(tid, &[v])? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             libc::PTRACE_EVENT_STOP => {
                 let t = self.th.get_mut(&tid).unwrap(); let first = !std::mem::replace(&mut t.started, true); if first { if let Some(a) = t.area { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = a; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } }
                 if !first && matches!(sig, libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) { pt(libc::PTRACE_LISTEN, tid, 0, 0)?; } else { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
