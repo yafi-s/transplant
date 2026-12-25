@@ -181,7 +181,7 @@ impl Tracer {
     /// being woken costs several times what it takes, so look again and again at first.
     fn await_one(&mut self, t: i32) -> Option<i32> {
         let first = self.th.get(&t).is_some_and(|x| x.pid == t) && self.th.values().filter(|x| x.pid == t).count() > 1; let mut n = 0u32; let t0 = std::time::Instant::now(); let mut eager = true;
-        loop { let mut st = 0; eager = eager && t0.elapsed().as_micros() < 150; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first || eager { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread */ if over(t) { return None } continue }
+        loop { let mut st = 0; eager = eager && t0.elapsed().as_micros() < 150; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first || eager { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread, and all others are gone */ if over(t) || libc::WIFSTOPPED(st) && st >> 16 == libc::PTRACE_EVENT_EXEC && self.th.get(&t).is_some_and(|x| x.pid == r) { return None } continue }
             if r == 0 { n += 1; if n % 64 == 0 && over(t) { return None } if eager { std::thread::yield_now() } else { std::thread::sleep(std::time::Duration::from_micros(20)) } if STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } continue }
             if Error::last_os_error().raw_os_error() != Some(libc::EINTR) || STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } }
     }
@@ -197,8 +197,10 @@ impl Tracer {
     fn pay(&mut self) { for (t, i) in std::mem::take(&mut self.owed) { let p = tgid(t).unwrap_or(t); if unsafe { libc::syscall(libc::SYS_rt_tgsigqueueinfo, p, t, i.si_signo, &i) } != 0 { unsafe { libc::syscall(libc::SYS_tgkill, p, t, i.si_signo) }; } } }
     /// Is there a breakpoint of ours in front of where this thread stands?
     fn at_ours(&self, tid: i32) -> bool { let a = ip(tid) - 1; self.spaces.get(&self.th[&tid].pid).is_some_and(|s| s.returns.contains_key(&a) || s.linker.is_some_and(|l| l.0 == a) || s.covered.contains_key(&a) || s.stops.get(&a).is_some_and(|x| x.1 == 0xcc)) }
-    /// A thread we had stopped is about to go on. If that has ended a wait, let it wait again.
-    fn repeat(&mut self, t: i32) { let at = again(t); if let Some(x) = self.th.get_mut(&t) { x.repeats = at } }
+    /// A thread we had stopped is about to go on. If that has ended a wait, let it wait again. It may have been stopped once more before it could.
+    fn repeat(&mut self, t: i32) { if self.repeating(t) { return } let at = again(t); if let Some(x) = self.th.get_mut(&t) { x.repeats = at } }
+    /// Does it still stand in front of the system call that it is to repeat?
+    fn repeating(&self, t: i32) -> bool { self.th.get(&t).and_then(|x| x.repeats).is_some_and(|(at, nr)| { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() && r.rip == at && r.rax == nr && (r.orig_rax as i64) < 0 }) }
     /// Do something while all other threads of the process stand still. They go on in any case.
     fn alone<T>(&mut self, tid: i32, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> { let held = self.stop_others(tid); let r = f(self); for t in held { self.repeat(t); let _ = pt(libc::PTRACE_CONT, t, 0, 0); } r }
     /// Stop the other threads of this process. Events they report meanwhile are kept for later.
@@ -822,7 +824,7 @@ impl Tracer {
     }
     fn event(&mut self, tid: i32, sig: i32, ev: i32) -> Result<()> {
         // Has a signal stopped it before it could repeat a system call? Then the call has ended after all, and its handler has run in between.
-        if let Some((at, nr)) = self.th.get_mut(&tid).unwrap().repeats.take() { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if ev == 0 && self.handled(tid, sig) && pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize).is_ok() && r.rip == at && r.rax == nr { r.rip += 2; r.rax = -(libc::EINTR as i64) as u64; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } }
+        if self.th[&tid].repeats.is_some() { if !self.repeating(tid) { self.th.get_mut(&tid).unwrap().repeats = None } else if ev == 0 && self.handled(tid, sig) { self.th.get_mut(&tid).unwrap().repeats = None; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.rip += 2; r.rax = -(libc::EINTR as i64) as u64; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } }
         let foreign = ev == 0 && matches!(sig, libc::SIGTRAP | libc::SIGILL) && sent(tid); if foreign && sig == libc::SIGTRAP && self.at_ours(tid) { self.put_off(tid) } else if foreign { return self.deliver(tid, sig) }
         match ev {
             libc::PTRACE_EVENT_CLONE | libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK => {
@@ -861,7 +863,7 @@ impl Tracer {
 }
 /// Has it ended, or been killed? A killed process is gone even if we had it stopped, and whatever we were doing to it fails in many ways.
 fn dying(tid: i32) -> bool {
-    let Ok(s) = std::fs::read_to_string(format!("/proc/{tid}/status")) else { return true }; s.lines().any(|l| match l.split_once(':') { Some(("State", v)) => v.trim_start().starts_with(['Z', 'X']), Some(("SigPnd" | "ShdPnd", v)) => u64::from_str_radix(v.trim(), 16).is_ok_and(|v| v >> 8 & 1 != 0), _ => false }) || std::fs::read_to_string(format!("/proc/{tid}/maps")).map_or_else(|e| e.kind() != std::io::ErrorKind::PermissionDenied, |m| m.is_empty())
+    let Ok(s) = std::fs::read_to_string(format!("/proc/{tid}/status")) else { return true }; s.lines().any(|l| match l.split_once(':') { Some(("State", v)) => v.trim_start().starts_with(['Z', 'X']), Some(("Pid", v)) => v.trim() != tid.to_string(), Some(("SigPnd" | "ShdPnd", v)) => u64::from_str_radix(v.trim(), 16).is_ok_and(|v| v >> 8 & 1 != 0), _ => false }) || std::fs::read_to_string(format!("/proc/{tid}/maps")).map_or_else(|e| e.kind() != std::io::ErrorKind::PermissionDenied, |m| m.is_empty())
 }
 /// What code is mapped, and from which files: whether a search of all of it is still valid.
 fn layout(maps: &[elf::Map]) -> u64 {
@@ -875,8 +877,9 @@ fn again(t: i32) -> Option<(u64, u64)> {
 }
 /// A line of `/proc/T/status` that holds a hexadecimal number.
 fn status(t: i32, key: &str) -> Option<u64> { std::fs::read_to_string(format!("/proc/{t}/status")).ok()?.lines().find_map(|l| u64::from_str_radix(l.strip_prefix(key)?.trim(), 16).ok()) }
-/// Has this thread ended? Its number stays until the whole process has.
-fn over(t: i32) -> bool { std::fs::read_to_string(format!("/proc/{t}/stat")).map_or(true, |s| s.rsplit(") ").next().is_none_or(|x| x.starts_with(['Z', 'X']))) }
+/// Has this thread ended? Its number stays until the whole process has. After `execve` the kernel may answer under the thread's old number for a while, but
+/// speaks of the new one.
+fn over(t: i32) -> bool { std::fs::read_to_string(format!("/proc/{t}/stat")).map_or(true, |s| s.split(' ').next() != Some(&t.to_string()) || s.rsplit(") ").next().is_none_or(|x| x.starts_with(['Z', 'X']))) }
 fn ip(t: i32) -> u64 { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let _ = pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize); r.rip }
 /// Was the signal this thread has stopped with sent by somebody, and not raised by an instruction? Then it can come anywhere, and nothing has to be undone.
 fn sent(t: i32) -> bool { let mut i: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, t, 0, &mut i as *mut _ as usize).is_ok() && i.si_code <= 0 }
