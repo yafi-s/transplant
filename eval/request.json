@@ -1,15 +1,13 @@
 {
- "note": "second registered run, step vendor",
+ "note": "rehearsal of the third registered run: three programs, the same version of the tool in both places, so the two must come out equal. Not a result",
  "tool": "de3feb8e49615056e01f90d5ee86f59b4bc60e4d",
  "reuse_run": "51818996226",
- "window": 15,
- "minutes": 60,
- "methods": "criu,transplant",
- "fresh": false,
+ "window": 30,
+ "minutes": 150,
+ "methods": "criu,transplant,transplant+cached,transplant+third,transplant@de3feb8e4961,transplant@de3feb8e4961+cached",
  "programs": [
   "torch_tf",
-  "in_handler"
- ],
- "every_machine": true,
- "control_methods": "criu,transplant"
+  "gzip",
+  "bash_loop"
+ ]
 }
