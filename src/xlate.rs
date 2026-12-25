@@ -168,7 +168,8 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = (dirty[j] | f.wr | f.sse) & !f.clr & !k0[j] & 0xffff; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
-                if !needs_avx512(i.code()) { g.same(i)? } else {
+                if !needs_avx512(i.code()) { g.same(i)?; if i.mnemonic() == Mnemonic::Vzeroupper { // the scratch registers' own values are in the area
+                    for r in g.free.clone() { g.i3(Code::VEX_Vpxor_xmm_xmm_xmmm128, x(r), x(r), x(r))?; g.i(Instruction::with2(Code::VEX_Vmovdqu_xmmm128_xmm, gs(SPILL + 32 * r as i64 + 16), x(r)))? } } } else {
                     let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.same(i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
                 }
                 g.valid(f.wr & !k1[j], 1)?; g.valid(f.clr & !k0[j], 0)?; g.zero_slots(f.clr & live_out[j])?;
