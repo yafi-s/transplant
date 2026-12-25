@@ -821,6 +821,7 @@ impl Gen<'_> {
     /// no masking.
     fn madd52(&mut self, i: &Instruction) -> R {
         use Code::*; let upper = i.mnemonic() == Mnemonic::Vpmadd52huq; let m52 = self.k64((1 << 52) - 1);
+        if shape(i).0 == 32 && i.op_mask() == Register::None && !i.is_broadcast() && i.op1_register().number() < 16 { return self.madd52_ymm(i, upper, m52) }
         self.each(i, 8, &[0, 1, 2], 4, |g, s, out, t| {
             let (d, a, b) = (s[0], s[1], s[2]); let (x, y, u, v) = (t[0], t[1], t[2], t[3]);
             if !upper {
@@ -835,6 +836,30 @@ impl Gen<'_> {
             }
             g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, d)
         })
+    }
+    /// The plain `ymm` form, with three scratch registers: a loop of them over `ymm16..23`, as OpenSSL has it, needs those in registers,
+    /// and every scratch register asked for here is one less for them. The memory operand is read once.
+    fn madd52_ymm(&mut self, i: &Instruction, upper: bool, m52: MemoryOperand) -> R {
+        use Code::*; // huq needs a fourth register for a second operand that is not in one already
+        let far = in_mem(i, 2) || i.op2_register().number() >= 16; let t = self.take(i, if upper && far { 4 } else { 3 })?; let (x, y, z) = (t[0], t[1], t[2]); let a = y_of(i.op1_register()); let d = i.op0_register().number(); let old: Src = if d < 16 { y_of(i.op0_register()).into() } else { gs(half(d, 0)).into() };
+        // a memory operand is read once
+        let b: Src = match self.src(i, 2, 0) { Some(Src::R(r)) => r.into(), Some(Src::M(q)) => { let into = if upper { t[t.len() - 1] } else { x }; self.ld(into, q)?; into.into() } None => return Ok(false) };
+        let sum = if !upper {
+            // the low 52 bits of aL bL + ((aH bL + aL bH) << 32): what is above bit 19 of a high half cannot reach them
+            let Src::R(b) = b else { return Ok(false) };
+            self.by(VEX_Vpsrlq_ymm_ymm_imm8, y, a, 32)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, y, y, b)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, z, b, 32)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, z, a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.by(VEX_Vpsllq_ymm_ymm_imm8, y, y, 32)?;
+            self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, a, b)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, y, y, m52)?; y
+        } else {
+            // with the high halves cut to 20 bits, t = (aL bL >> 32) + aL bH + aH bL fits, and the result is (t >> 20) + (aH bH << 12)
+            let cut = self.k64((1 << 20) - 1); self.i(Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, y, a, 0xf5u32))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, y, y, cut)?;
+            self.i(match b { Src::R(r) => Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, z, r, 0xf5u32), Src::M(q) => Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, z, q, 0xf5u32) })?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, z, z, cut)?;
+            // for a register operand, `x` is free until here
+            let top = x; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, top, y, z)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, y, y, b)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, z, a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?;
+            self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, a, b)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, z, z, 32)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, y, y, 20)?;
+            self.by(VEX_Vpsllq_ymm_ymm_imm8, top, top, 12)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, top)?; y
+        };
+        match old { Src::R(r) => self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, r, sum, r)?, Src::M(q) => { self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, sum, sum, q)?; self.st(q, sum)? } }
+        Ok(true)
     }
     /// vdbpsadbw: sums of absolute differences of four bytes. The second operand's dwords are picked as vpshufd picks them; four times
     /// vpsadbw, each on the four bytes of one operand against four bytes of the other one byte further on.
@@ -871,6 +896,7 @@ impl Gen<'_> {
 
 // ---- floating-point functions without a VEX twin ----
 fn xmm(r: Register) -> Register { x(r.number()) }
+fn y_of(r: Register) -> Register { y(r.number()) }
 /// The constants of a floating-point format, repeated over a qword.
 #[derive(Clone, Copy)]
 struct Format { double: bool, fraction: u32, abs: u64, sign: u64, inf: u64, quiet: u64, least: u64, one: u64 }
