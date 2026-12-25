@@ -10,14 +10,15 @@ use std::sync::Arc;
 pub struct Unit { /// the original code: stretches of it, and a hash over all
     pub from: Vec<(u64, u64)>, pub hash: u64, /// where the translation is, and its bytes
     pub at: u64, pub code: Vec<u8>, pub map: Vec<(u64, u64)>, pub back: BTreeMap<u64, Back>, /// original address, upper halves needed there, validity bytes needed there, room for a jump
-    pub side: Vec<(u64, (u32, u32, bool))>, pub free: Vec<usize>, pub homes: Arc<Vec<Home>>, /// jumps written into the original code: from, to
-    pub jumps: Vec<(u64, u64)>, /// generated at run time: may be replaced by other code
+    pub side: Vec<(u64, (u32, u32, bool))>, pub free: Vec<usize>, pub homes: Arc<Vec<Home>>, /// jumps written into the original code: from, to, bytes that were changed
+    pub jumps: Vec<(u64, u64, u8)>, /// generated at run time: may be replaced by other code
     pub loose: bool }
 /// Everything known about one process.
 #[derive(Clone, Default)]
 pub struct Kept { /// code regions: address, bytes in use, constants at the start
     pub regions: Vec<(u64, u64, Vec<u8>)>, pub units: Vec<Unit>, /// code that belongs to jumps into the middle of functions: address, bytes
-    pub extra: Vec<(u64, Vec<u8>)>, pub stops: Vec<(u64, u8)>, pub searched: bool }
+    pub extra: Vec<(u64, Vec<u8>)>, /// pages for `Tracer::pun`, with the bytes in use
+    pub islands: Vec<(u64, u64)>, pub stops: Vec<(u64, u8)>, pub searched: bool }
 
 trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; }
 macro_rules! num { ($($t:ty),*) => { $(impl Io for $t { fn put(&self, o: &mut Vec<u8>) { o.extend_from_slice(&self.to_le_bytes()) } fn get(b: &mut &[u8]) -> Option<Self> { let (x, r) = b.split_at_checked(std::mem::size_of::<$t>())?; *b = r; Some(<$t>::from_le_bytes(x.try_into().ok()?)) } })* } }
@@ -29,7 +30,7 @@ impl<A: Io, B: Io, C: Io> Io for (A, B, C) { fn put(&self, o: &mut Vec<u8>) { se
 macro_rules! rec { ($t:ident { $($f:ident),* } $($rest:tt)*) => { impl Io for $t { fn put(&self, o: &mut Vec<u8>) { $(self.$f.put(o);)* } fn get(b: &mut &[u8]) -> Option<Self> { $(let $f = Io::get(b)?;)* Some($t { $($f,)* $($rest)* }) } } } }
 rec!(Home { reg, slot, written });
 rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx } homes: Default::default());
-rec!(Kept { regions, units, extra, stops, searched });
+rec!(Kept { regions, units, extra, islands, stops, searched });
 impl Io for Unit {
     fn put(&self, o: &mut Vec<u8>) { self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o) }
     fn get(b: &mut &[u8]) -> Option<Self> {
