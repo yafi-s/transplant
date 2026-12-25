@@ -1,2 +1,2 @@
-{ "note": "third pilot: the three programs added last, every method, on as many machines as there are for freezing",
+{ "note": "third pilot, second try: the three programs added last, every method, on as many machines as there are for freezing",
   "programs": ["llama_avx512", "in_handler", "throw"], "snapshots": 3, "machines_per_program": 4, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft" }
