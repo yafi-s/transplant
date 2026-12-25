@@ -72,7 +72,12 @@ impl Pool {
     pub const SIZE: usize = 16384;
     pub fn new(base: u64) -> Self { Pool { bytes: vec![], map: HashMap::new(), base } }
     /// Take over constants that are already in place.
-    pub fn fill(&mut self, b: &[u8]) { for c in b.chunks_exact(32) { self.at(c.try_into().unwrap()); } }
+    pub fn fill(&mut self, b: &[u8]) { for c in b.chunks_exact(32) { let a = self.base + self.bytes.len() as u64; self.map.entry(c.try_into().unwrap()).or_insert(a); self.bytes.extend_from_slice(c); } assert!(self.bytes.len() <= Self::SIZE); }
+    /// A table longer than a register: its 32-byte pieces one after another, wherever equal pieces may lie already.
+    pub fn table(&mut self, t: &[u8]) -> u64 {
+        assert!(!t.is_empty() && t.len() % 32 == 0); if let Some(n) = (0..self.bytes.len()).step_by(32).find(|n| self.bytes[*n..].starts_with(t)) { return self.base + n as u64 }
+        let a = self.base + self.bytes.len() as u64; for (k, c) in t.chunks_exact(32).enumerate() { self.map.entry(c.try_into().unwrap()).or_insert(a + 32 * k as u64); } self.bytes.extend_from_slice(t); assert!(self.bytes.len() <= Self::SIZE); a
+    }
     pub fn at(&mut self, v: [u8; 32]) -> u64 { let b = &mut self.bytes; let base = self.base; *self.map.entry(v).or_insert_with(|| { b.extend_from_slice(&v); assert!(b.len() <= Self::SIZE); base + b.len() as u64 - 32 }) }
 }
 fn c32(f: impl Fn(usize) -> u32) -> [u8; 32] { let mut o = [0; 32]; for i in 0..8 { o[i * 4..][..4].copy_from_slice(&f(i).to_le_bytes()) } o }
@@ -750,7 +755,6 @@ impl Gen<'_> {
                 for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], t[1], t[1])?; self.i3(VEX_Vpcmpgtq_ymm_ymm_ymmm256, t[1], t[1], a)?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[1], t[1], 64 - n))?; self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[2], a, n))?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, t[2], t[2], t[1])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 8, t[3])? } Ok(true)
             }
             Vpcompressd | Vpcompressq | Vcompressps | Vcompresspd | Vpexpandd | Vpexpandq | Vexpandps | Vexpandpd => self.compress(i, vl, halves),
-            Vfpclassps | Vfpclasspd => self.fpclass(i, vl, halves),
             Vpermd | Vpermps | Vpermq | Vpermpd | Vpermt2d | Vpermt2ps | Vpermt2q | Vpermt2pd | Vpermi2d | Vpermi2ps | Vpermi2q | Vpermi2pd => self.permute(i, vl, halves),
             Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq | Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq | Vpcmpb | Vpcmpw | Vpcmpd | Vpcmpq | Vpcmpub | Vpcmpuw | Vpcmpud | Vpcmpuq | Vptestmb | Vptestmw | Vptestmd | Vptestmq | Vptestnmb | Vptestnmw | Vptestnmd | Vptestnmq | Vcmpps | Vcmppd => self.compare(i, vl, halves),
             _ => self.opmask(i),
@@ -818,20 +822,6 @@ impl Gen<'_> {
             if !expand && i.zeroing_masking() { /* elements past the count are already zero */ }
             for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } }
         self.restore_flags()?; Ok(true)
-    }
-
-    /// Classify floats with integer compares on their bits.
-    fn fpclass(&mut self, i: &Instruction, vl: usize, halves: usize) -> Result<bool, IcedError> {
-        use Code::*; let d = i.mnemonic() == Mnemonic::Vfpclasspd; let f = i.immediate8(); let t = self.take(i, 5)?; let g0 = self.gpr(i)?; let g1 = self.gpr(i)?; let c = |a: u32, b: u64| if d { c64(|_| b) } else { c32(|_| a) }; let (eq, gt) = if d { (VEX_Vpcmpeqq_ymm_ymm_ymmm256, VEX_Vpcmpgtq_ymm_ymm_ymmm256) } else { (VEX_Vpcmpeqd_ymm_ymm_ymmm256, VEX_Vpcmpgtd_ymm_ymm_ymmm256) };
-        if f & 0x26 != 0 || f & 0x40 != 0 { return Ok(false) } // zeros and denormals also depend on MXCSR.DAZ; negative finite too
-        let _ = &c; let (inf, ninf, qb) = (self.pool.at(c(0x7f80_0000, 0x7ff0_0000_0000_0000)), self.pool.at(c(0xff80_0000, 0xfff0_0000_0000_0000)), self.pool.at(c(0x0040_0000, 0x0008_0000_0000_0000))); let (abs, zero) = (self.pool.at(c(0x7fff_ffff, 0x7fff_ffff_ffff_ffff)), self.pool.at([0; 32]));
-        for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], t[1], t[1])?; let or = |s: &mut Self| s.i3(VEX_Vpor_ymm_ymm_ymmm256, t[1], t[1], t[2]);
-            if f & 0x81 != 0 { self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], a, rip(abs))?; self.i3(gt, t[2], t[2], rip(inf))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[3], a, rip(qb))?; self.i3(eq, t[3], t[3], rip(zero))?; // t2 = NaN, t3 = quiet bit clear
-                if f & 0x81 == 0x81 { or(self)? } else if f & 1 != 0 { self.i3(VEX_Vpandn_ymm_ymm_ymmm256, t[2], t[3], t[2])?; or(self)? } else { self.i3(VEX_Vpand_ymm_ymm_ymmm256, t[2], t[3], t[2])?; or(self)? } }
-            for (b, v) in [(8u8, inf), (16, ninf)] { if f & b != 0 { self.i3(eq, t[2], a, rip(v))?; or(self)? } }
-            self.i(Instruction::with2(if d { VEX_Vmovmskpd_r32_ymm } else { VEX_Vmovmskps_r32_ymm }, if h == 0 { g0 } else { g1 }.full_register32(), t[1]))? }
-        let hb = if d { 4u32 } else { 8 }; if halves == 2 { self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g1, g1, 64 - hb))?; self.i(Instruction::with2(Lea_r64_m, g0, MemoryOperand::with_base_index(g0, g1)))? }
-        let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_rm64, w, g0))?; let bits = vl / if d { 8 } else { 4 }; let kc = self.pool.at(c64(|j| if j == 0 { (1 << bits) - 1 } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; if i.op_mask() != Register::None { self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, gs(K + 8 * i.op_mask().number() as i64))? } self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(K + 8 * i.op0_register().number() as i64), w))?; Ok(true)
     }
 
     /// rcx as a scratch register, for `jrcxz`, the one branch that neither reads nor changes flags.
