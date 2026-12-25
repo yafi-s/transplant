@@ -32,11 +32,13 @@ rec!(Home { reg, slot, written });
 rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx } homes: Default::default());
 rec!(Kept { regions, units, extra, islands, stops, searched });
 impl Io for Unit {
-    fn put(&self, o: &mut Vec<u8>) { self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o) }
+    // Both versions of a function (`xlate::Quick`) have homes of their own, and none where everything is outside: each list once, and which belongs where.
+    fn put(&self, o: &mut Vec<u8>) { let mut lists: Vec<Vec<Home>> = vec![]; let which: Vec<u8> = self.back.values().map(|b| match lists.iter().position(|l| *l == *b.homes) { Some(k) => k as u8, None => { lists.push(b.homes.to_vec()); lists.len() as u8 - 1 } }).collect(); lists.put(o); which.put(o);
+        self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o) }
     fn get(b: &mut &[u8]) -> Option<Self> {
+        let lists: Vec<Vec<Home>> = Io::get(b)?; let lists: Vec<Arc<Vec<Home>>> = lists.into_iter().map(Arc::new).collect(); let which: Vec<u8> = Io::get(b)?;
         let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; let back: Vec<(u64, Back)> = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?; u.loose = Io::get(b)?;
-        // the homes are those of the whole function, except where everything is outside
-        u.back = back.into_iter().map(|(a, mut x)| { if !x.clean { x.homes = u.homes.clone() } (a, x) }).collect(); Some(u)
+        if back.len() != which.len() { return None } for ((a, mut x), k) in back.into_iter().zip(which) { x.homes = lists.get(k as usize)?.clone(); u.back.insert(a, x); } Some(u)
     }
 }
 
@@ -53,4 +55,15 @@ pub fn save(path: &std::path::Path, k: &[(u32, &Kept)]) -> std::io::Result<()> {
 pub fn load(path: &std::path::Path) -> BTreeMap<i32, Kept> {
     (|| { let f = std::fs::read(path).ok()?; let (body, sum) = f.split_at_checked(f.len().checked_sub(8)?)?; if hash(START, body) != u64::from_le_bytes(sum.try_into().ok()?) { return None } let mut b = body.strip_prefix(b"transplant cache\n")?; if u64::get(&mut b)? != key() { return None }
         let n = usize::get(&mut b)?; (0..n).map(|_| Some((u32::get(&mut b)? as i32, Kept::get(&mut b)?))).collect::<Option<BTreeMap<_, _>>>() })().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn each_version_keeps_its_own_homes() {
+        let home = |reg: u8| Arc::new(vec![Home { reg, slot: 32 * reg as i64, written: reg == 3 }]); let mut u = Unit { homes: home(3), ..Default::default() };
+        for (a, homes, clean) in [(1, home(3), false), (2, Arc::default(), true), (3, home(5), false), (4, home(3), false)] { u.back.insert(a, Back { homes, clean, ..Default::default() }); }
+        let mut o = vec![]; u.put(&mut o); let v = Unit::get(&mut &o[..]).unwrap(); assert_eq!(v.homes, u.homes); for (a, b) in &u.back { assert_eq!(v.back[a].homes, b.homes, "{a}") }
+    }
 }
