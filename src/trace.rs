@@ -729,7 +729,7 @@ impl Tracer {
     /// seen where it changes a lower half as well.
     fn ahead(&mut self, tid: i32, pid: i32) -> Result<()> {
         // What an earlier wake has noted about places in files is true for those files only.
-        let maps = mapped(pid)?; let here = layout(&maps); { let k = &mut self.spaces.entry(pid).or_default().kept; if k.place != here { k.plain.clear(); k.known.clear(); k.place = here } }
+        let maps = mapped(pid)?; let here = layout(&maps.iter().filter(|x| x.name.starts_with('/')).cloned().collect::<Vec<_>>()); /* not what we have put there ourselves */ { let k = &mut self.spaces.entry(pid).or_default().kept; if k.place != here { k.plain.clear(); k.known.clear(); k.place = here } }
         if self.only_soft || self.uses_gs(tid, pid) { return Ok(()) } let t0 = std::time::Instant::now(); let held = self.stop_others(tid); self.still = Some(pid); let r = self.redispatch(tid, pid, &maps, here).and_then(|_| self.ahead1(tid, pid)); self.still = None; self.release(pid, held); self.timed("where threads stand", t0); r
     }
     /// Find out which functions of the C library a program started on this CPU would use, and send calls there. See `redispatch`.
