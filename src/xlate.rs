@@ -81,7 +81,8 @@ fn c8(f: impl Fn(usize) -> u8) -> [u8; 32] { std::array::from_fn(f) }
 pub struct Translation { pub code: Vec<u8>, /// original address -> translated address
     pub map: BTreeMap<u64, u64>, pub entry: u64, pub fast: usize, pub slow: usize, pub slow_forms: BTreeMap<String, usize>, /// for each stretch of translated code: where it ends, what it stands for, and how to get back to the state before it
     pub back: BTreeMap<u64, Back>, /// scratch registers, and per AVX-512 instruction the upper halves that must be exact when entering there
-    pub free: Vec<usize>, pub homes: std::sync::Arc<Vec<Home>>, pub live: HashMap<u64, u32>, /// validity bytes that code entered there takes to be 1
+    pub free: Vec<usize>, pub homes: std::sync::Arc<Vec<Home>>, pub live: HashMap<u64, u32>, /// where calls return to in the original code, and where to go on from there in the translation
+    pub returns: Vec<(u64, u64)>, /// validity bytes that code entered there takes to be 1
     pub valid: HashMap<u64, u32> }
 
 /// How to undo a partly executed lowering: the original instruction, and the registers it had borrowed when it started.
@@ -160,19 +161,35 @@ struct Fx { /// zmm registers whose bits 256.. are read
 struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the function never touches
     low: Vec<usize>, /// scratch registers handed out for the current instruction; they get real numbers in `opt`
     taken: usize, gp: Vec<Register>, log: (Vec<u8>, bool, bool), /// may the model run inside the program, and what it is to run
-    soft: bool, recs: Vec<(CodeLabel, Vec<u8>)>, /// code of lowerings that gave up half way
+    soft: bool, loose: bool, recs: Vec<(CodeLabel, Vec<u8>)>, /// code of lowerings that gave up half way
     drop: Vec<(usize, usize)>, /// the current lowering may hand over to the model
     asked: bool, /// second half of the memory operand, loaded before anything is written
     early: Option<Register> }
 
-pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> {
+pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false) }
+/// `loose`: the code was generated at run time, and its generator may still change constants in it.
+pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool) -> Result<Translation, IcedError> {
     // Which instructions need the model shows only when they are translated, but the analysis depends on it.
-    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow)?; if met == slow { return Ok(t) } slow = met }
+    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose)?; if let Some(t) = t { return Ok(t) } slow = met }
 }
 fn touches_memory(i: &Instruction) -> bool { thread_local! { static F: std::cell::RefCell<InstructionInfoFactory> = std::cell::RefCell::new(InstructionInfoFactory::new()) } F.with(|f| !f.borrow_mut().info(i).used_memory().is_empty()) }
 /// Instructions that need the model: always (`true`), or for some operand values.
 type Set = BTreeMap<usize, bool>;
-fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set) -> Result<(Translation, Set), IcedError> {
+
+/// Which places in the original code can take a five-byte jump. Nothing may arrive at an instruction whose bytes are overwritten: no jump, no
+/// return, no exception handler, and not our own code, which goes back to the original for every call.
+pub struct Room { at: HashMap<u64, (u64, bool)>, targets: std::collections::HashSet<u64>, /// executed where they are, so never to be covered at all
+    calls: std::collections::HashSet<u64> }
+impl Room {
+    pub fn new(ins: &[Instruction]) -> Room {
+        let mut targets = std::collections::HashSet::new(); let mut calls = std::collections::HashSet::new(); for i in ins { let t = i.near_branch_target(); if t != 0 { targets.insert(t); } if matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall) { targets.insert(i.ip()); calls.insert(i.ip()); targets.insert(i.next_ip()); } if i.mnemonic() == Mnemonic::Endbr64 { targets.insert(i.ip()); } }
+        Room { at: ins.iter().map(|i| (i.ip(), (i.next_ip(), i.flow_control() == FlowControl::Next))).collect(), targets, calls }
+    }
+    pub fn fits(&self, at: u64) -> bool { if self.calls.contains(&at) { return false } let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; if p != at && self.targets.contains(&p) { return false } p = *next; if p >= at + 5 { return true } if !plain { return false } } }
+}
+/// Calls after which translated code can go on at once: there is a next instruction, and room for a jump at it.
+pub fn returns(ins: &[Instruction], room: &Room) -> Vec<usize> { (0..ins.len()).filter(|j| matches!(ins[*j].flow_control(), FlowControl::Call | FlowControl::IndirectCall) && ins.get(j + 1).is_some_and(|x| x.ip() == ins[*j].next_ip()) && room.fits(ins[*j].next_ip())).collect() }
+fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool) -> Result<(Option<Translation>, Set), IcedError> {
     let mut recs: Vec<(CodeLabel, Vec<u8>)> = vec![]; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
     let mut used = 0u32; let mut fx = vec![Fx::default(); n];
     for (j, i) in ins.iter().enumerate() {
@@ -227,9 +244,9 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     if ins.iter().any(|i| i.segment_prefix() == Register::GS) { return Err(opt::refuse("the function uses gs itself")) }
     // Keeping registers for the whole function means saving them around every call. Where AVX-512 is rare, each instruction borrows its own.
     let own = (0..n).filter(|j| foreign(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
-    let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), recs: vec![], drop: vec![], asked: false, early: None };
+    let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), loose, recs: vec![], drop: vec![], asked: false, early: None };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let mut out = Translation { free: vec![], homes: Default::default(), live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, &Room::new(ins)); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.a.zero_bytes()?; g.save_free()?; g.guard(live[ei] | both, None)?; g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }
@@ -242,28 +259,31 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
                 }
                 g.valid(f.wr & !k1[j] & note[j], 1)?; g.valid(f.clr & !m0[j] & note[j], 0)?; g.clear(f.clr & live_out[j])?; g.lows(now)?;
             }
-            FlowControl::Call | FlowControl::IndirectCall => { g.restore_free()?; g.lows(maybe)?; g.same(i)?; g.save_free()?; let lv = live_out[j] | both; g.guard(lv, None)?; g.mark(mark::LOAD)? }
+            // The original call is executed, so that the address on the stack is one that the program knows: exceptions, stack traces and garbage
+            // collectors look at it. A jump at the place it returns to leads back here.
+            FlowControl::Call | FlowControl::IndirectCall => { g.restore_free()?; g.lows(maybe)?; g.a.jmp(i.ip())?; if back_in.contains(&j) { let mut l = g.a.create_label(); g.a.set_label(&mut l)?; g.a.zero_bytes()?; landing.push((i.next_ip(), l)); g.save_free()?; let lv = live_out[j] | both; g.guard(lv, None)?; g.mark(mark::LOAD)? } }
             FlowControl::Return => { g.restore_free()?; g.lows(maybe)?; g.same(i)? }
             FlowControl::UnconditionalBranch => match idx.get(&i.near_branch_target()) { Some(t) => { let l = lab[*t]; g.a.jmp(l)? } None => { g.restore_free()?; g.lows(maybe)?; g.same(i)? } },
             FlowControl::ConditionalBranch => { let l = match idx.get(&i.near_branch_target()) { Some(t) => lab[*t], None => { let l = g.a.create_label(); exits.push((l, i.near_branch_target(), maybe)); l } }; g.jcc(i, l)? }
             // A jump table or an indirect tail call: go to the original address. If it is inside this function the next AVX-512 instruction traps and re-enters.
             FlowControl::IndirectBranch => { g.restore_free()?; g.lows(maybe)?; g.same(i)? }
         }
-        let falls = !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let mut l = g.a.create_label(); starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut l)?; g.a.zero_bytes()?; leave.insert(j, l); g.restore_free()?; g.lows(after)?; g.a.jmp(i.next_ip())? }
+        let falls = !is_call(j) && !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let mut l = g.a.create_label(); starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut l)?; g.a.zero_bytes()?; leave.insert(j, l); g.restore_free()?; g.lows(after)?; g.a.jmp(i.next_ip())? }
     }
     let tail = g.a.instructions().len(); g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.restore_free()?; g.lows(m)?; g.a.jmp(t)? }
     let data = g.a.instructions().len(); recs.append(&mut g.recs); for (mut l, b) in recs { g.a.set_label(&mut l)?; g.a.db(&b)? }
+    if met != *slow { return Ok((None, met)) } // the analysis was made for other assumptions
     let pool = (g.pool.base, g.pool.base + Pool::SIZE as u64); let mut raw = g.a.take_instructions(); let (mut starts, mut tail, mut data) = (starts, tail, data);
     for (a, b) in g.drop.iter().rev() { raw.drain(a..b); let n = b - a; for x in starts.iter_mut().map(|s| &mut s.0).chain([&mut tail, &mut data]) { if *x >= *b { *x -= n } } } if std::env::var_os("TRANSPLANT_SHOW").is_some_and(|x| x == "raw") { for i in &raw { eprintln!("    raw {} {i}", i.ip()) } } let o = opt::run(opt::Input { code: raw, starts: &starts, tail, data, depth: &depth, low: &low, pool })?;
     let r = iced_x86::BlockEncoder::encode(64, iced_x86::InstructionBlock::new(&o.code, at), BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; let end = at + r.code_buffer.len() as u64;
     let place = |k: usize| r.new_instruction_offsets[k..].iter().find(|x| **x != u32::MAX).map_or(end, |x| at + *x as u64); let labels: HashMap<u64, u64> = o.code.iter().enumerate().filter(|(_, i)| i.ip() != 0).map(|(k, i)| (i.ip(), place(k))).collect();
     // A label's number is what the assembler gave the instruction it stands on as its address.
-    let namer = std::cell::RefCell::new(CodeAssembler::new(64)?); let find = |l: &CodeLabel| { let mut a = namer.borrow_mut(); a.jmp(*l).unwrap(); labels[&a.instructions().last().unwrap().near_branch_target()] }; for (ip, l) in &marks { out.map.insert(*ip, find(l)); } out.entry = find(&start); out.free = o.free; out.homes = std::sync::Arc::new(o.homes); let freev: Vec<u8> = out.free.iter().map(|r| *r as u8).collect(); let none = std::sync::Arc::new(vec![]);
+    let namer = std::cell::RefCell::new(CodeAssembler::new(64)?); let find = |l: &CodeLabel| { let mut a = namer.borrow_mut(); a.jmp(*l).unwrap(); labels[&a.instructions().last().unwrap().near_branch_target()] }; for (ip, l) in &marks { out.map.insert(*ip, find(l)); } out.entry = find(&start); out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect(); out.free = o.free; out.homes = std::sync::Arc::new(o.homes); let freev: Vec<u8> = out.free.iter().map(|r| *r as u8).collect(); let none = std::sync::Arc::new(vec![]);
     for (k, g) in o.segments.iter().enumerate() { let j = g.ins; let from = place(g.first); let to = o.segments.get(k + 1).map_or(end, |x| place(x.first)); if from == to { continue } let next = match leave.get(&j) { Some(l) => find(l), None => marks.get(j + 1).map_or(end, |m| find(&m.1)) }; let b = &borrowed[j];
         out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false } }); }
     if show() { let mut f = iced_x86::GasFormatter::new(); let mut t = String::new(); use iced_x86::Formatter; let mut j = 0; let mut seg = 0; eprintln!("--- {entry:#x} -> {at:#x}: free {:?} homes {:?} start {:#x}", out.free, out.homes, out.entry);
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
-    out.code = r.code_buffer; Ok((out, met))
+    out.code = r.code_buffer; Ok((Some(out), met))
 }
 /// Build the tables that translating needs. Takes several milliseconds the first time.
 pub fn warm() {
@@ -277,14 +297,18 @@ fn show() -> bool { static S: OnceLock<bool> = OnceLock::new(); *S.get_or_init(|
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
 pub fn side_entry(free: &[usize], homes: &[Home], live: u32, valid: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
-    let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: vec![], taken: 0, gp: vec![], log: (vec![], false, false), soft: false, recs: vec![], drop: vec![], asked: false, early: None };
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: vec![], taken: 0, gp: vec![], log: (vec![], false, false), soft: false, loose: false, recs: vec![], drop: vec![], asked: false, early: None };
     for r in free { g.st(gs(SPILL + 32 * *r as i64), y(*r))? } g.guard(live | valid, Some(free))?; for h in homes { g.ld(y(h.reg as usize), gs(h.slot))? } g.a.jmp(target)?; g.a.assemble(at)
 }
 
 impl Gen<'_> {
     /// Emit an original instruction. Its old address is dropped, or the block encoder would redirect references to places in this function
     /// (a `lea` of a label, a recursive call) into the middle of the translation.
-    fn same(&mut self, i: &Instruction) -> E { let mut i = *i; i.set_ip(0); self.a.add_instruction(i) }
+    fn same(&mut self, i: &Instruction) -> E {
+        // Constants in generated code may be replaced later (HotSpot keeps object addresses there): read them where they are.
+        if self.loose { let r = i.op0_register(); let n = i.next_ip(); let v = match i.code() { Code::Mov_r64_imm64 => Some((Code::Mov_r64_rm64, 8)), Code::Mov_r32_imm32 => Some((Code::Mov_r32_rm32, 4)), Code::Mov_rm64_imm32 if i.op0_kind() == OpKind::Register => Some((Code::Movsxd_r64_rm32, 4)), _ => None }; if let Some((c, b)) = v { let i = Instruction::with2(c, r, rip(n - b))?; return self.a.add_instruction(i) } }
+        let mut i = *i; i.set_ip(0); self.a.add_instruction(i)
+    }
     /// Emit one instruction. It is encoded once on trial, so that a combination of operands that does not exist is found here, where the
     /// lowering can still be given up, and not when the whole function is assembled.
     fn i(&mut self, i: Result<Instruction, IcedError>) -> E { let i = i?; if !opt::encodable(&i, self.pool.base) { return Err(CodeAssembler::new(0).err().unwrap()) } self.a.add_instruction(i) }
@@ -752,7 +776,8 @@ impl Gen<'_> {
     fn compare(&mut self, i: &Instruction, vl: usize, halves: usize) -> Result<bool, IcedError> {
         use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let fp = matches!(m, Vcmpps | Vcmppd); let es: usize = match nm.as_bytes()[nm.len() - 1] { b'b' => 1, b'w' => 2, b'd' if m != Vcmppd => 4, b's' => 4, _ => 8 };
         // A masked load must not fault on elements that are masked off. This one may; the supervisor then rewinds (see `Back`) and redoes it in software.
-        let t = if fp { self.take_early(i, 5, None)? } else { self.take(i, 4)? }; let join = halves == 2 && es < 8; let bits_in = x(self.take(i, 1)?[0].number()); let g0 = self.gpr(i)?; let g1 = if halves == 2 && !join { self.gpr(i)? } else { g0 }; let (e0, e1) = (g0.full_register32(), g1.full_register32());
+        // General registers are borrowed before the first load: if that faults, they must have been saved.
+        let join = halves == 2 && es < 8; let g0 = self.gpr(i)?; let g1 = if halves == 2 && !join { self.gpr(i)? } else { g0 }; let bits_in = x(self.take(i, 1)?[0].number()); let t = if fp { self.take_early(i, 5, None)? } else { self.take(i, 4)? }; let (e0, e1) = (g0.full_register32(), g1.full_register32());
         use Code::*; let eq = [VEX_Vpcmpeqb_ymm_ymm_ymmm256, VEX_Vpcmpeqw_ymm_ymm_ymmm256, VEX_Vpcmpeqd_ymm_ymm_ymmm256, VEX_Vpcmpeqq_ymm_ymm_ymmm256][es.trailing_zeros() as usize]; let gt = [VEX_Vpcmpgtb_ymm_ymm_ymmm256, VEX_Vpcmpgtw_ymm_ymm_ymmm256, VEX_Vpcmpgtd_ymm_ymm_ymmm256, VEX_Vpcmpgtq_ymm_ymm_ymmm256][es.trailing_zeros() as usize];
         // predicate 0 eq 1 lt 2 le 3 false 4 ne 5 ge 6 gt 7 true; `test` compares a&b with zero
         let test = nm.starts_with("Vptest"); let uns = nm.starts_with("Vpcmpu"); let p = if nm.starts_with("Vpcmpeq") { 0 } else if nm.starts_with("Vpcmpgt") { 6 } else if nm.starts_with("Vptestm") { 4 } else if nm.starts_with("Vptestnm") { 0 } else { i.immediate8() & 7 }; let bits = (vl / es) as u32; let mut inv = false;

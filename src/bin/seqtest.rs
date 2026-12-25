@@ -14,6 +14,7 @@
 //!
 //! The state includes the exception flags in MXCSR. An instruction that faults on memory leaves them as they were: page faults are precise,
 //! so nothing of the abandoned attempt may show, neither when the fault is delivered nor after the instruction has been repeated.
+//! (hwtest with HWTEST_FAULTS=1 counts the forms for which a real CPU does otherwise.)
 //!
 //! Two things untranslated code can do are invisible to the translator by design: a VEX write that leaves the lower half as it was,
 //! and an SSE write that changes it under a non-zero upper half. The reference skips such instructions (on both sides) and counts them.
@@ -205,16 +206,21 @@ fn strays(c: &Cpu, i: &Instruction) -> bool {
     own(a)
 }
 
+/// Where translated code goes on after a call: at a jump that takes the place of the instruction the call returns to.
+fn landings(p: &Program) -> std::collections::HashSet<u64> {
+    p.f.iter().enumerate().filter(|f| f.1.xlate).flat_map(|(n, f)| { let ins: Vec<Instruction> = f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect(); xlate::returns(&ins, &xlate::Room::new(&ins)).into_iter().map(|j| ins[j].next_ip()).collect::<Vec<_>>() }).collect()
+}
+
 /// Step the whole program. `None` if it is not a sensible one: endless, jumps into nowhere, or reads stack that holds nothing defined.
 fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16]) -> Option<Trace> {
     set_ram(m); let mut t = Trace { steps: vec![], rams: vec![Box::new(*m)], stop: Stop::End, skipped: 0 }; let mut known = vec![false; 4096]; let top = (c.gpr[4] - STACK) as usize; known[top..].fill(true);
-    let mut unit: Option<usize> = None; let mut before = false; let mut callers: Vec<(Option<usize>, u64)> = vec![]; // whose translation is running
+    let mut unit: Option<usize> = None; let mut before = false; let mut callers: Vec<u64> = vec![]; let lands = landings(p); // whose translation is running
     loop {
         let mut q = [0u64; 8]; for a in 0..512 { if known[a * 8..a * 8 + 8].iter().all(|k| *k) { q[a / 64] |= 1 << (a % 64) } } t.steps.push(Step { c: c.clone(), ram: t.rams.len() - 1, skip: false, known: q, tr: false, exits: false }); if c.rip == END { t.steps.last_mut().unwrap().exits = before; return if c.gpr[4] == STACK + top as u64 + 8 { Some(t) } else { None } } if t.steps.len() > 700 { return None }
         let (n, k) = p.at(c.rip)?; let x = &p.f[n].ins[k];
-        // Which of the two runs it: translated code is entered at a patched first instruction or at any AVX-512 instruction.
-        let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry; if !listed || unit != Some(n) { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && needs_avx512(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
-        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => { callers.push((unit, x.i.next_ip())); unit = None } FlowControl::Return => { let (u, to) = callers.pop().unwrap_or((None, END)); if peek(c.gpr[4]) != Some(to) { return None } unit = u; before |= unit.is_some() } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
+        // Which of the two runs it: calls are executed where they are; translated code is entered at a patched first instruction or at any AVX-512 instruction.
+        let listed = p.listed((n, k)); let patched = p.f[n].patched && k == p.f[n].entry || listed && lands.contains(&c.rip); let call = matches!(x.i.flow_control(), FlowControl::Call | FlowControl::IndirectCall); if !listed || unit != Some(n) || call { unit = None } if unit.is_none() { let e = before && !patched; if patched || listed && needs_avx512(x.i.code()) { unit = Some(n) } t.steps.last_mut().unwrap().exits = e } t.steps.last_mut().unwrap().tr = unit.is_some(); before = unit.is_some();
+        match x.i.flow_control() { FlowControl::Call | FlowControl::IndirectCall => callers.push(x.i.next_ip()), FlowControl::Return => { let to = callers.pop().unwrap_or(END); if peek(c.gpr[4]) != Some(to) { return None } unit = None } FlowControl::IndirectBranch => unit = None, _ => {} } let i = &x.i; let sp = c.gpr[4]; if !(STACK + 600..STACK + PAGE - 8).contains(&sp) { return None }
         if i.memory_base() == Register::RSP && i.op0_kind() != OpKind::Memory { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
         if strays(&c, i) { return None }
@@ -240,7 +246,8 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
 
 // ---- the translated run ----
 struct Side { code: u64 }
-struct Unit { t: xlate::Translation, side: HashMap<u64, Side> }
+struct Unit { t: xlate::Translation, side: HashMap<u64, Side>, /// from the place a call returns to, to its translation
+    land: HashMap<u64, u64> }
 #[derive(Clone, Debug, PartialEq)]
 enum Verdict { Good, Skip, /// class of the failure, and what differed
     Bad(&'static str, String) }
@@ -261,7 +268,7 @@ impl Run<'_> {
     /// does so only for some operands: then it is the first in which the state agrees.
     fn asked(&self, c: &Cpu, ip: u64) -> Option<usize> {
         let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?; let k = self.p.at(ip)?;
-        if self.p.f[k.0].ins[k.1].i.mnemonic() != Mnemonic::Vscalefps || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
+        if !matches!(self.p.f[k.0].ins[k.1].i.mnemonic(), Mnemonic::Vscalefps | Mnemonic::Vcvttss2usi | Mnemonic::Vcvttsd2usi | Mnemonic::Vcvtss2usi | Mnemonic::Vcvtsd2usi) || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
     }
     fn hit(&mut self, k: &'static str) { *self.cov.n.entry(k).or_default() += 1 }
     /// The first difference between the state `c` (complete) plus memory and the reference before step `s`.
@@ -282,11 +289,12 @@ impl Run<'_> {
             if !lockstep { // control has just left translated code: find the step where the reference does the same
                 let s = (self.floor..self.t.steps.len()).find(|s| self.t.steps[*s].exits).filter(|s| self.t.steps[*s].c.rip == ip);
                 let Some(s) = s else { return Verdict::Bad("control", format!("translated code went to {ip:x}, where the reference does not leave it")) }; self.cur = s; lockstep = true; let mut v = c.clone(); load(&mut v, true);
-                self.hit(match p.at(self.t.steps[s - 1].c.rip).map(|k| p.f[k.0].ins[k.1].i.flow_control()) { Some(FlowControl::Return) => "exit by return", Some(FlowControl::Call | FlowControl::IndirectCall) => "exit by call", Some(FlowControl::IndirectBranch) => "exit by indirect jump", _ if p.at(ip).is_some_and(|q| q.1 == p.f[q.0].entry) => "exit by tail call", _ => "exit by jump or fall-through" }); if let Some(d) = self.diff(&v, s, true) { return Verdict::Bad("state on leaving", format!("arriving at {ip:x} (step {s}): {d}")) }
+                self.hit(match p.at(self.t.steps[s - 1].c.rip).map(|k| p.f[k.0].ins[k.1].i.flow_control()) { Some(FlowControl::Return) => "exit by return", Some(FlowControl::Call | FlowControl::IndirectCall) => "exit by call", Some(FlowControl::IndirectBranch) => "exit by indirect jump", _ if p.at(ip).is_some_and(|q| matches!(p.f[q.0].ins[q.1].i.flow_control(), FlowControl::Call | FlowControl::IndirectCall)) => "exit by call", _ if p.at(ip).is_some_and(|q| q.1 == p.f[q.0].entry) => "exit by tail call", _ => "exit by jump or fall-through" }); if let Some(d) = self.diff(&v, s, true) { return Verdict::Bad("state on leaving", format!("arriving at {ip:x} (step {s}): {d}")) }
             }
             if self.t.steps[self.cur].c.rip != ip { return Verdict::Bad("test", format!("lost step at {ip:x}")) } if ip == END { return if matches!(self.t.stop, Stop::End) { Verdict::Good } else { Verdict::Bad("control", "ended without the expected fault".into()) } }
             let (n, k) = p.at(ip).unwrap(); let f = &p.f[n]; let x = &f.ins[k]; let last = self.cur + 1 == self.t.steps.len(); let mut to = None;
-            if f.patched && k == f.entry { to = Some(self.u[n].as_ref().unwrap().t.entry); self.hit("enter function") }
+            if let Some(a) = self.u[n].as_ref().and_then(|u| u.land.get(&ip)) { to = Some(*a); self.hit("enter where a call returns") }
+            else if f.patched && k == f.entry { to = Some(self.u[n].as_ref().unwrap().t.entry); self.hit("enter function") }
             else if needs_avx512(x.i.code()) {
                 let u = self.u[n].as_ref();
                 if let Some(s) = u.filter(|_| p.listed((n, k))).and_then(|u| u.side.get(&ip)) { to = Some(s.code); self.hit("enter through side entry") }
@@ -340,6 +348,8 @@ impl Run<'_> {
             load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
+            // Seen on an Intel Xeon 6975P: the VEX form of vcvtps2ph, run by the CPU itself, sets its flags even if the store then faults.
+            if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) { if let Some(s) = steps.last() { c.mxcsr = c.mxcsr & !0x3f | self.t.steps[*s].c.mxcsr & 0x3f } }
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
             if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
@@ -359,7 +369,7 @@ fn run(p: &Program, cov: &mut Cover) -> Verdict {
         let t = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| xlate::translate(&ins, f.ins[f.entry].i.ip(), end, &mut pool, |_| p.soft > 0))) { Ok(Ok(t)) => t, Ok(Err(_)) => { *cov.n.entry("programs with a function the translator refuses").or_default() += 1; return Verdict::Skip } Err(_) => return Verdict::Bad("translator panic", "see above".into()) };
         let put = |at: u64, b: &[u8]| { assert!(at + b.len() as u64 <= JIT + JIT_SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) } }; put(end, &t.code); image.resize((end - JIT) as usize, 0); image.extend(&t.code); let mut d = Decoder::with_ip(64, &t.code, end, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.code() == Code::Ud2 { break } if needs_avx512(i.code()) { put(i.ip(), &[0x0f, 0x0b]) } } end += (t.code.len() as u64 + 63) & !63;
         let mut side = HashMap::new(); if p.side { for i in ins.iter().filter(|i| i.len() >= 5 && needs_avx512(i.code())) { let ip = i.ip(); if Rng::new(p.init, ip).one_in(4) { continue } let Ok(s) = xlate::side_entry(&t.free, &t.homes, t.live[&ip], t.valid.get(&ip).copied().unwrap_or(0), t.map[&ip], end, &mut pool) else { return Verdict::Bad("translator error", "side entry".into()) }; put(end, &s); side.insert(ip, Side { code: end }); end += (s.len() as u64 + 63) & !63; } }
-        if f.patched { let at = f.ins[f.entry].i.ip(); let mut j = vec![0xe9]; j.extend(((t.entry.wrapping_sub(at + 5)) as u32).to_le_bytes()); patch.push((at, j)) } for (a, b) in &t.back { back.insert(*a, b.clone()); } u.push(Some(Unit { t, side }));
+        if f.patched { let at = f.ins[f.entry].i.ip(); let mut j = vec![0xe9]; j.extend(((t.entry.wrapping_sub(at + 5)) as u32).to_le_bytes()); patch.push((at, j)) } for (r, to) in &t.returns { let mut j = vec![0xe9]; j.extend(((to.wrapping_sub(r + 5)) as u32).to_le_bytes()); patch.push((*r, j)) } for (a, b) in &t.back { back.insert(*a, b.clone()); } let land = t.returns.iter().copied().collect(); u.push(Some(Unit { t, side, land }));
     }
     if pool.bytes.len() > Pool::SIZE { return Verdict::Bad("translator error", "constant pool overflow".into()) }
     unsafe { std::ptr::copy_nonoverlapping(pool.bytes.as_ptr(), JIT as *mut u8, pool.bytes.len()); for (a, j) in &patch { std::ptr::copy_nonoverlapping(j.as_ptr(), *a as *mut u8, j.len()) } std::ptr::copy_nonoverlapping(a.as_ptr(), AREA as *mut u8, a.len());
@@ -514,7 +524,7 @@ impl Draft {
         for (n, f) in self.f.iter().enumerate() {
             let mut code = vec![]; for (o, l) in f.0.iter().zip(&lens[n]) { let ip = ORIG + n as u64 * SLOT + code.len() as u64; let t = match o.to { Some(To::Op(id)) => find(n, id), Some(To::Func(k)) => *entry.get(k)?, Some(To::End) => END, None => 0 }; let b = enc(&aim(o, t), ip)?; if b.len() as u64 != *l { return None } code.extend(b) }
             let pos = |id: u32| f.0.iter().position(|o| o.id == id); let hole = match (pos(f.3 .0), pos(f.3 .1)) { (Some(a), Some(b)) if b > a && a > 0 => (a, b - a), _ => (0, 0) }; let e = pos(f.4).unwrap_or(0); let e = if (hole.0..hole.0 + hole.1).contains(&e) { 0 } else { e };
-            let mut q = func(n, code, f.1, f.2, hole, e)?; if q.patched { let b = q.base; let bad = q.code.len() < 5 || e != 0 || hole.1 > 0 || q.ins.iter().any(|x| (b + 1..b + 5).contains(&x.i.near_branch_target()) || x.i.is_ip_rel_memory_operand() && (b + 1..b + 5).contains(&x.i.ip_rel_memory_address())); if bad { q.patched = false } } if q.ins.len() != f.0.len() { return None } p.f.push(q);
+            let mut q = func(n, code, f.1, f.2, hole, e)?; if q.patched { let b = q.base; let bad = !xlate::Room::new(&q.ins.iter().map(|x| x.i).collect::<Vec<_>>()).fits(b) || q.code.len() < 5 || e != 0 || hole.1 > 0 || q.ins.iter().any(|x| (b + 1..b + 5).contains(&x.i.near_branch_target()) || x.i.is_ip_rel_memory_operand() && (b + 1..b + 5).contains(&x.i.ip_rel_memory_address())); if bad { q.patched = false } } if q.ins.len() != f.0.len() { return None } p.f.push(q);
         } Some(p)
     }
     /// Drop whatever can be dropped while the failure stays of the same class.

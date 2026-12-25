@@ -77,6 +77,14 @@ fn uses(f: &mut InstructionInfoFactory, i: &Instruction) -> Use {
     let mut u = Use::default(); if foreign(i) { return u }
     for r in f.info_options(i, iced_x86::InstructionInfoOptions::NO_MEMORY_USAGE).used_registers() { let g = r.register(); if !g.is_vector_register() { continue } let b = 1u64 << g.number(); match r.access() { OpAccess::Write => u.w |= b, OpAccess::Read => u.r |= b, OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => { u.r |= b; u.w |= b } OpAccess::CondRead => u.r |= b, _ => {} } } u
 }
+/// An instruction with what the pass keeps asking about it.
+#[derive(Clone, Copy)]
+struct Op { i: Instruction, u: Use, /// the vector register the first operand names, and whether its old value matters
+    t: Option<(usize, bool)>, faults: bool }
+impl Op {
+    fn new(f: &mut InstructionInfoFactory, i: Instruction, pool: (u64, u64)) -> Op { Op { i, u: uses(f, &i), t: target(f, &i), faults: faults(&i, pool) } }
+    fn swap(&mut self, f: &mut InstructionInfoFactory, a: usize, b: usize, which: impl Fn(u32) -> bool) { swap(&mut self.i, a, b, which); self.u = uses(f, &self.i); self.t = target(f, &self.i) }
+}
 /// Does this instruction access memory of the program? The area and the constants never fault.
 fn faults(i: &Instruction, pool: (u64, u64)) -> bool {
     if is_mark(i).is_some() || !i.op_kinds().any(|k| !matches!(k, OpKind::Register | OpKind::Immediate8 | OpKind::Immediate8_2nd | OpKind::Immediate16 | OpKind::Immediate32 | OpKind::Immediate64 | OpKind::Immediate8to16 | OpKind::Immediate8to32 | OpKind::Immediate8to64 | OpKind::Immediate32to64 | OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)) { return matches!(i.mnemonic(), iced_x86::Mnemonic::Pushfq | iced_x86::Mnemonic::Popfq) }
@@ -113,7 +121,9 @@ pub struct Input<'a> {
     pub low: &'a [usize], pub pool: (u64, u64),
 }
 
-struct Work { ops: Vec<Instruction>, straight: bool, /// nothing in it concerns this pass
+#[derive(Default)]
+struct Work { ops: Vec<Op>, straight: bool, /// scratch registers needed, registers of the program in use, and which of the wished-for slots it touches
+    asks: usize, real: u64, slots: u64, /// nothing in it concerns this pass
     plain: bool }
 
 pub fn run(inp: Input) -> Result<Output, iced_x86::IcedError> {
@@ -123,30 +133,36 @@ pub fn run(inp: Input) -> Result<Output, iced_x86::IcedError> {
     let straight = |ops: &[Instruction]| ops.iter().enumerate().all(|(k, i)| (k == 0 || i.ip() == 0) && is_mark(i).is_none() && (i.flow_control() == FlowControl::Next || k + 1 == ops.len()));
     let plain: Vec<bool> = bounds.iter().map(|(a, b, _)| code[*a..*b].iter().all(|i| is_mark(i).is_none() && slot_of(i).is_none() && uses(&mut f, i).r >> VIRTUAL == 0 && uses(&mut f, i).w >> VIRTUAL == 0)).collect();
     // What each slot would gain from a register, against what loading and storing it around calls would cost.
-    let freq = |d: u32| 8f64.powi(d.min(4) as i32); let (mut gain, mut sync): (BTreeMap<i64, f64>, f64) = (BTreeMap::new(), 0.0);
-    for (a, b, d) in &bounds { let mut inside = *a != 0; for i in &code[*a..*b] { match is_mark(i) { Some(mark::LOAD | mark::BACK | mark::CLEARED) => { inside = true; sync += 2.0 * freq(*d) } Some(mark::LEAVE | mark::OUT | mark::CLEARING) => { inside = false; sync += 2.0 * freq(*d) } _ => {} } if inside { if let Some((s, _)) = slot_of(i) { *gain.entry(s).or_default() += 2.0 * freq(*d) } } } }
+    let freq = |d: u32| 8f64.powi(d.min(4) as i32); let (mut gain, mut sync): (BTreeMap<i64, f64>, f64) = (BTreeMap::new(), 0.0); let mut written = std::collections::HashSet::new();
+    for (a, b, d) in &bounds { let mut inside = *a != 0; for i in &code[*a..*b] { match is_mark(i) { Some(mark::LOAD | mark::BACK | mark::CLEARED) => { inside = true; sync += 2.0 * freq(*d) } Some(mark::LEAVE | mark::OUT | mark::CLEARING) => { inside = false; sync += 2.0 * freq(*d) } _ => {} } if inside { if let Some((s, _)) = slot_of(i) { *gain.entry(s).or_default() += 2.0 * freq(*d); if stores(i) { written.insert(s); } } } } }
     let mut wish: Vec<(i64, f64)> = gain.into_iter().filter(|g| g.1 > sync).collect(); wish.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut count = wish.len().min(low.len().saturating_sub(1));
+    let mut count = wish.len().min(low.len().saturating_sub(1)); let rank: HashMap<i64, usize> = wish.iter().take(count).enumerate().map(|(k, w)| (w.0, k)).collect(); let mut work: Vec<Work> = vec![]; let mut before = count;
     loop {
-        // Homes take the last of the unused registers, scratch values the first.
-        let mut homes: Vec<Home> = wish[..count].iter().enumerate().map(|(k, (s, _))| Home { reg: low[low.len() - 1 - k] as u8, slot: *s, written: false }).collect(); let temps = &low[..low.len() - count];
-        let mut work = vec![]; let mut need = 0;
-        for (p, (a, b, d)) in bounds.iter().enumerate() { let ops = &code[*a..*b]; if plain[p] { work.push(Work { ops: ops.to_vec(), straight: true, plain: true }); continue } let st = straight(ops); let mut ops = house(ops, &mut homes, at, *a != 0); if st { tidy(&mut ops, &mut f, pool) } let asks = demand(&ops, st, &mut f); if *d > 0 { need = need.max(asks) }
+        // Homes take the last of the unused registers, scratch values the first. With fewer homes, only code that used the lost ones changes.
+        let homes: Vec<Home> = wish[..count].iter().enumerate().map(|(k, (s, _))| Home { reg: low[low.len() - 1 - k] as u8, slot: *s, written: written.contains(s) }).collect(); let temps = &low[..low.len() - count]; let lost = if before == count { 0 } else { (1u64 << before) - (1u64 << count) }; let first = work.is_empty();
+        for (p, (a, b, _)) in bounds.iter().enumerate() {
+            if !first && work[p].slots & lost == 0 { continue } let ops = &code[*a..*b]; let w = if plain[p] { Work { ops: ops.iter().map(|i| Op { i: *i, u: Use::default(), t: None, faults: false }).collect(), straight: true, plain: true, ..Default::default() } } else {
+                let slots = ops.iter().filter_map(slot_of).filter_map(|s| rank.get(&s.0)).fold(0u64, |a, k| a | 1 << k); let st = straight(ops); let mut ops: Vec<Op> = house(ops, &homes, at, *a != 0).into_iter().map(|i| Op::new(&mut f, i, pool)).collect(); if st { tidy(&mut ops, &mut f, pool) }
+                let asks = demand(&ops, st, &mut f); let real = ops.iter().fold(0, |a, o| a | o.u.r | o.u.w); Work { ops, straight: st, plain: false, asks, real, slots } };
+            if first { work.push(w) } else { work[p] = w }
+        }
+        let mut need = 0; for (w, (_, _, d)) in work.iter().zip(&bounds) { if *d > 0 { need = need.max(w.asks) }
             // Outside loops an instruction may borrow registers, but there must be enough that it does not use itself.
-            if asks > temps.len() && count > 0 { let mut real = 0u64; for i in &ops { let u = uses(&mut f, i); real |= u.r | u.w } let spare = (0..16usize).filter(|r| real >> r & 1 == 0 && !temps.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).count(); if asks > temps.len() + spare { need = need.max(asks - spare) } }
-            work.push(Work { ops, straight: st, plain: false }) }
-        if count > 0 && need > temps.len() { count -= (need - temps.len()).min(count); continue }
+            if w.asks > temps.len() && count > 0 { let spare = (0..16usize).filter(|r| w.real >> r & 1 == 0 && !temps.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).count(); if w.asks > temps.len() + spare { need = need.max(w.asks - spare) } } }
+        if count > 0 && need > temps.len() { before = count; count -= (need - temps.len()).min(count); continue }
         return finish(work, homes, temps, starts, &mut f, code[data..].to_vec());
     }
 }
+/// Does it write to its memory operand?
+fn stores(i: &Instruction) -> bool { i.op0_kind() == OpKind::Memory && !matches!(i.mnemonic(), iced_x86::Mnemonic::Cmp | iced_x86::Mnemonic::Test) }
 
 /// Send accesses to slots that have a home to that register.
-fn house(ops: &[Instruction], homes: &mut [Home], at: u64, mut inside: bool) -> Vec<Instruction> {
+fn house(ops: &[Instruction], homes: &[Home], at: u64, mut inside: bool) -> Vec<Instruction> {
     let mut o = Vec::with_capacity(ops.len() + 4);
     for i in ops {
         match is_mark(i) { Some(mark::LOAD | mark::BACK | mark::CLEARED) => inside = true, Some(mark::LEAVE | mark::OUT | mark::CLEARING) => inside = false, _ => {} }
         let h = if inside { slot_of(i).and_then(|(s, exact)| homes.iter().position(|h| h.slot == s).map(|k| (k, exact))) } else { None }; let Some((k, exact)) = h else { o.push(*i); continue };
-        let write = i.op0_kind() == OpKind::Memory && !matches!(i.mnemonic(), iced_x86::Mnemonic::Cmp | iced_x86::Mnemonic::Test); homes[k].written |= write; let (r, s) = (homes[k].reg as usize, homes[k].slot);
+        let write = stores(i); let (r, s) = (homes[k].reg as usize, homes[k].slot);
         if let Some(mut x) = if exact { to_register(i, r, at) } else { None } { x.set_ip(i.ip()); o.push(x); continue }
         let mut a = st(s, r); a.set_ip(i.ip()); let mut b = *i; b.set_ip(0); o.push(a); o.push(b); if write { o.push(ld(r, s)) }
     }
@@ -160,67 +176,67 @@ fn target(f: &mut InstructionInfoFactory, i: &Instruction) -> Option<(usize, boo
     if foreign(i) || i.op_count() == 0 || i.op0_kind() != OpKind::Register || !i.op0_register().is_vector_register() { return None } match f.info_options(i, iced_x86::InstructionInfoOptions::NO_MEMORY_USAGE | iced_x86::InstructionInfoOptions::NO_REGISTER_USAGE).op0_access() { OpAccess::Write => Some((i.op0_register().number(), false)), OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => Some((i.op0_register().number(), true)), _ => None }
 }
 /// Is scratch register `v` read in `ops` before it is written again?
-fn wanted(f: &mut InstructionInfoFactory, ops: &[Instruction], v: usize) -> bool { for i in ops { let u = uses(f, i); if u.r >> v & 1 != 0 { return true } if u.w >> v & 1 != 0 { return false } } false }
+fn wanted(ops: &[Op], v: usize) -> bool { for o in ops { if o.u.r >> v & 1 != 0 { return true } if o.u.w >> v & 1 != 0 { return false } } false }
 
 /// Remove copies from straight-line code. Scratch registers are dead at its end.
-fn tidy(ops: &mut Vec<Instruction>, f: &mut InstructionInfoFactory, pool: (u64, u64)) {
+fn tidy(ops: &mut Vec<Op>, f: &mut InstructionInfoFactory, pool: (u64, u64)) {
     for _ in 0..4 { let mut changed = false;
         // t = s; ... t ...   becomes   ... s ...
         let mut k = 0; 'next: while k < ops.len() {
-            let Some((v, s)) = copy(&ops[k]).filter(|c| c.0 >= VIRTUAL && ops[k].ip() == 0) else { k += 1; continue }; if v == s { ops.remove(k); changed = true; continue }
+            let Some((v, s)) = copy(&ops[k].i).filter(|c| c.0 >= VIRTUAL && ops[k].i.ip() == 0) else { k += 1; continue }; if v == s { ops.remove(k); changed = true; continue }
             let mut end = ops.len(); let mut dead = false; // `dead`: s no longer holds the value
-            for l in k + 1..ops.len() { let u = uses(f, &ops[l]); let t = target(f, &ops[l]); if u.r >> v & 1 != 0 { if dead || t == Some((v, true)) { k += 1; continue 'next } if u.w >> v & 1 != 0 && t != Some((v, false)) { k += 1; continue 'next } } if u.w >> v & 1 != 0 { end = l + 1; break } if u.w >> s & 1 != 0 { dead = true } }
-            for l in k + 1..end { let first = matches!(target(f, &ops[l]), Some((r, _)) if r == v); swap(&mut ops[l], v, s, |n| n > 0 || !first) } ops.remove(k); changed = true;
+            for l in k + 1..ops.len() { let u = ops[l].u; let t = ops[l].t; if u.r >> v & 1 != 0 { if dead || t == Some((v, true)) { k += 1; continue 'next } if u.w >> v & 1 != 0 && t != Some((v, false)) { k += 1; continue 'next } } if u.w >> v & 1 != 0 { end = l + 1; break } if u.w >> s & 1 != 0 { dead = true } }
+            for l in k + 1..end { let first = matches!(ops[l].t, Some((r, _)) if r == v); ops[l].swap(f, v, s, |n| n > 0 || !first) } ops.remove(k); changed = true;
         }
         // t = ...; d = t   becomes   d = ...
         let mut k = 0; 'then: while k < ops.len() {
-            let Some((d, v)) = copy(&ops[k]).filter(|c| c.0 < VIRTUAL && c.1 >= VIRTUAL && ops[k].ip() == 0) else { k += 1; continue }; if wanted(f, &ops[k + 1..], v) { k += 1; continue }
-            let mut s = None; for l in (0..k).rev() { let u = uses(f, &ops[l]); let t = target(f, &ops[l]); let begins = t == Some((v, false)); if u.w >> d & 1 != 0 || (u.r >> d & 1 != 0 && !begins) { k += 1; continue 'then } if begins { s = Some(l); break } if u.w >> v & 1 != 0 && t != Some((v, true)) { k += 1; continue 'then } }
+            let Some((d, v)) = copy(&ops[k].i).filter(|c| c.0 < VIRTUAL && c.1 >= VIRTUAL && ops[k].i.ip() == 0) else { k += 1; continue }; if wanted(&ops[k + 1..], v) { k += 1; continue }
+            let mut s = None; for l in (0..k).rev() { let u = ops[l].u; let t = ops[l].t; let begins = t == Some((v, false)); if u.w >> d & 1 != 0 || (u.r >> d & 1 != 0 && !begins) { k += 1; continue 'then } if begins { s = Some(l); break } if u.w >> v & 1 != 0 && t != Some((v, true)) { k += 1; continue 'then } }
             let Some(s) = s else { k += 1; continue };
             // From the moment d changes, nothing may fault any more: the original instruction could not be repeated.
-            let same = copy(&ops[s]) == Some((v, d)); let c = if same { (s + 1..k).find(|l| target(f, &ops[*l]) == Some((v, true))).unwrap_or(k) } else { s }; if (c + 1..k).any(|l| faults(&ops[l], pool)) { k += 1; continue }
+            let same = copy(&ops[s].i) == Some((v, d)); let c = if same { (s + 1..k).find(|l| ops[*l].t == Some((v, true))).unwrap_or(k) } else { s }; if (c + 1..k).any(|l| ops[l].faults) { k += 1; continue }
             // `t = t ^ t` does not read t, so there all of its operands are renamed.
-            for l in s..k { let old = l == s && uses(f, &ops[l]).r >> v & 1 != 0; swap(&mut ops[l], v, d, |n| !old || n == 0) } if ops[s].ip() != 0 && same { k += 1; ops[k - 1] = mv(d, d); changed = true; continue } ops.remove(k); if same { ops.remove(s); } changed = true;
+            for l in s..k { let old = l == s && ops[l].u.r >> v & 1 != 0; ops[l].swap(f, v, d, |n| !old || n == 0) } if ops[s].i.ip() != 0 && same { k += 1; ops[k - 1] = Op::new(f, mv(d, d), pool); changed = true; continue } ops.remove(k); if same { ops.remove(s); } changed = true;
         }
         // results nobody uses
-        let mut k = 0; while k < ops.len() { if ops[k].ip() == 0 { if let Some((v, _)) = target(f, &ops[k]) { let u = uses(f, &ops[k]); if v >= VIRTUAL && u.w == 1 << v && !faults(&ops[k], pool) && !wanted(f, &ops[k + 1..], v) { ops.remove(k); changed = true; continue } } } k += 1 }
+        let mut k = 0; while k < ops.len() { if ops[k].i.ip() == 0 { if let Some((v, _)) = ops[k].t { let u = ops[k].u; if v >= VIRTUAL && u.w == 1 << v && !ops[k].faults && !wanted(&ops[k + 1..], v) { ops.remove(k); changed = true; continue } } } k += 1 }
         if !changed { break }
     }
 }
 
 /// How many scratch registers are needed at once.
-fn demand(ops: &[Instruction], straight: bool, f: &mut InstructionInfoFactory) -> usize {
-    if !straight { let mut all = 0u64; for i in ops { let u = uses(f, i); all |= u.r | u.w } return (all >> VIRTUAL).count_ones() as usize }
-    let mut most = 0; let mut o = ops.to_vec(); assign(&mut o, f, &(100..140).collect::<Vec<_>>(), &mut most, true); most
+fn demand(ops: &[Op], straight: bool, f: &mut InstructionInfoFactory) -> usize {
+    if !straight { let mut all = 0u64; for o in ops { all |= o.u.r | o.u.w } return (all >> VIRTUAL).count_ones() as usize }
+    static FAKE: [usize; 40] = [0; 40]; let mut most = 0; let mut o = ops.to_vec(); assign(&mut o, f, &FAKE, &mut most, true); most
 }
 
 /// Give scratch registers real numbers, in order of `regs`. With `count`, only find out how many are used.
-fn assign(ops: &mut [Instruction], f: &mut InstructionInfoFactory, regs: &[usize], used: &mut usize, count: bool) {
-    let mut map: HashMap<usize, usize> = HashMap::new(); let mut idle: Vec<bool> = vec![true; regs.len()];
-    let mut take = |idle: &mut Vec<bool>| -> usize { let k = idle.iter().position(|x| *x).expect("scratch registers"); idle[k] = false; *used = (*used).max(k + 1); k };
+fn assign(ops: &mut [Op], f: &mut InstructionInfoFactory, regs: &[usize], used: &mut usize, count: bool) {
+    let _ = f; const NONE: u8 = 255; let mut map = [NONE; 64]; let mut idle = if regs.len() >= 64 { !0u64 } else { (1u64 << regs.len()) - 1 };
+    let mut take = |idle: &mut u64| -> u8 { let k = idle.trailing_zeros(); assert!(k < 64, "scratch registers"); *idle &= !(1 << k); *used = (*used).max(k as usize + 1); k as u8 };
     for l in 0..ops.len() {
-        let u = uses(f, &ops[l]); let t = target(f, &ops[l]).filter(|t| t.0 >= VIRTUAL); let spread = ops[l].memory_index().is_vector_register(); let mut done = vec![];
-        for v in VIRTUAL..64 { if u.r >> v & 1 == 0 && !(u.w >> v & 1 != 0 && t != Some((v, false))) { continue } let k = *map.entry(v).or_insert_with(|| take(&mut idle)); done.push((v, k)) }
-        let over = t.filter(|t| !t.1).map(|t| t.0); let mut out = ops[l]; if !count { for (v, k) in &done { swap(&mut out, *v, regs[*k], |n| n > 0 || over != Some(*v)) } }
-        let mut after = vec![]; for (v, k) in &done { if over == Some(*v) || !wanted(f, &ops[l + 1..], *v) { map.remove(v); if spread { after.push(*k) } else { idle[*k] = true } } }
-        if let Some(v) = over { if let Some(k) = map.remove(&v) { idle[k] = true } let k = take(&mut idle); if !count { // op0 only: the reads have been renamed already
-                let r = out.op0_register(); out.set_op0_register(if r.is_xmm() { Register::XMM0 } else { Register::YMM0 } + regs[k] as u32); swap(&mut out, v, regs[k], |_| true) } if wanted(f, &ops[l + 1..], v) { map.insert(v, k); } else { idle[k] = true } }
-        for k in after { idle[k] = true } if !count { ops[l] = out }
+        let u = ops[l].u; let t = ops[l].t.filter(|t| t.0 >= VIRTUAL); let over = t.filter(|t| !t.1).map(|t| t.0); let mut here = (u.r | u.w) >> VIRTUAL << VIRTUAL; if here == 0 { continue } if let Some(v) = over { if u.r >> v & 1 == 0 { here &= !(1 << v) } }
+        let spread = ops[l].i.memory_index().is_vector_register(); let mut after = 0u64; let mut out = ops[l].i;
+        while here != 0 { let v = here.trailing_zeros() as usize; here &= here - 1; if map[v] == NONE { map[v] = take(&mut idle) } let k = map[v]; if !count { swap(&mut out, v, regs[k as usize], |n| n > 0 || over != Some(v)) }
+            if over == Some(v) || !wanted(&ops[l + 1..], v) { map[v] = NONE; if spread { after |= 1 << k } else { idle |= 1 << k } } }
+        if let Some(v) = over { if map[v] != NONE { idle |= 1 << map[v]; map[v] = NONE } let k = take(&mut idle); if !count { // op0 only: the reads have been renamed already
+                let r = out.op0_register(); out.set_op0_register(if r.is_xmm() { Register::XMM0 } else { Register::YMM0 } + regs[k as usize] as u32); swap(&mut out, v, regs[k as usize], |_| true) } if wanted(&ops[l + 1..], v) { map[v] = k } else { idle |= 1 << k } }
+        idle |= after; if !count { ops[l].i = out }
     }
 }
 
 fn finish(work: Vec<Work>, homes: Vec<Home>, temps: &[usize], starts: &[(usize, usize)], f: &mut InstructionInfoFactory, data: Vec<Instruction>) -> Result<Output, iced_x86::IcedError> {
     // First the registers, then the marks: which registers have to be saved is known only when all are assigned.
-    let mut most = 0; let mut pieces = vec![];
+    let mut most = 0; let mut pieces: Vec<(Vec<Instruction>, Vec<usize>)> = vec![];
     for w in work {
-        if w.plain { pieces.push((w.ops, vec![])); continue }
-        let mut ops = w.ops; let need = demand(&ops, w.straight, f); let mut regs: Vec<usize> = temps.to_vec(); let mut real = 0u64; for i in &ops { let u = uses(f, i); real |= u.r | u.w }
+        if w.plain { pieces.push((w.ops.into_iter().map(|o| o.i).collect(), vec![])); continue }
+        let (mut ops, need, real) = (w.ops, w.asks, w.real); let mut regs: Vec<usize> = temps.to_vec();
         let mut vec = vec![]; for r in (0..16usize).rev() { if regs.len() >= need { break } if real >> r & 1 == 0 && !temps.contains(&r) && !homes.iter().any(|h| h.reg as usize == r) { regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
         let mut used = 0; if w.straight { assign(&mut ops, f, &regs, &mut used, false) } else {
-            let mut all = 0u64; for i in &ops { let u = uses(f, i); all |= u.r | u.w } let vs: Vec<usize> = (VIRTUAL..64).filter(|v| all >> v & 1 != 0).collect(); used = vs.len();
+            let vs: Vec<usize> = (VIRTUAL..64).filter(|v| real >> v & 1 != 0).collect(); used = vs.len();
             // Settling upper halves compares registers that may be ours by now; their own values are in the area.
-            for i in &mut ops { if i.code() == Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256 && i.op2_kind() == OpKind::Register && regs[..used].contains(&i.op2_register().number()) { let o = SPILL + 32 * i.op2_register().number() as i64; let ip = i.ip(); *i = Instruction::with3(i.code(), i.op0_register(), i.op1_register(), gs(o))?; i.set_ip(ip) } for (k, v) in vs.iter().enumerate() { swap(i, *v, regs[k], |_| true) } } }
-        most = most.max(used.min(temps.len())); pieces.push((ops, vec));
+            for i in ops.iter_mut().map(|o| &mut o.i) { if i.code() == Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256 && i.op2_kind() == OpKind::Register && regs[..used].contains(&i.op2_register().number()) { let o = SPILL + 32 * i.op2_register().number() as i64; let ip = i.ip(); *i = Instruction::with3(i.code(), i.op0_register(), i.op1_register(), gs(o))?; i.set_ip(ip) } for (k, v) in vs.iter().enumerate() { swap(i, *v, regs[k], |_| true) } } }
+        most = most.max(used.min(temps.len())); pieces.push((ops.into_iter().map(|o| o.i).collect(), vec));
     }
     let mut free: Vec<usize> = temps[..most].to_vec(); free.extend(homes.iter().map(|h| h.reg as usize)); let mut out: Vec<Instruction> = vec![]; let mut segments: Vec<Segment> = vec![]; let last = pieces.len() - 1;
     for (p, (ops, vec)) in pieces.into_iter().enumerate() {
