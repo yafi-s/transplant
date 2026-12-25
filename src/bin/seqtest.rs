@@ -380,6 +380,9 @@ impl Run<'_> {
             if let Some((why, a)) = self.jumps.get(&ip).copied() { to = Some(a);
                 // Another legal way of saying the same: nothing in use up there.
                 if p.zero && !matches!(why, Why::Side) && self.t.steps[self.cur].c.z[..16].iter().all(|z| z[32..] == [0; 32]) { unsafe { std::ptr::write_bytes((AREA + area::V as u64) as *mut u8, 0, 16); std::ptr::write_bytes((AREA + area::UP as u64) as *mut u8, 0x5b, 512) } self.hit("function or return entered with empty upper halves") } self.hit(match why { Why::Entry if k != f.entry => "enter generated code in the middle", Why::Entry => "enter function", Why::Return => "enter where a call returns", Why::Side => "enter through side entry" });
+                if matches!(why, Why::Entry) && k != f.entry { // does one of the sixteen quadwords below rsp hold something the program has put there?
+                    let s = &self.t.steps[self.cur]; let top = (s.c.gpr[4] - STACK) as usize / 8; let used = |w: usize| s.known[w / 64] >> (w % 64) & 1 != 0; let (any, first) = ((top - 16..top).any(used), used(top - 1));
+                    if any { self.hit("enter generated code in the middle, red zone in use") } if first { self.hit("enter generated code in the middle, red zone in use right below rsp") } }
                 if p.loose && !matches!(why, Why::Side) && self.r.one_in(3) { if let Some(v) = self.rewritten(&c, n, ip, a) { return v } } }
             else if foreign(x.i.code()) {
                 let u = self.u[n].as_ref();
