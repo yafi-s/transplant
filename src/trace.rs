@@ -173,11 +173,12 @@ impl Tracer {
     }
     /// Wait until `t` reports something. A main thread whose process is ending, or which is in `execve`, cannot do that before the ends of the other
     /// threads have been collected: so take whatever comes and keep it for `run`.
-    /// If it is over, but others of its process are not, nothing will ever come.
+    /// If it is over, but others of its process are not, nothing will ever come. Most of these waits are for a single instruction. Going to sleep for that and
+    /// being woken costs several times what it takes, so look again and again at first.
     fn await_one(&mut self, t: i32) -> Option<i32> {
-        let first = self.th.get(&t).is_some_and(|x| x.pid == t) && self.th.values().filter(|x| x.pid == t).count() > 1; let mut n = 0u32;
-        loop { let mut st = 0; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread */ if over(t) { return None } continue }
-            if r == 0 { n += 1; if n % 64 == 0 && over(t) { return None } if n > 32 { std::thread::sleep(std::time::Duration::from_micros(20)) } else { std::thread::yield_now() } if STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } continue }
+        let first = self.th.get(&t).is_some_and(|x| x.pid == t) && self.th.values().filter(|x| x.pid == t).count() > 1; let mut n = 0u32; let t0 = std::time::Instant::now(); let mut eager = true;
+        loop { let mut st = 0; eager = eager && t0.elapsed().as_micros() < 150; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first || eager { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread */ if over(t) { return None } continue }
+            if r == 0 { n += 1; if n % 64 == 0 && over(t) { return None } if eager { std::thread::yield_now() } else { std::thread::sleep(std::time::Duration::from_micros(20)) } if STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } continue }
             if Error::last_os_error().raw_os_error() != Some(libc::EINTR) || STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } }
     }
     /// Let a stopped thread go on (by one instruction, or until something happens) and wait for the signal it stops with. Anything else is kept for `run`:
@@ -644,6 +645,7 @@ impl Tracer {
 
     /// Run until every traced process has exited.
     pub fn run(&mut self) -> Result<()> {
+        unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1) }; // short sleeps are to be short
         loop {
             if STOP.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()) } let mut st = 0; let tid = if !self.pending.is_empty() { let (t, s) = self.pending.remove(0); st = s; t } else if self.stats.profile.is_some() {
                 let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | libc::WNOHANG) }; if r == 0 { std::thread::sleep(std::time::Duration::from_micros(700)); self.sample(); continue } r
@@ -825,7 +827,7 @@ impl Tracer {
     /// A signal for the program, unless it is one of ours after all. Let the thread go on with it.
     fn deliver(&mut self, tid: i32, sig: i32) -> Result<()> {
         if sig == libc::SIGTRAP && self.verbose { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; eprintln!("transplant: a SIGTRAP of the program itself at {:#x}, code {}", r.rip, si.si_code) }
-        let mut s = self.raised(tid, sig)?; if s != 0 && self.closed(tid, s)? { s = 0 } if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid, s)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; } else { if self.verbose && matches!(s, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGABRT) { self.last_words(tid, s)? } if matches!(s, libc::SIGCHLD | libc::SIGURG | libc::SIGWINCH | libc::SIGCONT) || s != 0 && status(tid, "SigIgn:").is_some_and(|m| m >> (s - 1) & 1 != 0) { self.repeat(tid) } pt(libc::PTRACE_CONT, tid, 0, s as usize)?; }
+        let mut s = self.raised(tid, sig)?; if s != 0 && self.closed(tid, s)? { s = 0 } if s != 0 && self.handled(tid, s) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize)?; self.set_aside(tid, s)?; /* which may have let the thread run and stop again: the signal is still this one */ pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize)?; self.th.get_mut(&tid).unwrap().entering = true; pt(libc::PTRACE_SINGLESTEP, tid, 0, s as usize)?; if let Some(st) = self.await_one(tid) { self.pending.push((tid, st)) } } else { if self.verbose && matches!(s, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGABRT) { self.last_words(tid, s)? } if matches!(s, libc::SIGCHLD | libc::SIGURG | libc::SIGWINCH | libc::SIGCONT) || s != 0 && status(tid, "SigIgn:").is_some_and(|m| m >> (s - 1) & 1 != 0) { self.repeat(tid) } pt(libc::PTRACE_CONT, tid, 0, s as usize)?; }
         Ok(())
     }
 }
