@@ -1,13 +1,12 @@
 {
- "note": "second registered run, step 1",
+ "note": "second registered run, step 2",
  "tool": "de3feb8e49615056e01f90d5ee86f59b4bc60e4d",
+ "reuse_run": "51818996226",
  "window": 30,
  "minutes": 150,
  "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft",
- "snapshots": 3,
- "machines_per_program": 2,
  "part": [
-  1,
+  2,
   2
  ],
  "controls": [
@@ -17,6 +16,5 @@
   "np_ufunc",
   "regs",
   "regs_vex"
- ],
- "vendors": true
+ ]
 }
