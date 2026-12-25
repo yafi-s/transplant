@@ -192,10 +192,11 @@ impl Tracer {
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
         let mut part = false; let mut rest: Vec<iced_x86::Instruction> = vec![]; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; let piece = near(all, at, |a| s.map.contains_key(&a)); rest = func.replace(piece).unwrap(); part = true }
         let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::with(&ins, &rest, &[]);
-        // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
-        let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
+        // Code goes within reach of the module's jumps and data (2 GB, and some to spare). The same file may be mapped a second time far away.
+        let same: Vec<(u64, u64)> = maps.iter().filter(|x| !m.name.is_empty() && x.name == m.name && x.start.abs_diff(base) < 1 << 30).map(|x| (x.start, x.end)).chain([(m.start, m.end)]).collect(); let (first, end) = (same.iter().map(|x| x.0).min().unwrap(), same.iter().map(|x| x.1).max().unwrap());
+        let near = |r: &Region| in_reach(r.base, first, end) && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
-            let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = if m.name.is_empty() { m.start } else { maps.iter().find(|x| x.name == m.name).unwrap().start }; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
+            let got = gap(&maps, first, end); if got.is_none() && self.verbose { eprintln!("transplant: no free address space near {at:#x}") }
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; if self.blob.is_some() && self.spaces[&pid].blob.is_none() { let a = self.new_area(tid)?; self.spaces.get_mut(&pid).unwrap().areas.push(a) } // brings the model with it
         let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose, &room) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
@@ -449,6 +450,16 @@ fn self_shadow(c: &Cpu) -> Shadow { Shadow { z: c.z.to_vec(), k: c.k } }
 /// Write to a process regardless of page protection.
 /// Hash of original code. `None` if it cannot be read.
 fn original(m: &mut Remote, from: &[(u64, u64)], stops: &BTreeMap<u64, (u8, u8)>) -> Option<u64> { let mut h = cache::START; for (a, b) in from { let mut v = vec![0u8; (b - a) as usize]; m.read(*a, &mut v).ok()?; unstop(stops, *a, &mut v); h = cache::hash(h, &v) } Some(h) }
+/// Can code in a region at `r` reach everything in a module, and be reached from it, with 32-bit distances?
+fn in_reach(r: u64, first: u64, end: u64) -> bool { const FAR: u64 = 3 << 29; r.abs_diff(first) < FAR && (r + REGION).abs_diff(first) < FAR && r.abs_diff(end) < FAR && (r + REGION).abs_diff(end) < FAR }
+/// Free address space for a region in reach of a module, as close as possible. Not right behind the heap, which grows.
+fn gap(maps: &[elf::Map], first: u64, end: u64) -> Option<u64> {
+    let mut best: Option<u64> = None; let mut from = 1u64 << 16; let mut heap = false; let edge = elf::Map { start: 0x7fff_ffff_0000, end: 0x7fff_ffff_0000, exec: false, off: 0, name: String::new() };
+    for x in maps.iter().filter(|x| x.start < edge.start).chain([&edge]) {
+        let lo = if heap { from + (256 << 20) } else { from }; if x.start >= lo + REGION { for p in [lo, x.start - REGION, (first.max(lo)).min(x.start - REGION)] { if in_reach(p, first, end) && best.is_none_or(|b| p.abs_diff(first) < b.abs_diff(first)) { best = Some(p) } } }
+        from = from.max(x.end); heap = x.name == "[heap]" }
+    best.map(|p| p & !4095)
+}
 /// Undo our changes in a copy of code read from `at`.
 fn unstop(stops: &BTreeMap<u64, (u8, u8)>, at: u64, b: &mut [u8]) { for (a, (was, ours)) in stops.range(at..at + b.len() as u64) { let x = &mut b[(a - at) as usize]; if x == ours { *x = *was } } }
 fn poke(pid: i32, a: u64, b: &[u8]) -> Result<()> { use std::os::unix::fs::FileExt; std::fs::OpenOptions::new().write(true).open(format!("/proc/{pid}/mem"))?.write_all_at(b, a) }
