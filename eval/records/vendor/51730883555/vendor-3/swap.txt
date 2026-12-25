@@ -1,0 +1,18 @@
+adamw of the frozen program, native, then with each vendor's rsqrtps
+-- native
+steps 714247
+vrsqrt14p x312 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa7307b7
+vrsqrt14p x1 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa731b65
+=adamw 230ac992cb6cb553
+-- amd
+steps 713360
+vrsqrt14p x312 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa7307b7
+vrsqrt14p x1 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa731b65
+rsqrtps looked up 0, executed 0
+=adamw 230ac992cb6cb553
+-- intel
+steps 710106
+vrsqrt14p x312 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa7307b7
+vrsqrt14p x1 /opt/t/py/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so file+0xa731b65
+rsqrtps looked up 0, executed 0
+=adamw 230ac992cb6cb553

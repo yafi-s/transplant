@@ -1,0 +1,14 @@
+{
+ "note": "not part of the registered run: in_handler, 8 snapshots, 4 of them frozen outside the handler, two from AMD inside it. Chance froze all six of the registered run inside the handler, on Intel",
+ "tool": "18f6a0c63a13b1a51c386769293409568a2e7782",
+ "reuse_run": "51766654791",
+ "programs": [
+  "in_handler"
+ ],
+ "every_machine": true,
+ "window": 15,
+ "minutes": 60,
+ "methods": "criu,transplant",
+ "control_methods": "criu,transplant",
+ "fresh": false
+}

@@ -1,0 +1,5 @@
+{"prog": "bash_loop", "alive": true, "rate": 23417.21, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "np_sort", "alive": true, "rate": 987.07, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "perl_text", "alive": true, "rate": 9166.96, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "py_sqlite", "alive": true, "rate": 4011.63, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "torch_mlp", "alive": true, "rate": 3181.26, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 a68de394674edd57", "want": "0 e36d898d06096229"}, "err": ""}

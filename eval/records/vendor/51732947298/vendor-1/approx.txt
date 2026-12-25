@@ -1,0 +1,12 @@
+rcpps a5d465a4be882325 special bc1d73537343ed1f steps 6764
+vrcpps a5d465a4be882325 special bc1d73537343ed1f steps 6764
+rcpss a5d465a4be882325 special bc1d73537343ed1f steps 6764
+vrcpss a5d465a4be882325 special bc1d73537343ed1f steps 6764
+rsqrtps ff464cd37f622325 special 9f333b773e38751f steps 4080
+vrsqrtps ff464cd37f622325 special 9f333b773e38751f steps 4080
+rsqrtss ff464cd37f622325 special 9f333b773e38751f steps 4080
+vrsqrtss ff464cd37f622325 special 9f333b773e38751f steps 4080
+vsqrtps a821bb52e26ba395 special 959aae15e9113062 steps 8388608
+vrcp14ps absent
+vrsqrt14ps absent
+not a scaled copy, of 4000000 random inputs: rcpps 0, rsqrtps 0

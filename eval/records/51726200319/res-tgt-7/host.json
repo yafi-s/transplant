@@ -1,0 +1,1 @@
+{"cpu": "AMD EPYC 7763 64-Core Processor", "avx512": false, "kernel": "7.0.0-1020-azure", "window": 30.0, "methods": ["criu", "transplant"]}

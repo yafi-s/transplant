@@ -1,0 +1,6 @@
+{"prog": "bash_loop", "artifact": "snap-2", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 828941, "rate": 43634.39, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "np_blas_mt", "artifact": "snap-2", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 1798, "rate": 98.1, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "np_ufunc", "artifact": "snap-5", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 51238, "rate": 2706.2, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "py_idle", "artifact": "snap-5", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 379, "rate": 19.9, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "py_sqlite", "artifact": "snap-8", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 147472, "rate": 7596.76, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "torch_mlp", "artifact": "snap-6", "truth_from": "AMD EPYC 9V45 96-Core Processor", "pair": null, "alive": true, "lines_checked": 132975, "rate": 6007.34, "same_as_truth": true, "first_bad": null, "err": ""}

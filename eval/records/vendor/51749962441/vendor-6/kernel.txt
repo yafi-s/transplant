@@ -1,0 +1,12 @@
+MKL's kernel for AMD (mkl_vml_kernel_sSqrt_EXHAynn at 000000000a7446c0), called directly
+-- native
+steps 147348
+kernel hash 40d7440784838a82, 3444 of 20000 not correctly rounded
+-- amd
+steps 147345
+rsqrtps looked up 5000, executed 0
+kernel hash 40d7440784838a82, 3444 of 20000 not correctly rounded
+-- intel
+steps 147345
+rsqrtps looked up 5000, executed 0
+kernel hash 553c440b470e19a6, 3362 of 20000 not correctly rounded

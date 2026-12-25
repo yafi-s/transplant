@@ -1,0 +1,8 @@
+size enabled 11008, supported 11008, parts 602e7
+AVX        offset   576 size   256
+opmask     offset  1088 size    64
+ZMM_Hi256  offset  1152 size   512
+Hi16_ZMM   offset  1664 size  1024
+PKRU       offset  2688 size     8
+TILECFG    offset  2752 size    64
+TILEDATA   offset  2816 size  8192

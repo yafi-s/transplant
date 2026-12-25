@@ -1,0 +1,58 @@
+symbols 358698
+== adamw
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x160 (address 0xa744820)
+     a744820:	rsqrtps %xmm8,%xmm4
+     a744824:	movaps %xmm8,%xmm13
+     a744828:	movaps %xmm8,0xe0(%rsp)
+     a744831:	orps   %xmm5,%xmm4
+     a744834:	movdqa %xmm5,%xmm8
+     a744839:	packssdw %xmm3,%xmm8
+     a74483e:	rsqrtps %xmm2,%xmm5
+     a744841:	orps   %xmm6,%xmm5
+     a744844:	packssdw %xmm7,%xmm6
+     a744848:	packsswb %xmm6,%xmm8
+     a74484d:	pmovmskb %xmm8,%r15d
+     a744852:	rsqrtps %xmm1,%xmm11
+     a744856:	movdqa %xmm0,0x30(%rsp)
+     a74485c:	rsqrtps %xmm0,%xmm6
+     a74485f:	orps   %xmm3,%xmm11
+     a744863:	orps   %xmm7,%xmm6
+     a744866:	mulps  %xmm4,%xmm13
+     a74486a:	movaps %xmm1,%xmm14
+     a74486e:	mulps  %xmm11,%xmm14
+     a744872:	movaps %xmm2,%xmm15
+     a744876:	mulps  %xmm5,%xmm15
+
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x17e (address 0xa74483e)
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x192 (address 0xa744852)
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x19c (address 0xa74485c)
+== sqrt
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x160 (address 0xa744820)
+     a744820:	rsqrtps %xmm8,%xmm4
+     a744824:	movaps %xmm8,%xmm13
+     a744828:	movaps %xmm8,0xe0(%rsp)
+     a744831:	orps   %xmm5,%xmm4
+     a744834:	movdqa %xmm5,%xmm8
+     a744839:	packssdw %xmm3,%xmm8
+     a74483e:	rsqrtps %xmm2,%xmm5
+     a744841:	orps   %xmm6,%xmm5
+     a744844:	packssdw %xmm7,%xmm6
+     a744848:	packsswb %xmm6,%xmm8
+     a74484d:	pmovmskb %xmm8,%r15d
+     a744852:	rsqrtps %xmm1,%xmm11
+     a744856:	movdqa %xmm0,0x30(%rsp)
+     a74485c:	rsqrtps %xmm0,%xmm6
+     a74485f:	orps   %xmm3,%xmm11
+     a744863:	orps   %xmm7,%xmm6
+     a744866:	mulps  %xmm4,%xmm13
+     a74486a:	movaps %xmm1,%xmm14
+     a74486e:	mulps  %xmm11,%xmm14
+     a744872:	movaps %xmm2,%xmm15
+     a744876:	mulps  %xmm5,%xmm15
+
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x17e (address 0xa74483e)
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x192 (address 0xa744852)
+rsqrtps x1250 mkl_vml_kernel_sSqrt_EXHAynn+0x19c (address 0xa74485c)
+== exp
+== log
+== tanh

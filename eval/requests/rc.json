@@ -1,0 +1,2 @@
+{ "note": "the candidate dev/rc on what went wrong at f622d90: in_handler between CPUs with other register layouts, regs_vex, java. New snapshots, every machine, transplant beside plain CRIU, told nothing",
+  "tool": "3a82c9e606a7369484851f3848bd816597dd8fa3", "programs": ["in_handler", "regs_vex", "java"], "snapshots": 2, "machines_per_program": 4, "every_machine": true, "window": 15, "fresh": false, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }

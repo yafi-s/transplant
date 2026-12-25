@@ -1,0 +1,2 @@
+size enabled 832, supported 832, parts 7
+AVX        offset   576 size   256
