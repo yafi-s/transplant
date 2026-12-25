@@ -71,6 +71,7 @@ M = [
  ("room: code behind an instruction that does not fall through", X, "if self.table || !plain {", "if self.table {", 1),
  ("room: targets of code elsewhere", X, "others.iter().copied().collect();", "others.iter().copied().take(0).collect();", 1),
  ("room: branches of code elsewhere are not collected", X, "if t != 0 { v.push(t) }", "let _ = t;", 1),
+ ("room: the rest of a function that is translated in pieces", X, "for i in ins.iter().chain(rest) {", "let _ = rest; for i in ins {", 1),
  ("room: the last overwritten byte", X, "self.targets.range(at + 1..at + 5)", "self.targets.range(at + 1..at + 4)", 1),
  ("jumps may overlap each other", X, "jumps.range(at.saturating_sub(4)..at + 5).any(|j| *j.0 != at)", "{ let _ = (jumps, at); false }", 1),
  ("uncover: nothing taken out", X, "jumps.range(ip.saturating_sub(4)..ip).map(|x| *x.0).collect()", "{ let _ = (jumps, ip); vec![] }", 1),

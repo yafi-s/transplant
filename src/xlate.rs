@@ -182,11 +182,13 @@ pub struct Room { at: HashMap<u64, (u64, bool)>, targets: std::collections::BTre
     calls: std::collections::HashSet<u64>, /// there is a jump whose targets cannot be read off the code: any instruction may be one
     table: bool }
 impl Room {
-    pub fn new(ins: &[Instruction]) -> Room { Room::with(ins, &[]) }
-    /// `others`: places in this function that code elsewhere is known to go to, such as the way back from its cold part, or an exception handler.
-    pub fn with(ins: &[Instruction], others: &[u64]) -> Room {
+    pub fn new(ins: &[Instruction]) -> Room { Room::with(ins, &[], &[]) }
+    /// `rest`: instructions of the same function that are not among `ins`, if only a piece of it is translated: they jump into the piece like any
+    /// other, also through tables. `others`: places in this function that code elsewhere is known to go to, such as the way back from its cold
+    /// part, or an exception handler.
+    pub fn with(ins: &[Instruction], rest: &[Instruction], others: &[u64]) -> Room {
         let mut targets: std::collections::BTreeSet<u64> = others.iter().copied().collect(); let mut calls = std::collections::HashSet::new(); let mut table = false;
-        for i in ins {
+        for i in ins.iter().chain(rest) {
             let t = i.near_branch_target(); if t != 0 { targets.insert(t); } if i.mnemonic() == Mnemonic::Endbr64 { targets.insert(i.ip()); }
             if matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall) { targets.extend([i.ip(), i.next_ip()]); calls.insert(i.ip()); }
             if i.is_ip_rel_memory_operand() { targets.insert(i.ip_rel_memory_address()); } // the address of a label, or data between the code
@@ -199,8 +201,7 @@ impl Room {
         let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; p = *next; if p >= at + 5 { return true } if self.table || !plain { return false } }
     }
 }
-/// Every place this code names as a target or an address: what `Room::with` wants to know about code that is not part of a translation, such as
-/// the rest of a function of which only a piece is translated.
+/// Every place this code names as a target or an address: what `Room::with` wants to know about code outside the function.
 pub fn aims<'a>(ins: impl Iterator<Item = &'a Instruction>) -> Vec<u64> { let mut v = vec![]; for i in ins { let t = i.near_branch_target(); if t != 0 { v.push(t) } if i.is_ip_rel_memory_operand() { v.push(i.ip_rel_memory_address()) } } v }
 /// Would a jump at `at` overlap one that is there already?
 pub fn clash<T>(jumps: &BTreeMap<u64, T>, at: u64) -> bool { jumps.range(at.saturating_sub(4)..at + 5).any(|j| *j.0 != at) }
