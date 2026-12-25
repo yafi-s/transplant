@@ -102,6 +102,7 @@ M = [
  ("masked comparison looks at masked-off elements", X, "self.calm(t[0], t[4], a, None)?; self.calm(t[1], t[4], b, None)?; (t[0], t[1])", "(a, b)", 1),
  ("{sae} leaves flags behind", X, "if r && quiet { self.i(Instruction::with1(Code::VEX_Vldmxcsr_m32, gs(BUF + 168)))? }", "", 1),
  ("rewind: flags of the abandoned attempt stay", X, "if self.mx { c.mxcsr", "if false { c.mxcsr", 1),
+ ("general register borrowed after a load that may fault", X, "let join = halves == 2 && es < 8; let g0 = self.gpr(i)?; let g1 = if halves == 2 && !join { self.gpr(i)? } else { g0 }; let bits_in = x(self.take(i, 1)?[0].number()); let t = if fp { self.take_early(i, 5, None)? } else { self.take(i, 4)? };", "let t = if fp { self.take_early(i, 5, None)? } else { self.take(i, 4)? }; let join = halves == 2 && es < 8; let g0 = self.gpr(i)?; let g1 = if halves == 2 && !join { self.gpr(i)? } else { g0 }; let bits_in = x(self.take(i, 1)?[0].number());", 1),
  ("widening: first half computed before the second is loaded", X, "if i.op1_kind() == OpKind::Memory && halves == 2 && raises(m) {", "if false {", 1),
  ("model: flags raised in the program are lost", S, "b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());", "", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),

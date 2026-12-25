@@ -261,7 +261,7 @@ impl Run<'_> {
     /// does so only for some operands: then it is the first in which the state agrees.
     fn asked(&self, c: &Cpu, ip: u64) -> Option<usize> {
         let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?; let k = self.p.at(ip)?;
-        if self.p.f[k.0].ins[k.1].i.mnemonic() != Mnemonic::Vscalefps || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
+        if !matches!(self.p.f[k.0].ins[k.1].i.mnemonic(), Mnemonic::Vscalefps | Mnemonic::Vcvttss2usi | Mnemonic::Vcvttsd2usi | Mnemonic::Vcvtss2usi | Mnemonic::Vcvtsd2usi) || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
     }
     fn hit(&mut self, k: &'static str) { *self.cov.n.entry(k).or_default() += 1 }
     /// The first difference between the state `c` (complete) plus memory and the reference before step `s`.
