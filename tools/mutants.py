@@ -47,8 +47,8 @@ M = [
  ("resume after a rewind repeats the instruction", X, "marks.get(j + 1).map_or(end, |m| find(&m.1))", "find(&marks[j].1)", 1),
  ("rewind: flags not recovered", X, "if self.flags { c.rflags", "if false { c.rflags", 1),
  ("rewind: general registers not recovered", X, "for (n, g) in self.gpr.iter().enumerate() { c.gpr", "for (n, g) in self.gpr.iter().enumerate().skip(9) { c.gpr", 1),
- ("rewind: borrowed vector registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.free.iter() {", 1),
- ("rewind: scratch registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.vec.iter() {", 1),
+ ("rewind: borrowed vector registers not recovered", X, "for v in self.free.iter().chain(self.vec.iter()) {", "for v in self.free.iter() {", 1),
+ ("rewind: scratch registers not recovered", X, "for v in self.free.iter().chain(self.vec.iter()) {", "for v in self.vec.iter() {", 1),
  ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;", "self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;")),
  ("red zone overwritten when flags are saved", X, "self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
  # generated code is compared with a copy
@@ -175,7 +175,7 @@ M = [
  ("begin: bytes that should be 1 left alone", X, "if self.ones >> n & 1 != 0 { *x = 1 }", "", 1),
  ("begin: bytes that should be 0 left alone", X, "if self.zeros >> n & 1 != 0 { *x = 0 }", "let _ = &x;", 1),
  ("begin: said to be known where it depends on the way", X, "if self.clean || self.vague { return None }", "if self.clean { return None }", 1),
- ("begin: borrowed registers taken back before they are borrowed", X, "Some(Back { vec: self.held.clone(), gpr: vec![], flags: false, mx: false, ..self.clone() })", "Some(self.clone())", 1),
+ ("begin: borrowed registers taken back before they are borrowed", X, "Some(Back { vec: self.held.clone(), gpr: Few::default(), flags: false, mx: false, ..self.clone() })", "Some(self.clone())", 1),
  # registers that stay borrowed over several instructions
  ("held: forgotten where an instruction begins", X, "Some(Back { vec: self.held.clone(),", "Some(Back { vec: vec![],", 1),
  ("held: forgotten in the record", O, "vec: v8.clone(), held: h8 }", "vec: v8.clone(), held: { let _ = &h8; vec![] } }", 1),

@@ -750,12 +750,40 @@ impl Draft {
     }
 }
 
+/// A library as it would be mapped at `HERE`, without loading it.
+struct Image { first: u64, bytes: Vec<u8> }
+const HERE: u64 = 0x7100_0000_0000;
+impl Mem for Image {
+    fn read(&mut self, a: u64, b: &mut [u8]) -> Result<(), Fault> { let o = a.checked_sub(HERE).ok_or(Fault(a))? as usize; let x = o.checked_add(b.len()).and_then(|e| self.bytes.get(o..e)).ok_or(Fault(a))?; b.copy_from_slice(x); Ok(()) }
+    fn write(&mut self, a: u64, _: &[u8]) -> Result<(), Fault> { Err(Fault(a)) }
+}
+impl Image {
+    fn of(f: &[u8]) -> Option<Image> {
+        let q = |o: usize| Some(u64::from_le_bytes(f.get(o..o + 8)?.try_into().ok()?)); if f.get(..5)? != b"\x7fELF\x02" { return None } let (ph, n) = (q(32)? as usize, u16::from_le_bytes([*f.get(56)?, *f.get(57)?]) as usize);
+        let mut v = vec![]; for i in 0..n { let p = ph + 56 * i; if q(p)? as u32 == 1 { v.push((q(p + 8)? as usize, q(p + 16)?, q(p + 32)? as usize, q(p + 40)?)) } } let first = v.iter().map(|x| x.1).min()? & !4095; let end = v.iter().map(|x| x.1 + x.3).max()?; if end - first > 1 << 28 { return None }
+        let mut bytes = vec![0u8; (end - first) as usize]; for (o, a, n, _) in v { let to = (a - first) as usize; bytes.get_mut(to..to + n)?.copy_from_slice(f.get(o..o + n)?) } Some(Image { first, bytes })
+    }
+}
+/// `elf::Index` answers for one address what `elf::Functions` lists for all. Whatever it says has to be the same; it may say nothing. Tried on the libraries of this machine.
+fn index(dirs: &[String]) {
+    use transplant::elf::{Functions, Index}; let own = ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64"].map(String::from); let dirs = if dirs.is_empty() { &own[..] } else { dirs }; let mut files: Vec<_> = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().filter(|e| e.file_name().to_string_lossy().contains(".so")).filter_map(|e| e.path().canonicalize().ok()).filter(|p| p.is_file()).collect(); files.sort(); files.dedup();
+    let (mut libs, mut without, mut asked, mut told, mut only, mut bad) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64); let mut r = Rng::new(0x1dec, 1);
+    for f in &files {
+        let Some(mut m) = std::fs::read(f).ok().and_then(|b| Image::of(&b)) else { continue }; let name = f.to_string_lossy(); if m.first != 0 { without += 1; continue } let Some(ix) = Index::of(&mut m, HERE) else { without += 1; continue }; let all = Functions::of(&mut m, HERE, &name); libs += 1; let size = m.bytes.len() as u64; let list = all.around(HERE, HERE + size); let mut at: Vec<u64> = (0..4000).map(|_| HERE + r.below(size)).collect();
+        // where one function ends and the next begins
+        if !list.is_empty() { for _ in 0..4000 { let (a, b) = r.pick(&list); at.extend([a.wrapping_sub(1), a, a + r.below(b - a), b - 1, b]) } }
+        for a in at { let (x, y) = (ix.containing(&mut m, a), all.containing(a)); asked += 1; match (x, y) { (Some(_), _) if x == y => told += 1, (None, None) => {} (None, _) => only += 1, _ => { bad += 1; if bad <= 10 { println!("{name}: at {:#x} the index says {x:x?}, the list {y:x?}", a - HERE) } } } }
+    }
+    println!("index: {libs} libraries, {without} without a table we read; {asked} addresses, {told} times the same function, {only} times only the list knows one, {bad} WRONG"); std::process::exit((bad > 0 || told == 0) as i32)
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); setup(); let quiet = std::panic::take_hook(); std::panic::set_hook(Box::new(move |i| if std::env::var_os("SEQ_VERBOSE").is_some() { quiet(i) }));
     let one = |p: &Program| -> Verdict { let mut c = Cover::default(); let v = run(p, &mut c); if std::env::var_os("SEQ_VERBOSE").is_some() { eprintln!("{:?}", c.n) } v };
     match a.first().map(|s| s.as_str()) {
         Some("replay") => { let p = Program::parse(&a[1..].join(" ")); print!("{}", p.show()); println!("{:?}", one(&p)); return }
         Some("half") => return half(),
+        Some("index") => return index(&a[1..]),
         Some("regress") => { let mut bad = 0; let mut n = 0; for l in include_str!("../../tests/seq.txt").lines() { let l = l.trim(); if l.is_empty() || l.starts_with('#') { continue } n += 1; let v = one(&Program::parse(l)); if v != Verdict::Good { bad += 1; println!("{v:?}\n{}", Program::parse(l).show()) } } println!("{n} recorded programs, {bad} fail"); std::process::exit((bad > 0) as i32) }
         _ => {}
     }

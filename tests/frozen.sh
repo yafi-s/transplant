@@ -2,10 +2,22 @@
 # Snapshots that have to be made on a CPU with AVX-512 and woken on one without it. As root, with CRIU; everything is in /tmp/frozen-test on both
 # (or FROZEN_DIR, the same for all three steps). `freeze` only clears that directory if it has made it itself.
 # usage: frozen.sh build DIR | freeze DIR | wake TRANSPLANT [NAME...]
-W=${FROZEN_DIR:-/tmp/frozen-test}; S=$(cd "$(dirname "$0")/c/frozen" && pwd); ALL="pending_signal library_choices choices_by_linker"; N=6
+W=${FROZEN_DIR:-/tmp/frozen-test}; S=$(cd "$(dirname "$0")/c/frozen" && pwd); ALL="pending_signal library_choices choices_by_linker"; N=6; KEPT="$(cd "$(dirname "$0")" && pwd)/kept.py"
 wants() { case $1 in pending_signal) echo "wrong: 0, enough rounds: yes" ;; *) echo "wrong: 0, changed values: 0" ;; esac; }
 # The same program, started as `ld.so PROGRAM`: then the kernel does not tell where the dynamic linker is.
 how_to_start() { case $1 in choices_by_linker) echo ./ld.so.2 ./library_choices ;; *) echo ./$1 ;; esac; }
+# Wake it with what the wake before has kept. Prints what is not as it should be; $1: the snapshot, $2: must the C library be asked `again` or `not`, $3: how many functions
+once_more() { rm -f result detail; TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout 90 "$T" wake $1 > /dev/null 2> err; e=$?; got="$(cat result 2> /dev/null), exit $e"; [ "$got" = "$(wants library_choices), exit 0" ] || echo "$got"
+    k=$(sed -n 's/^transplant: \([0-9]*\) functions of the C library replaced.*/\1/p' err); [ "${k:-0}" = "$3" ] || echo "${k:-0} functions replaced instead of $3"; said err > now; [ $2 = again ] && ! cmp -s now first && echo "asked again, it chose $(wc -l < now) functions, not the same as before"; [ $2 = not ] && [ -s now ] && echo "the C library was asked again"; }
+said() { sed -n 's/^transplant:   \([^ ]*\) \(0x[0-9a-f]*\) -> \(0x[0-9a-f]*\) in .*/\1 \2 \3/p' $1; }
+# A second wake uses the answers of the first one, unless the files or the CPU are others.
+second_wakes() { n=0; b=0; for d in $(ls -d library_choices.*/ | head -3); do n=$((n + 1)); rm -f $d/transplant*cache; TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout 90 "$T" wake $d > /dev/null 2> err; said err > first; k=$(sed -n 's/^transplant: \([0-9]*\) functions of the C library replaced.*/\1/p' err); c=$(ls $d/transplant*cache); cp $c kept
+        [ -s first ] && why=$(once_more $d not $k) || why="nothing was exchanged"
+        # Once for each machine: another hash with a wrong list, then other files, then a damaged file. And with the right hash the wrong list has to do harm, or all this shows nothing.
+        [ -z "$why" ] && [ $n = 1 ] && for how in both files damaged list; do cp kept $c; case $how in files) cp -p libc.so.6 same; touch libc.so.6 ;; damaged) printf '\125' | dd of=$c bs=1 seek=$(($(stat -c %s $c) / 2)) conv=notrunc 2> /dev/null; cmp -s $c kept && printf '\126' | dd of=$c bs=1 seek=$(($(stat -c %s $c) / 2)) conv=notrunc 2> /dev/null ;; *) python3 "$KEPT" $c $how < first || { why="kept.py failed"; break; } ;; esac
+            w=$(once_more $d again $k); [ $how = files ] && touch -r same libc.so.6; if [ $how = list ]; then [ -n "$(once_more_result)" ] && w= || w="a wrong list did no harm"; fi; [ -z "$w" ] || why="$why $how: $w;"; done
+        [ -z "$why" ] || { b=$((b + 1)); echo "    $d" $why; }; done; [ $n -gt 0 ] && [ $b = 0 ] && echo "ok    second_wakes, $n snapshots" || { echo "FAIL  second_wakes: $b of $n snapshots"; bad=1; }; }
+once_more_result() { [ "$(cat result 2> /dev/null)" = "$(wants library_choices)" ] || echo harm; }
 case $1 in
     # library_choices is linked dynamically, with a loader and a C library that travel with it: the machines may not have the same
     build) mkdir -p "$2" && gcc -O2 -static -o "$2/pending_signal" "$S/pending_signal.c" && cp -L /lib64/ld-linux-x86-64.so.2 "$2/ld.so.2" && cp -L "$(gcc -print-file-name=libc.so.6)" "$2/libc.so.6" &&
@@ -17,7 +29,7 @@ case $1 in
                  setsid $(how_to_start $p) < /dev/null > /dev/null 2>&1 & P=$!; [ $p != pending_signal ] && until [ -s values ]; do sleep 0.05; done; sleep 0.$((i * 13 % 70 + 20)); [ $p = pending_signal ] && { kill -STOP $P; kill -USR1 $P; }; mkdir $p.$i
                 criu dump -t $P -D $p.$i --cpu-cap=cpu -o dump.log && echo "$p, snapshot $i" || { tail -3 $p.$i/dump.log; kill -9 $P; rm -rf $p.$i; }; done; done; mv values values.before ;;
     wake) T=$(realpath "$2"); shift 2; cd $W || exit 2; touch go; bad=0
-        for p in ${@:-$ALL}; do for how in on off; do [ $how = off ] && [ $p != library_choices ] && continue; n=0; b=0
+        for p in ${@:-$ALL second_wakes}; do [ $p = second_wakes ] && { second_wakes; continue; }; for how in on off; do [ $how = off ] && [ $p != library_choices ] && continue; n=0; b=0
             for d in $p.*/; do rm -f result detail $d/transplant*cache; TRANSPLANT_REDISPATCH=$how TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout 90 "$T" wake $d > /dev/null 2> err; e=$?; n=$((n + 1)); got="$(cat result 2> /dev/null), exit $e"
                 k=$(sed -n 's/^transplant: \([0-9]*\) functions of the C library replaced.*/\1/p' err); [ $p != pending_signal ] && { [ $how = on ] && [ "${k:-0}" -lt 20 ] && got="$got, only ${k:-0} functions replaced"; [ $how = off ] && [ -n "$k" ] && got="$got, replaced although switched off"
                     # Are they the ones that a program started here gets?
