@@ -7,7 +7,7 @@ use transplant::{criu, trace::*};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); let verbose = std::env::var_os("TRANSPLANT_STATS").is_some();
-    let r = match a.first().map(|s| s.as_str()) { Some("run") => run(&a[1..], verbose), Some("wake") => wake(&a[1..], verbose), Some("inspect") => inspect(&a[1..]), _ => { eprintln!("usage: transplant run -- PROG ARGS... | wake DIR [-- CRIU ARGS...] | inspect DIR"); exit(2) } };
+    Tracer::stop_on_signals(); let r = match a.first().map(|s| s.as_str()) { Some("run") => run(&a[1..], verbose), Some("wake") => wake(&a[1..], verbose), Some("inspect") => inspect(&a[1..]), _ => { eprintln!("usage: transplant run -- PROG ARGS... | wake DIR [-- CRIU ARGS...] | inspect DIR"); exit(2) } };
     match r { Ok(c) => exit(c), Err(e) => { eprintln!("transplant: {e}"); exit(1) } }
 }
 fn report(t: &Tracer, v: bool) { if v { let s = &t.stats; eprintln!("transplant: {} traps, {} instructions executed, {} upper halves cleared, {} ambiguous, {} rewound", s.traps, s.executed, s.cleared, s.ambiguous, s.rewound); let mut f: Vec<_> = s.by_form.iter().collect(); f.sort_by_key(|x| std::cmp::Reverse(x.1)); eprintln!("transplant: {} functions translated; instructions left to software in them: {:?}", s.functions, s.slow_forms); for (k, n) in f.iter().take(60) { eprintln!("  {n:>10} {k}") } } }

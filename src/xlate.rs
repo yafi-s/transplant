@@ -26,11 +26,12 @@ pub mod area {
     pub const BUF: i64 = 2816; // 192 bytes for work that needs memory
     pub const SIZE: usize = 4096;
     pub const USED: usize = 2784;
-    /// The contents of an area for a given state: every slot exact, scratch slots holding the current lower halves.
+    /// The contents of an area for a given state: every slot exact and marked valid (code entered in the middle of a function may rely on
+    /// a byte it set earlier being 1), scratch slots holding the current lower halves.
     pub fn pack(z: &[[u8; 64]], k: &[u64; 8]) -> [u8; USED] {
         let mut b = [0u8; USED];
         for n in 0..16 { b[UP as usize + n * 32..][..32].copy_from_slice(&z[n][32..]); b[LOW as usize + n * 32..][..32].copy_from_slice(&z[n][..32]); b[SPILL as usize + n * 32..][..32].copy_from_slice(&z[n][..32]) }
-        for n in 16..32 { b[HI as usize + (n - 16) * 64..][..64].copy_from_slice(&z[n]) } for n in 0..32 { b[V as usize + n] = (z[n][32..] != [0; 32]) as u8 } for n in 0..8 { b[K as usize + n * 8..][..8].copy_from_slice(&k[n].to_le_bytes()) } b
+        for n in 16..32 { b[HI as usize + (n - 16) * 64..][..64].copy_from_slice(&z[n]) } b[V as usize..][..32].fill(1); for n in 0..8 { b[K as usize + n * 8..][..8].copy_from_slice(&k[n].to_le_bytes()) } b
     }
     /// The state an area stands for. The lower halves of 0..16 are those last seen by translated code.
     pub fn unpack(b: &[u8; USED]) -> (Vec<[u8; 64]>, [u64; 8]) {
@@ -56,7 +57,8 @@ fn c8(f: impl Fn(usize) -> u8) -> [u8; 32] { std::array::from_fn(f) }
 pub struct Translation { pub code: Vec<u8>, /// original address -> translated address
     pub map: BTreeMap<u64, u64>, pub entry: u64, pub fast: usize, pub slow: usize, pub slow_forms: BTreeMap<String, usize>, /// for each stretch of translated code: where it ends, what it stands for, and how to get back to the state before it
     pub back: BTreeMap<u64, Back>, /// scratch registers, and per AVX-512 instruction the upper halves that must be exact when entering there
-    pub free: Vec<usize>, pub live: HashMap<u64, u32> }
+    pub free: Vec<usize>, pub live: HashMap<u64, u32>, /// validity bytes that code entered there takes to be 1
+    pub valid: HashMap<u64, u32> }
 
 /// How to undo a partly executed lowering: the original instruction, and the registers it had borrowed when it started.
 #[derive(Clone, Debug, Default)]
@@ -140,7 +142,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
 
     let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.save_free()?; g.guard(live[ei], None)?; { let l = lab[ei]; g.a.jmp(l)? }
     for (j, i) in ins.iter().enumerate() {
@@ -168,8 +170,8 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
 }
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
-pub fn side_entry(free: &[usize], live: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
-    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) }; g.save_free()?; g.guard(live, None)?; g.a.jmp(target)?; g.a.assemble(at)
+pub fn side_entry(free: &[usize], live: u32, valid: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) }; g.save_free()?; g.guard(live | valid, None)?; g.valid(valid, 1)?; g.a.jmp(target)?; g.a.assemble(at)
 }
 
 impl Gen<'_> {
@@ -353,9 +355,9 @@ impl Gen<'_> {
                 for h in 0..halves { let b = self.reg(i, 2, h, t[0])?; self.ld(t[0], b)?; if masked { self.mask(i.op_mask().number(), es, h, t[1])?; if i.zeroing_masking() { self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t[0], t[0], t[1])? } else { let a = self.reg(i, 1, h, t[2])?; self.i(Instruction::with4(Code::VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, t[0], a, t[0], t[1]))? } }
                     if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } let d = i.op0_register().number(); if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } Ok(true)
             }
-            Vcvtps2pd | Vcvtdq2pd | Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq | Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => {
+            Vcvtph2ps | Vcvtps2pd | Vcvtdq2pd | Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq | Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => {
                 // widening: half h of the result comes from the h-th part of the source
-                let (from, to) = match &nm[nm.len() - 2..] { "bw" => (1, 2), "bd" => (1, 4), "bq" => (1, 8), "wd" => (2, 4), "wq" => (2, 8), _ => (4, 8) }; if masked || i.is_broadcast() { return Ok(false) } let part = 32 * from / to; let t = self.take(i, 3)?;
+                let (from, to) = match &nm[nm.len() - 2..] { "bw" => (1, 2), "bd" => (1, 4), "bq" => (1, 8), "wd" => (2, 4), "wq" => (2, 8), _ if m == Vcvtph2ps => (2, 4), _ => (4, 8) }; if masked || i.is_broadcast() { return Ok(false) } let part = 32 * from / to; let t = self.take(i, 3)?;
                 let want = format!("VEX_{nm}_{}_xmmm{}", if vl == 16 { "xmm" } else { "ymm" }, if vl == 16 { part * 4 } else { part * 8 }); static N: OnceLock<HashMap<String, Code>> = OnceLock::new(); let Some(c) = N.get_or_init(|| Code::values().map(|c| (format!("{c:?}"), c)).collect()).get(&want).copied() else { return Ok(false) };
                 if halves == 2 && i.op1_kind() == OpKind::Register { let r = i.op1_register().number(); if r < 16 { self.st(gs(BUF), y(r))? } else { self.ld(t[0], gs(half(r, 0)))?; self.st(gs(BUF), t[0])? } }
                 for h in 0..halves { let q: Src = if i.op1_kind() == OpKind::Memory { let Some(q) = mem(i, (part * h) as i64) else { return Ok(false) }; q.into() } else { let r = i.op1_register().number(); if halves == 2 { gs(BUF + (part * h) as i64).into() } else if r >= 16 { gs(half(r, 0)).into() } else { x(r).into() } };
@@ -376,6 +378,25 @@ impl Gen<'_> {
                 for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; let b = self.reg(i, 2, h, t[1])?; // lo*lo + ((hi*lo + lo*hi) << 32)
                     self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[2], a, 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[2], t[2], b)?; self.i(Instruction::with3(VEX_Vpsrlq_ymm_ymm_imm8, t[3], b, 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[3], t[3], a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, t[2], t[2], t[3])?; self.i(Instruction::with3(VEX_Vpsllq_ymm_ymm_imm8, t[2], t[2], 32u32))?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, t[3], a, b)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, t[2], t[2], t[3])?;
                     if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 8, t[4])? } Ok(true)
+            }
+            Vpdpbusd | Vpdpwssd => {
+                // Sum of four u8*s8 products. vpmaddubsw would saturate; splitting even and odd bytes into words keeps every product exact.
+                if masked && i.op_kind(2) == OpKind::Memory { return Ok(false) } let t = self.take(i, 5)?; use Code::*;
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; let b = self.reg(i, 2, h, t[1])?; let acc = self.reg(i, 0, h, t[4])?;
+                    if m == Vpdpwssd { self.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, t[2], a, b)?; self.i3(VEX_Vpaddd_ymm_ymm_ymmm256, t[2], t[2], acc)? } else {
+                        self.i(Instruction::with3(VEX_Vpsrlw_ymm_ymm_imm8, t[2], a, 8u32))?; self.i(Instruction::with3(VEX_Vpsraw_ymm_ymm_imm8, t[3], b, 8u32))?; self.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, t[2], t[2], t[3])?; self.i3(VEX_Vpaddd_ymm_ymm_ymmm256, t[2], t[2], acc)?;
+                        let lo = self.pool.at(c16(|_| 0xff)); self.i(Instruction::with3(VEX_Vpsllw_ymm_ymm_imm8, t[3], b, 8u32))?; self.i(Instruction::with3(VEX_Vpsraw_ymm_ymm_imm8, t[3], t[3], 8u32))?; let e = self.pick(i, &[t[2], t[3], a, b], &t); self.i3(VEX_Vpand_ymm_ymm_ymmm256, e, a, rip(lo))?; self.i3(VEX_Vpmaddwd_ymm_ymm_ymmm256, t[3], t[3], e)?; self.i3(VEX_Vpaddd_ymm_ymm_ymmm256, t[2], t[2], t[3])? }
+                    if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[2].number()), x(t[2].number())))? } self.hold(i, h, t[2], 4, t[3])? } Ok(true)
+            }
+            Vcvtps2ph if vl >= 32 => {
+                if masked { return Ok(false) } let t = self.take(i, 3)?; use Code::*; let imm = i.immediate8() as u32;
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i(Instruction::with3(VEX_Vcvtps2ph_xmmm128_ymm_imm8, x(t[1].number()), a, imm))?; self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, gs(BUF + 16 * h as i64), x(t[1].number())))? }
+                if i.op0_kind() == OpKind::Memory { let q = mem(i, 0).unwrap(); if halves == 2 { self.ld(t[0], gs(BUF))?; self.i(Instruction::with2(VEX_Vmovdqu_ymmm256_ymm, q, t[0]))? } else { self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, q, x(t[1].number())))? } }
+                else { if halves == 2 { self.ld(t[0], gs(BUF))? } else { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[1].number())))? } self.hold(i, 0, t[0], 2, t[2])? } Ok(true)
+            }
+            Vrndscaleps | Vrndscalepd if i.immediate8() >> 4 == 0 => {
+                if masked && i.op1_kind() == OpKind::Memory { return Ok(false) } let t = self.take(i, 3)?; let d = m == Vrndscalepd; let c = if d { Code::VEX_Vroundpd_ymm_ymmm256_imm8 } else { Code::VEX_Vroundps_ymm_ymmm256_imm8 };
+                for h in 0..halves { let a = self.reg(i, 1, h, t[0])?; self.i(Instruction::with3(c, t[1], a, i.immediate8() as u32))?; if vl == 16 { self.i(Instruction::with2(Code::VEX_Vmovdqa_xmm_xmmm128, x(t[1].number()), x(t[1].number())))? } self.hold(i, h, t[1], if d { 8 } else { 4 }, t[2])? } Ok(true)
             }
             Vpsraq if i.op_kind(2) == OpKind::Immediate8 => {
                 if masked && i.op1_kind() == OpKind::Memory { return Ok(false) } let t = self.take(i, 4)?; let n = (i.immediate8() as u32).min(63); use Code::*;
@@ -485,6 +506,9 @@ impl Gen<'_> {
         let hb = if d { 4u32 } else { 8 }; if halves == 2 { self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g1, g1, 64 - hb))?; self.i(Instruction::with2(Lea_r64_m, g0, MemoryOperand::with_base_index(g0, g1)))? }
         let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_rm64, w, g0))?; let bits = vl / if d { 8 } else { 4 }; let kc = self.pool.at(c64(|j| if j == 0 { (1 << bits) - 1 } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; if i.op_mask() != Register::None { self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, gs(K + 8 * i.op_mask().number() as i64))? } self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(K + 8 * i.op0_register().number() as i64), w))?; Ok(true)
     }
+
+    /// A scratch register that is not among `busy`.
+    fn pick(&self, _i: &Instruction, busy: &[Register], t: &[Register]) -> Register { *t.iter().find(|r| !busy.contains(r)).unwrap() }
 
     /// Undo bookkeeping when a lowering gives up before emitting anything that matters: borrowed registers are simply put back.
     fn undo(&mut self) { }
