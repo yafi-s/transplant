@@ -15,7 +15,7 @@ def wilson(k, n):
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
 def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
 med = lambda l: S.median(l) if l else None
-fr = {(r["prog"], r["res"]): r for r in fresh}; T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"]]; methods = [m for m in ("criu", "transplant", "sde", "dravx") if any(r["method"] == m for r in T)]
+T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"]]; methods = [m for m in ("criu", "transplant", "sde", "dravx") if any(r["method"] == m for r in T)]
 print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
 print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
 real = {p["name"] for p in ALL if not p["constructed"]}
@@ -28,17 +28,22 @@ print("| All real programs | " + " | ".join(ident([r for r in T if r["method"] =
 print("| Only snapshots whose control was identical | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real and (r["artifact"], r["prog"], r["snap"]) in good]) for m in methods) + " | |")
 print("| Only snapshots with a thread at or near AVX-512 | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] in real and r["where"].get("at", 0) + r["where"].get("near", 0) > 0]) for m in methods) + " | |")
 print("| Constructed programs | " + " | ".join(ident([r for r in T if r["method"] == m and r["prog"] not in real]) for m in methods) + f" | {ident([r for r in C if r['prog'] not in real])} |")
-print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n\nSpeed: lines per second after the wake divided by lines per second of the same program started from scratch on the same machine; medians. \"Late\" leaves out the first 5 seconds.\n")
-print("| Program | Lines checked (fewest, median) | Speed | Late speed | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---:|---|")
+print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n")
+print("Speed: lines per second of a woken program, from second 5 on, divided by lines per second of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.\n")
+print("| Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+g3 = lambda v: f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
 for p in ALL:
     n = p["name"]; w = [r for r in T if r["method"] == "transplant" and r["prog"] == n and r["result"] != "restore_failed"]
     if not w: continue
-    def rel(k): v = [r[k] / fr[n, r["res"]]["rate"] for r in w if r.get(k) is not None and r["result"] == "identical" and fr.get((n, r["res"]), {}).get("rate")]; return f"{med(v):.2g}" if v else "-"
-    st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; f = [r for r in fresh if r["prog"] == n and not r["a512"]]
-    gl = [r["good_lines"] for r in w]; print(f"| {n} | {min(gl)}, {med(gl):.0f} | {rel('rate')} | {rel('late_rate')} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
-av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant@")]
+    f = [r for r in fresh if r["prog"] == n and not r["a512"]]; pr = {(r["res"], r.get("artifact"), r.get("pair")): r["rate"] for r in f if r["alive"]}; v = []
+    for r in w:
+        a = r.get("late_rate"); b = pr.get((r["res"], r["artifact"], r["snap"]))
+        if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
+    st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
+    print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant") and m != "transplant"]
 if av:
-    print("\n## Builds compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))
+    print("\n## Builds and modes compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))
     for k in sorted({(r["prog"], r["artifact"], r["snap"]) for r in T if r["method"] in av}): print(f"| {k[0]} | {k[1]} snap{k[2]} | " + " | ".join(cell([r for r in T if r["method"] == m and (r["prog"], r["artifact"], r["snap"]) == k]) for m in ["transplant"] + av) + " |")
 print("\n## A fresh start on each CPU against the original run\n\nNo snapshot involved: does the program itself print the same on both machines?\n\n| Program | Original on | Fresh on | Same | Lines compared |\n|---|---|---|---|---:|")
 F = collections.defaultdict(list); [F[r["prog"], r.get("truth_from"), r["host"] + ("" if r["a512"] else " (no AVX-512)")].append(r) for r in fresh]

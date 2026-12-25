@@ -56,7 +56,8 @@ every later line. `/opt/t` holds the same bytes on both machines.
 | The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
 | A wake is watched for | **30 s** after the restore, or until the first process is gone |
 | Wakes | every snapshot once with each method; once more with plain CRIU on a machine with AVX-512 (the control) |
-| Fresh starts | every program once per machine that wakes it, measured for 10 s after warm-up plus 5 s |
+| Fresh starts | after every wake by transplant, on the same machine: wake, fresh start, wake, fresh start, ... at least 3 of each per program; measured for 10 s after warm-up plus 5 s |
+| Speed | lines per second of the wake from second 5 on, divided by those of the fresh start that follows it; median, lowest and highest |
 
 If fewer than two machines with AVX-512 turn up, there are fewer snapshots, and the table shows how many.
 
@@ -112,6 +113,9 @@ first result.
 | Run | What | Result used? |
 |---|---|---|
 | 51639932555 | trial with 4 programs, 2 snapshots each | no; it was for getting the machinery to work |
+| 51724751815 | the one snapshot that hung in 51722178407, woken many times with two builds | reported separately |
+| 51724877483 | fresh starts and controls of `torch_tf` on every machine, and `torch_ops` | to find a cause; in no total |
+| pilot | the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds measured as above | reported separately |
 | 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
 
 ## Changes
@@ -121,3 +125,5 @@ first result.
 - The number of lines checked is reported because slow programs printed as few as 12 in 15 s. For the same reason a wake is now watched for 30 s instead of 15.
 - `torch_ops` exists to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that has AVX-512. It is a tool for finding
   a cause and is in no total.
+- Speeds were first taken from a single fresh start per program. They now come from alternating pairs in one job, because machines are noisy.
+- transplant is built as a static musl program. Other builds silently use a much slower path, so results at 5a9129d (glibc build) are not comparable in speed.

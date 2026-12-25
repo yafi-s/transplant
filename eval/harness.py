@@ -125,8 +125,8 @@ def tail(s, n=1200): return s[-n:].decode(errors="replace")
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
-    if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit
-        tool = subprocess.Popen([method.replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1"}, start_new_session=True)
+    if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program
+        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **({"TRANSPLANT_TRAP": "1"} if method.endswith("+trap") else {})}, start_new_session=True)
         while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
         restored = b"transplant: woke" in read(log.name)
     else:
@@ -157,11 +157,11 @@ def wake1(p, m, s, truth, method):
         x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
     if method in ("sde", "dravx") or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r
-def fresh(o, p, truth, src, cpu):
+def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); time.sleep(p["warm"] + 5); a = os.path.getsize(f"{live}/log"); t = time.time(); time.sleep(10); g = read(f"{live}/log"); dt = time.time() - t; up = c.poll() is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
-    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, alive=up, lines_checked=x.get("good_lines"), rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
     os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
     for a in names: src, name = a.split("/"); items.append((src, name))
@@ -170,7 +170,7 @@ def wake(snaps, o, methods, names):
         for src, name in items:
             if time.time() > limit: out(o, "skipped", src=src, prog=name, methods=group); continue
             p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); subprocess.run(["tar", "-C", "/", "--use-compress-program=zstd --long=27", "-xf", f"{snaps}/{src}/{name}.tar.zst"], check=True); truth = read(f"{d}/truth")
-            if (src, name) not in done and "criu" in group: fresh(o, p, truth, src, json.load(open(f"{d}/snap0/meta.json"))["src"]); done.add((src, name))
+            if (src, name) not in done and "criu" in group and "transplant" not in group: fresh(o, p, truth, src, json.load(open(f"{d}/snap0/meta.json"))["src"]); done.add((src, name))
             only = os.environ.get("EVAL_ONLY", "").split()
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
@@ -179,6 +179,7 @@ def wake(snaps, o, methods, names):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)
+                    if method == "transplant" and "criu" in group: fresh(o, p, truth, src, m["src"], pair=m["snap"])   # alternating: wake, fresh start, wake, ...
             shutil.rmtree(d, ignore_errors=True)
 def selftest(o, methods):
     """On this machine: does the tool run an AVX-512 program that it starts itself, and can it attach to an ordinary running or stopped process?"""
