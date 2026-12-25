@@ -65,7 +65,8 @@ impl Functions {
 
     /// Bounds from the unwind table in memory, and from the symbol tables of the file: hand-written code often has only those.
     pub fn of(m: &mut dyn Mem, base: u64, file: &str) -> Functions {
-        let mut f = Functions::load(m, base).unwrap_or_default(); if let Some(v) = Functions::symbols(m, base, file) { for (a, b) in v { let free = f.sorted.range(..b).next_back().is_none_or(|x| *x.1 <= a); if free { f.sorted.insert(a, b); } } } f
+        let mut f = Functions::load(m, base).unwrap_or_default(); let Some(v) = Functions::symbols(m, base, file) else { return f }; let table: Vec<(u64, u64)> = f.sorted.iter().map(|(a, b)| (*a, *b)).collect(); let mut more: Vec<(u64, u64)> = vec![];
+        for (a, b) in v { let k = table.partition_point(|x| x.0 < b); if (k == 0 || table[k - 1].1 <= a) && more.last().is_none_or(|x| x.1 <= a) { more.push((a, b)) } } if !more.is_empty() { f.sorted = table.into_iter().chain(more).collect() } f
     }
     fn symbols(m: &mut dyn Mem, base: u64, file: &str) -> Option<Vec<(u64, u64)>> {
         use std::os::unix::fs::FileExt; let f = std::fs::File::open(file).ok()?; let mut h = [0u8; 64]; f.read_exact_at(&mut h, 0).ok()?; let mut now = [0u8; 64]; m.read(base, &mut now).ok()?; if h != now || &h[..4] != b"\x7fELF" { return None } // another version may be there by now
@@ -84,12 +85,12 @@ impl Functions {
         let (bias, (va, size)) = (bias?, hdr?); let at = bias.wrapping_add(va); let mut b = vec![0u8; size as usize]; m.read(at, &mut b).ok()?;
         // version, eh_frame_ptr encoding, count encoding (udata4), table encoding (sdata4 relative to this header)
         if b.len() < 12 || b[0] != 1 || b[2] != 3 || b[3] != 0x3b { return None }
-        let n = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize; let mut f = Functions::default(); let i4 = |b: &[u8], o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as i64;
+        let n = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize; let mut v: Vec<(u64, u64)> = Vec::with_capacity(n); let i4 = |b: &[u8], o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as i64;
         let ent: Vec<(u64, u64)> = (0..n).filter(|i| 12 + i * 8 + 8 <= b.len()).map(|i| (at.wrapping_add_signed(i4(&b, 12 + i * 8)), at.wrapping_add_signed(i4(&b, 16 + i * 8)))).collect();
         let (lo, hi) = (ent.iter().map(|e| e.1).min()?, ent.iter().map(|e| e.1).max()? + 64); let mut fr = vec![0u8; (hi - lo) as usize]; let mut got = fr.len(); while got > 0 && m.read(lo, &mut fr[..got]).is_err() { got = got.saturating_sub(4096.min(got)) }
         for (start, fde) in ent { let o = (fde - lo) as usize; if o + 16 > got { continue }
             // FDE with a 4-byte pc-relative start and length, which is what GCC, Clang and binutils emit.
-            let pc = (fde + 8).wrapping_add_signed(i4(&fr, o + 8)); let len = i4(&fr, o + 12) as u32 as u64; if pc == start && len > 0 { f.sorted.insert(start, start + len); } }
-        Some(f)
+            let pc = (fde + 8).wrapping_add_signed(i4(&fr, o + 8)); let len = i4(&fr, o + 12) as u32 as u64; if pc == start && len > 0 { v.push((start, start + len)) } }
+        Some(Functions { sorted: v.into_iter().collect(), ..Default::default() })
     }
 }
