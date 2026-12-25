@@ -80,7 +80,7 @@ fn twin(c: Code) -> Option<Code> {
             | Vpaddb | Vpaddw | Vpaddd | Vpaddq | Vpsubb | Vpsubw | Vpsubd | Vpsubq | Vpaddsb | Vpaddsw | Vpaddusb | Vpaddusw | Vpsubsb | Vpsubsw | Vpsubusb | Vpsubusw | Vpmulld | Vpmullw | Vpmulhw | Vpmulhuw | Vpmulhrsw | Vpmuludq | Vpmuldq | Vpmaddwd | Vpmaddubsw | Vpsadbw
             | Vpminub | Vpminuw | Vpminud | Vpminsb | Vpminsw | Vpminsd | Vpmaxub | Vpmaxuw | Vpmaxud | Vpmaxsb | Vpmaxsw | Vpmaxsd | Vpavgb | Vpavgw | Vpabsb | Vpabsw | Vpabsd
             | Vpshufb | Vpshufd | Vpshufhw | Vpshuflw | Vshufps | Vshufpd | Vpermilps | Vpermilpd | Vpalignr | Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq | Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq | Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd
-            | Vpackssdw | Vpacksswb | Vpackusdw | Vpackuswb | Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw | Vpsllvd | Vpsllvq | Vpsrlvd | Vpsrlvq | Vpsravd | Vpslldq | Vpsrldq | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq | Vmovshdup | Vmovsldup | Vmovddup | Vpermq | Vpermpd | Vaddss | Vaddsd | Vsubss | Vsubsd | Vmulss | Vmulsd | Vdivss | Vdivsd | Vminss | Vminsd | Vmaxss | Vmaxsd | Vsqrtss | Vsqrtsd)
+            | Vpackssdw | Vpacksswb | Vpackusdw | Vpackuswb | Vpslld | Vpsllq | Vpsllw | Vpsrld | Vpsrlq | Vpsrlw | Vpsrad | Vpsraw | Vpsllvd | Vpsllvq | Vpsrlvd | Vpsrlvq | Vpsravd | Vpslldq | Vpsrldq | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq | Vmovshdup | Vmovsldup | Vmovddup | Vpermq | Vpermpd | Vaddss | Vaddsd | Vsubss | Vsubsd | Vmulss | Vmulsd | Vdivss | Vdivsd | Vminss | Vminsd | Vmaxss | Vmaxsd | Vsqrtss | Vsqrtsd | Vcvtss2sd | Vcvtsd2ss)
             || format!("{m:?}").starts_with("Vfmadd") || format!("{m:?}").starts_with("Vfmsub") || format!("{m:?}").starts_with("Vfnm");
         let names: HashMap<String, Code> = Code::values().filter(|c| c.encoding() == iced_x86::EncodingKind::VEX).map(|c| (format!("{c:?}"), c)).collect();
         let mut t = HashMap::new();
@@ -175,7 +175,9 @@ pub fn side_entry(free: &[usize], live: u32, valid: u32, target: u64, at: u64, p
 }
 
 impl Gen<'_> {
-    fn i(&mut self, i: Result<Instruction, IcedError>) -> E { let i = i?; self.a.add_instruction(i) }
+    /// Emit one instruction. It is encoded once on trial, so that a combination of operands that does not exist is found here, where the
+    /// lowering can still be given up, and not when the whole function is assembled.
+    fn i(&mut self, i: Result<Instruction, IcedError>) -> E { let i = i?; iced_x86::Encoder::new(64).encode(&i, self.pool.base)?; self.a.add_instruction(i) }
     fn i3(&mut self, c: Code, d: Register, s: Register, t: impl Into<Src>) -> E { match t.into() { Src::R(r) => self.i(Instruction::with3(c, d, s, r)), Src::M(m) => self.i(Instruction::with3(c, d, s, m)) } }
     fn ld(&mut self, d: Register, m: impl Into<Src>) -> E { match m.into() { Src::R(r) if r == d => Ok(()), Src::R(r) => self.i(Instruction::with2(Code::VEX_Vmovdqa_ymm_ymmm256, d, r)), Src::M(m) => self.i(Instruction::with2(Code::VEX_Vmovdqu_ymm_ymmm256, d, m)) } }
     fn st(&mut self, m: MemoryOperand, s: Register) -> E { self.i(Instruction::with2(Code::VEX_Vmovdqu_ymmm256_ymm, m, s)) }
@@ -250,7 +252,7 @@ impl Gen<'_> {
         }
         if d < 16 && h == 0 { self.ld(y(d), r) } else { self.st(slot, r) }
     }
-    fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {  let r = self.lower1(i, live)?; self.done()?; Ok(r) }
+    fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {  let r = self.lower1(i, live).unwrap_or(false); self.done()?; Ok(r) }
     fn lower1(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
         use Mnemonic::*; let oc = i.code().op_code(); let vl = if oc.is_lig() { 16 } else { 16usize << oc.l() }; let halves = if vl == 64 { 2 } else { 1 }; let m = i.mnemonic(); let nm = format!("{m:?}"); let masked = i.op_mask() != Register::None; let _ = live;
         if i.op_kinds().any(|k| k == OpKind::Memory) && (mem(i, 0).is_none() || mem(i, 63).is_none()) { return Ok(false) }
@@ -415,6 +417,10 @@ impl Gen<'_> {
                 self.round_out(rc)?;
                 for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if small { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } self.hold(i, h, t[0], 4, t[1])? }
                 self.a.jmp(end)?; self.a.set_label(&mut slow)?; self.a.nop()?; let keep = (self.spilled.clone(), self.gp.clone()); self.unborrow()?; self.restore_free()?; self.a.add_instruction(*i)?; self.save_free()?; self.reborrow(&keep)?; self.a.set_label(&mut end)?; self.a.nop()?; Ok(true)
+            }
+            Vmovhlps | Vmovlhps => {
+                let t = self.take(i, 3)?; let a = self.reg(i, 1, 0, t[0])?; let b = self.reg(i, 2, 0, t[1])?; let c = if m == Vmovhlps { Code::VEX_Vmovhlps_xmm_xmm_xmm } else { Code::VEX_Vmovlhps_xmm_xmm_xmm };
+                self.i(Instruction::with3(c, x(t[2].number()), x(a.number()), x(b.number())))?; self.hold(i, 0, t[2], 4, t[0])?; Ok(true)
             }
             Vcvtps2ph if vl >= 32 => {
                 if masked { return Ok(false) } let t = self.take(i, 3)?; use Code::*; let imm = i.immediate8() as u32;
