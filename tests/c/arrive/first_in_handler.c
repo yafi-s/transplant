@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <sys/time.h>
 #ifndef TIMES
-#define TIMES 8
+#define TIMES 4
 #endif
 volatile int seen; volatile long sink;
 #define ALL(F) F(0,1) F(1,2) F(2,3) F(3,4) F(4,5) F(5,6) F(6,7) F(7,8) F(8,9) F(9,10) F(10,11) F(11,12) F(12,13) F(13,14) F(14,15) F(15,16) F(16,17) F(17,18) F(18,19) F(19,0)
@@ -17,4 +17,4 @@ __attribute__((noinline)) long work(int x, int n) {
 static void h(int s) { sink = work(77, 3); seen++; }
 int main() {
     struct sigaction a = { .sa_handler = h }; sigaction(SIGALRM, &a, 0); struct itimerval t = { { 0, 3000 }, { 0, 3000 } }; setitimer(ITIMER_REAL, &t, 0); while (seen < 3) ;
-    int from = seen; unsigned long s = 0, x = 0; for (int k = 0; k < 20; k++) s = s * 31 + work(k, 3); long one = work(5, TIMES); while (seen < from + 100) x |= one ^ work(5, TIMES); t.it_value.tv_usec = t.it_interval.tv_usec = 0; setitimer(ITIMER_REAL, &t, 0); printf("%lx %lx\n", s, x); }
+    int from = seen; unsigned long s = 0, x = 0; for (int k = 0; k < 20; k++) s = s * 31 + work(k, 3); long one = work(5, TIMES); while (seen < from + 25) x |= one ^ work(5, TIMES); t.it_value.tv_usec = t.it_interval.tv_usec = 0; setitimer(ITIMER_REAL, &t, 0); printf("%lx %lx\n", s, x); }

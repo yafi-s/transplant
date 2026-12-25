@@ -3,7 +3,7 @@ name: arrive
 # By hand: `commit` is a list of commits to build the tool from (does a new test fail there?), `tests` and `vendor` choose from arrive.sh and vendor.sh.
 # `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
-  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' } } }
+  workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' }, mutant: { default: '' } } }
   push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
 jobs:
   a:
@@ -21,21 +21,24 @@ jobs:
         run: |
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
           sudo bash tests/vendor.sh target/x86_64-unknown-linux-musl/release/transplant $VENDOR
-  # Do the tests fail with the tool of older commits? Machines with AVX-512 cannot tell and stop at once. This job does not fail.
+  # Do the tests fail with the tool of older commits (`here`: this one)? Machines with AVX-512 cannot tell; they run the programs without the tool.
+  # The first machine also tries the deliberate bugs named in `mutant`. This job does not fail.
   older:
     if: ${{ inputs.commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
-    env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}', MUTANT: '${{ inputs.mutant }}' }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: |
-          grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "has AVX-512, nothing to do"; exit 0; fi
-          rustup target add x86_64-unknown-linux-musl; if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
-          for c in $COMMITS; do echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
+          grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; if grep -q avx512f /proc/cpuinfo; then [ -n "$TESTS" ] && bash tests/arrive.sh /bin/true $TESTS || true; exit 0; fi
+          if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
+          for c in $COMMITS; do [ $c = here ] && c=$GITHUB_SHA; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
             [ -n "$TESTS" ] && bash tests/arrive.sh $B $TESTS || true; [ -n "$VENDOR" ] && sudo bash tests/vendor.sh $B $VENDOR || true; done
+      - if: ${{ !cancelled() && inputs.mutant && matrix.n == 1 }}
+        run: git checkout -q -f $GITHUB_SHA; rustup target add x86_64-unknown-linux-musl; python3 -u tools/mutants.py . /tmp/mut "$MUTANT" 100000 0/1
   criu:
     if: ${{ inputs.frozen }}
     runs-on: ubuntu-24.04
