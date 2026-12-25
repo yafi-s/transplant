@@ -29,6 +29,9 @@ for p, q in prog.items():
         for where, i in (("sure", 0), ("elsewhere", 1)):
             for x, n in lib.get(f, {}).get(where, {}).items(): u = use[x][p]; u[i] += n; u[2].add(os.path.basename(f))
 print("## Which programs contain such instructions\n\nCounted in every file with code that a program maps, in functions with known bounds (sure). Code between functions is counted apart: data there can look like instructions.\nCode generated while the program runs (Java, Node.js, oneDNN) is not in the files. Containing an instruction does not mean running it.\n\n| Feature | Missing on | Programs (sure) | Files | Between functions only |\n|---|---|---|---|---|")
+rest = []
 for x in sorted(use, key=lambda x: (flag(x) not in diff, x)):
+    if flag(x) not in diff: rest.append(x + (" (on every machine)" if has(C[0], flag(x)) == "yes" else "")); continue   # no machine differs in it
     s = {p: u for p, u in use[x].items() if u[0]}; e = sorted(p for p, u in use[x].items() if not u[0]); g = collections.defaultdict(list); [g[u[0]].append(p) for p, u in s.items()]
     miss = [short(c) for c in C if has(c, flag(x)) == "-"]; print(f"| {x} | {'every machine' if len(miss) == len(C) else ', '.join(miss) or 'none'} | {'; '.join(', '.join(sorted(v)) + f' ({n})' for n, v in sorted(g.items(), reverse=True)) or '-'} | {', '.join(sorted({f for u in s.values() for f in u[2]})[:8]) or '-'} | {', '.join(e[:12]) or '-'} |")
+print(f"\nAlso found, but no two of our machines differ in them: {', '.join(rest)}. Those that no machine has are chosen by CPU at run time and never run here.")
