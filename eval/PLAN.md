@@ -155,10 +155,12 @@ Written before it started, and after the results of the first two were known. Th
 the other runs, and they are reported whatever comes out.
 
 - **The tool:** commit `ae8b0bbf5469b28cdd7f8876884ff59b7987691c`, on `dev/start`. Named on 2026-12-25, before the run started. Every step uses it, and it does not change. Against de3feb8 the supervisor and the handling of what is kept
-  beside the snapshot have changed. In the translator's file only the way some lists are stored is different; the developers say that the translations are the same, and we have not compared them.
+  beside the snapshot have changed. In the translator's file only the way some lists are stored is different; the developers let both versions translate the same frozen programs (`x265`, `openssl`, `ffmpeg_av1`, `torch_tf`:
+  92, 27, 205 and 41 functions, 465,990 generated instructions) and report that all of them are identical.
 - **Its tests.** Seqtest 51837574255 (1,058,495 generated programs, 0 failures) ran on a version that differs in one line of the supervisor. `arrive` 51839909657 ran on the same `src/` except for the test program `src/bin/seqtest.rs`, and
   drew two EPYC 7763: no failure, second wakes included; de3feb8, run beside it, fails the new test of second wakes 24 times out of 24, as it should. The developers report that `arrive` and `vendor` passed on a Ryzen 7 5800X.
-  The run starts only after 51840975406, the same two tests on the runners, has shown no failure on a machine without AVX-512.
+  The run was to start only after 51840975406, the same two tests on the runners, had shown no failure on a machine without AVX-512. **It showed one**, although GitHub marks that run green: on an EPYC 9V74 that hides AVX-512 the test
+  `thread_execs_while_translating` hung and was stopped after 20 s; it normally takes half a second. On an EPYC 7763 in the same run it passed. The start is on hold.
 - **Snapshots:** the 178 of the second run (51818996226). Nothing is frozen. One of them, `llama` from a CPU with AMX, is known to be broken, fails with plain CRIU too, and is expected to fail again; it counts.
 - **Wakes,** all on machines without AVX-512, 30 s each, with the definition of success of the other runs: `criu`, `transplant` (first wake: everything the tool keeps beside the snapshot is deleted before), one fresh start on the same
   machine after it, `transplant+cached` (second wake), and for the first of the three snapshots of each start `transplant+third`, a third wake. No repeat replaces a first wake.
