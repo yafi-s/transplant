@@ -111,8 +111,8 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   program's code while it runs; all 35,693 changes were noticed.
 - 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
-- What random programs cannot see has 75 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
-  translation, threads that end, code that changes, libraries that replace each other. 70 of them were seen to fail on a version before their fix.
+- What random programs cannot see has 76 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
+  translation, threads that end, code that changes, libraries that replace each other. 71 of them were seen to fail on a version before their fix.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; and for
 some hours the tool silently used the wrong vendor's table. Each of these is now a test.

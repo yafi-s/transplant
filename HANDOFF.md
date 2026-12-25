@@ -3,7 +3,7 @@
 **`main`:** tool code of de3feb8, with both registered evaluations (`eval/RESULTS.md`), README, paper (`paper/paper.tex`, 7 pages) and the picture of a recorded wake (`demo/`).
 - First run, 18f6a0c: 156 of 156 snapshots of 26 real programs right, 0.50 of the speed of a fresh start. Beside it Intel SDE 132 of 156, Dr.avx 5 of 156, CRIU alone 0.
 - Second run, de3feb8: 153 of 154, 0.71. The failure is a snapshot that CRIU had damaged (AMX).
-- Tests: 1,058,437 random programs without a difference, 185 deliberate bugs (167 caught, 18 without effect), 75 programs for the supervisor (70 seen to fail before a fix).
+- Tests: 1,058,437 random programs without a difference, 185 deliberate bugs (167 caught, 18 without effect), 76 programs for the supervisor (71 seen to fail before a fix).
 
 **`dev/start` (53e9028):** wakes start faster, translation unchanged. Repeated wake of PyTorch training a transformer 667 -> about 310 ms on a Ryzen 7 5800X (144 of them CRIU), bash 74 -> 40.
 Its suites run on `dev/lower` (aee7666 and later). When they are green: a third registered run, prepared in `eval/PLAN.md` on `dev/eval`, on the snapshots of the second, with de3feb8 beside it in the same jobs.
