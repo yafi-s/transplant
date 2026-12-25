@@ -1,6 +1,6 @@
 """ops.py            one hash per operation, from a fresh start
 ops.py NAME       do NAME once between two SIGUSR1, for step.c, and print its hash
-ops.py =NAME      the same with an operation of ../w/torch_ops.py, exactly as the frozen program does it"""
+ops.py =NAME      the same with an operation of ../w/torch_ops.py, on the same numbers as the frozen program; one thread, because step.c follows one"""
 import ctypes, hashlib, sys
 import torch
 torch.set_num_threads(1); torch.manual_seed(0); F = torch.nn.functional
@@ -11,7 +11,7 @@ OPS = dict(adamw=adamw, adamw_not_foreach=lambda: adamw(foreach=False), sqrt=lam
 sha = lambda t: hashlib.sha256(t.contiguous().numpy().tobytes()).hexdigest()[:16]
 if len(sys.argv) > 1:
     f = OPS.get(sys.argv[1])
-    if sys.argv[1][0] == "=": g = {}; exec(open(__file__.replace("vendor/ops.py", "w/torch_ops.py")).read().split("for i in itertools")[0], g); f = g["OPS"][sys.argv[1][1:]]
+    if sys.argv[1][0] == "=": g = {}; exec(open(__file__.replace("vendor/ops.py", "w/torch_ops.py")).read().split("for i in itertools")[0], g); torch.set_num_threads(1); f = g["OPS"][sys.argv[1][1:]]
     f(); f(); r = ctypes.CDLL(None)["raise"]; r(10); t = f(); r(10); print(sys.argv[1], sha(t))
 else:
     for n, f in OPS.items(): print(n, sha(f()), flush=True)
