@@ -193,8 +193,9 @@ fn tidy(ops: &mut Vec<Op>, f: &mut InstructionInfoFactory, pool: (u64, u64)) {
             let Some((d, v)) = copy(&ops[k].i).filter(|c| c.0 < VIRTUAL && c.1 >= VIRTUAL && ops[k].i.ip() == 0) else { k += 1; continue }; if wanted(&ops[k + 1..], v) { k += 1; continue }
             let mut s = None; for l in (0..k).rev() { let u = ops[l].u; let t = ops[l].t; let begins = t == Some((v, false)); if u.w >> d & 1 != 0 || (u.r >> d & 1 != 0 && !begins) { k += 1; continue 'then } if begins { s = Some(l); break } if u.w >> v & 1 != 0 && t != Some((v, true)) { k += 1; continue 'then } }
             let Some(s) = s else { k += 1; continue };
-            // From the moment d changes, nothing may fault any more: the original instruction could not be repeated.
-            let same = copy(&ops[s].i) == Some((v, d)); let c = if same { (s + 1..k).find(|l| ops[*l].t == Some((v, true))).unwrap_or(k) } else { s }; if (c + 1..k).any(|l| ops[l].faults) { k += 1; continue }
+            // From the moment d changes, nothing may fault any more: the original instruction could not be repeated. A gather is the one
+            // instruction that has written part of its target when it faults, so its own fault counts too.
+            let same = copy(&ops[s].i) == Some((v, d)); let c = if same { (s + 1..k).find(|l| ops[*l].t == Some((v, true))).unwrap_or(k) } else { s }; if (c + 1..k).any(|l| ops[l].faults) || (s..k).any(|l| ops[l].faults && ops[l].i.memory_index().is_vector_register() && ops[l].u.w >> v & 1 != 0) { k += 1; continue }
             // `t = t ^ t` does not read t, so there all of its operands are renamed.
             for l in s..k { let old = l == s && ops[l].u.r >> v & 1 != 0; ops[l].swap(f, v, d, |n| !old || n == 0) } if ops[s].i.ip() != 0 && same { k += 1; ops[k - 1] = Op::new(f, mv(d, d), pool); changed = true; continue } ops.remove(k); if same { ops.remove(s); } changed = true;
         }
