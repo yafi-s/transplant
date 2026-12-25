@@ -233,3 +233,6 @@ Their results are in [`RESULTS.md`](RESULTS.md).
   the handler, which 3a82c9e failed, nor about its frames going from AMD to Intel. Two extra runs with the same commit of the tool wake older snapshots for that: 8 of run 51766654791 and 18 of run 51749962414.
   6 of these 26 were frozen outside the handler. They are not part of the registered run and are reported separately.
 - Intel SDE was run by hand on 2026-12-25 (51812932929), with the owner's agreement to its licence as reported to us, and counts as part of the first registered run.
+- The moves between machines with AVX-512 are watched for 15 s after each wake, in both registered runs, not for 30 s. `full.py` had it so from the start; this plan did not say it.
+- Second registered run, written down afterwards: it has 178 snapshots instead of 180, because `llama` died on a CPU with AMX while it was being frozen. The moves were made on 17 machines instead of 18: one hung while it
+  downloaded the snapshots, never woke anything and was cancelled. The comparison of speeds by the vendor a program was frozen on was added after the first half had been seen; the registered comparison is reported beside it.

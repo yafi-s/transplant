@@ -97,6 +97,8 @@ First wakes start at very different times depending on where the program was fro
 
 ### Moves between two CPUs that both have AVX-512
 
+Watched for 15 s after each wake, not 30 s as in the main runs.
+
 | Run | Program | Direction | Plain CRIU | transplant |
 |---|---|---|---:|---:|
 | [51806956217](records/51806956217/table.md) | in_handler frozen inside | Intel to AMD | 0 of 30 | 30 of 30 |
@@ -126,7 +128,7 @@ Written by hand; the runs are those named above and here.
   trials.
 - **Intel SDE** (run [51812932929](records/51812932929/table.md), version 10.17, two EPYC 7763): attached to the restored programs before they ran on, it passes 132 of 156 wakes of real programs and 4 of 24 of constructed ones;
   transplant 156 and 24 in the same run. At the end of 178 of the 180 wakes SDE's libraries were in the program; the other two programs had died.
-  - 36 wakes go on with wrong lines, and every one of them is a snapshot with a thread at or near AVX-512 code. Without such a thread 124 of 128 pass and the other 4 stall. With one, 12 of 52 pass. The likely reason is not a
+  - 36 wakes go on with wrong lines, and every one of them is a snapshot with a thread at or near AVX-512 code. Real programs: without such a thread 120 of 124 pass and the other 4 stall; with one, 12 of 32 pass. Constructed ones: 4 of 4 and 0 of 20. The likely reason is not a
     mistake in SDE's arithmetic: plain CRIU does not bring the AVX-512 registers back on a CPU that has none, so SDE cannot know what was in them. We did not trace that.
   - 6 wakes of the two `llama` programs stall, which means fewer than three lines in 30 s; they run, slowly. 2 wakes die.
   - Speed: in the wakes that pass, SDE prints 0.12 times as many lines per second as transplant (18f6a0c) on the same snapshot; geometric mean over the medians of 26 programs, from 0.017 (`go_hash`) to 1.0 (`py_idle`,
@@ -234,6 +236,8 @@ Not captured: 2. Program and machine pairs not reached before the time limit: 0.
 
 ### Moves between two CPUs that both have AVX-512
 
+Watched for 15 s after each wake, not 30 s as in the main runs.
+
 | Run | Program | Direction | Plain CRIU | transplant |
 |---|---|---|---:|---:|
 | [51824336280](records/51824336280/table.md) | in_handler frozen inside | AMD to AMD | 22 of 22 | 22 of 22 |
@@ -291,11 +295,12 @@ Written by hand.
 - **`regs`** (constructed, no speed against a fresh start) prints half as many lines per second as in the first run: 525 to 528 against about 1,010 on the same model of CPU, for all six snapshots. Its results are right. The developers'
   explanation, which they reproduced and we have not checked: 99 % of its time is a waiting loop of its own, `dec ecx; jne`, whose four translated bytes now lie across the border of a cache line, so that a round takes two cycles
   instead of one. In the version of the first run they happened to lie within one line.
-- **Where.** All 8 machines without AVX-512 in the two halves were AMD EPYC 7763.
+- **Where.** All 8 machines without AVX-512 in the two halves were AMD EPYC 7763. The 178 snapshots come from 60 starts of 30 programs. Dr.avx and Intel SDE were not run again; their results belong to the first run.
 - **The moves between machines with AVX-512** (run 51824336280) were made on 17 machines instead of 18. The last one spent 39 minutes on its first download, hung in the second and never woke a program; we cancelled it, so GitHub shows the
   run as cancelled. Every machine wakes every snapshot in this step, so no snapshot is missing.
-- **Second wakes are slower than in the first run**: 0.15 s to the first new line instead of 0.11 s, median over the 26 real programs. By the tool's own account the largest item is finding out where every thread stands, for instance
-  0.08 s of the 0.15 s of `gzip`. First wakes are faster at the median (0.17 s instead of 0.20 s), but not everywhere: `np_sort` 0.47 instead of 0.36 s, most of it translation; `torch_mlp` 0.42 instead of 0.33 s, where the
+- **Second wakes are slower than in the first run**: 0.15 s to the first new line instead of 0.11 s, median over the 26 real programs. The extra 0.03 to 0.05 s show in pipelines of several processes (`gzip`, `zstd`, `xz`, `sqlite_cli`,
+  `x264`); others, such as `np_sort`, `torch_conv` and `x265`, take as long as before. In those pipelines the largest item in the tool's own account is finding out where every thread stands, 0.08 s of the 0.15 s of `gzip`. Whether
+  that is what grew we cannot say: the first run did not record it. First wakes are faster at the median (0.17 s instead of 0.20 s), but not everywhere: `np_sort` 0.47 instead of 0.36 s, most of it translation; `torch_mlp` 0.42 instead of 0.33 s, where the
   first run had snapshots from AMD only.
 - **`torch_mlp`** runs at 0.65 of a fresh start, below the 0.88 of the first run, because half of its snapshots now come from Intel, where it runs other code: 0.96 from AMD, 0.34 from Intel.
 - **`llama`** has 4 snapshots instead of 6. Frozen on a Xeon 6975P-C, which has AMX, the original died while CRIU took its second snapshot. The one snapshot from there fails with transplant and is counted as a failure. The snapshot

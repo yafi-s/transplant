@@ -74,7 +74,7 @@ class Run:
         for title, l in j["failures"]: o += ["", f"### {title}: {len(l) or 'none'}", *([""] + l if l else [])]
         if j["not_captured"] or j["skipped"]: o += ["", f"Not captured: {len(j['not_captured'])}. Program and machine pairs not reached before the time limit: {j['skipped']}. See the tables of the runs."]
         if self.rival: o += ["", "### Other tools, on the same snapshots\n", "| Run | Wakes of real programs that pass |", "|---|---|"] + [f"| {link(r)} | " + ", ".join(f"{m} {of(v['real'])}" for m, v in x["methods"].items() if v["real"][1]) + " |" for r, x in self.rival.items()]
-        if self.vendor: o += ["", "### Moves between two CPUs that both have AVX-512\n", "| Run | Program | Direction | Plain CRIU | transplant |", "|---|---|---|---:|---:|"] + [f"| {link(r)} | {p} | {d} | {of(v.get('criu')) or '-'} | {of(v.get('transplant')) or '-'} |" for r, x in self.vendor.items() for p, q in x["moves"].items() for d, v in sorted(q.items())]
+        if self.vendor: o += ["", "### Moves between two CPUs that both have AVX-512\n", f"Watched for {'/'.join(sorted({format(w, 'g') for x in self.vendor.values() for w in x['window'] if w}))} s after each wake, not {d['Window']} s as in the main runs.\n", "| Run | Program | Direction | Plain CRIU | transplant |", "|---|---|---|---:|---:|"] + [f"| {link(r)} | {p} | {d} | {of(v.get('criu')) or '-'} | {of(v.get('transplant')) or '-'} |" for r, x in self.vendor.items() for p, q in x["moves"].items() for d, v in sorted(q.items())]
         return "\n".join(o)
 def compare(a, b):
     """The speed of every program in the first run and in the second: rows of (program, first, second, second / first)"""
