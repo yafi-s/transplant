@@ -50,7 +50,8 @@ struct Region { base: u64, used: u64, pool: std::sync::Arc<std::sync::Mutex<Pool
 const REGION: u64 = 4 << 20;
 
 #[derive(Default, Debug)]
-pub struct Stats { pub traps: u64, pub executed: u64, pub cleared: u64, pub ambiguous: u64, pub rewound: u64, /// samples per address: original address for translated code, page for the rest
+pub struct Stats { pub traps: u64, pub executed: u64, pub cleared: u64, pub ambiguous: u64, pub rewound: u64, /// signal frames of the CPU before, completed by hand
+    pub frames: u64, /// samples per address: original address for translated code, page for the rest
     pub profile: Option<HashMap<(u64, bool), u64>>, pub functions: u64, /// taken over from earlier wakes
     pub recalled: u64, /// events by kind: how many, and microseconds spent handling them
     pub events: BTreeMap<String, (u64, f64)>, pub slow_forms: BTreeMap<String, u64>, pub by_form: BTreeMap<String, u64> }
@@ -189,15 +190,16 @@ impl Tracer {
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at, &stops)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
-        let mut part = false; let mut others: Vec<u64> = vec![]; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; others = all.iter().flat_map(|i| [i.near_branch_target(), if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else { 0 }]).filter(|a| *a != 0).collect(); func = Some(near(all, at, |a| s.map.contains_key(&a))); part = true }
-        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::with(&ins, &others);
-        // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
-        let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
+        let mut part = false; let mut rest: Vec<iced_x86::Instruction> = vec![]; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; let piece = near(all, at, |a| s.map.contains_key(&a)); rest = func.replace(piece).unwrap(); part = true }
+        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::with(&ins, &rest, &[]);
+        // Code goes within reach of the module's jumps and data (2 GB, and some to spare). The same file may be mapped a second time far away.
+        let same: Vec<(u64, u64)> = maps.iter().filter(|x| !m.name.is_empty() && x.name == m.name && x.start.abs_diff(base) < 1 << 30).map(|x| (x.start, x.end)).chain([(m.start, m.end)]).collect(); let (first, end) = (same.iter().map(|x| x.0).min().unwrap(), same.iter().map(|x| x.1).max().unwrap());
+        let near = |r: &Region| in_reach(r.base, first, end) && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
-            let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = if m.name.is_empty() { m.start } else { maps.iter().find(|x| x.name == m.name).unwrap().start }; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
+            let got = gap(&maps, first, end); if got.is_none() && self.verbose { eprintln!("transplant: no free address space near {at:#x}") }
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; if self.blob.is_some() && self.spaces[&pid].blob.is_none() { let a = self.new_area(tid)?; self.spaces.get_mut(&pid).unwrap().areas.push(a) } // brings the model with it
-        let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose, &others) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
+        let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose, &room) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
         { let mut from: Vec<(u64, u64)> = vec![]; for i in &ins { match from.last_mut() { Some(r) if r.1 == i.ip() => r.1 = i.next_ip(), _ => from.push((i.ip(), i.next_ip())) } } let hash = original(&mut mem, &from, &stops);
             let u = Unit { from, hash: hash.unwrap_or(0), at: dst, code: t.code.clone(), map: t.map.iter().map(|(a, b)| (*a, *b)).collect(), back: t.back.clone(), side: t.live.iter().map(|(a, l)| (*a, (*l, t.valid.get(a).copied().unwrap_or(0), room.fits(*a)))).collect(), free: t.free.clone(), homes: t.homes.clone(), jumps: vec![], loose };
@@ -258,14 +260,33 @@ impl Tracer {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let mut m = Remote(pid); let mut b = [0u8; 8]; if m.read(r.rsp, &mut b).is_err() { return Ok(()) } let back = u64::from_le_bytes(b);
         self.th.get_mut(&tid).unwrap().frames.last_mut().unwrap().rsp = r.rsp + 8; let s = self.spaces.entry(pid).or_default(); if !s.returns.contains_key(&back) { let mut o = [0u8]; if m.read(back, &mut o).is_ok() { s.returns.insert(back, o[0]); poke(pid, back, &[0xcc])?; } } Ok(())
     }
+    /// Threads may have been frozen inside a signal handler. The state it interrupted is in a frame that the kernel of the old CPU wrote; this kernel
+    /// will ignore what it does not know there, so we have to be present when the handler returns.
+    pub fn watch_returns(&mut self, pid: i32, at: &[u64]) -> Result<()> {
+        if self.native { return Ok(()) } for a in at { let mut b = [0u8; 8]; if Remote(pid).read(*a, &mut b).is_err() || !(b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] || b[..5] == [0xb8, 15, 0, 0, 0]) { continue } self.spaces.entry(pid).or_default().returns.insert(*a, b[0]); poke(pid, *a, &[0xcc])? } Ok(())
+    }
+    /// The vector state in a signal frame of a CPU with AVX-512, if there is one at `rsp`.
+    fn old_frame(&self, pid: i32, rsp: u64) -> Option<Cpu> {
+        let mut m = Remote(pid); let mut p = [0u8; 8]; m.read(rsp + 224, &mut p).ok()?; let fp = u64::from_le_bytes(p); let mut h = [0u8; 576]; m.read(fp, &mut h).ok()?; let w = |o: usize| u32::from_le_bytes(h[o..o + 4].try_into().unwrap()); let size = w(480) as usize;
+        if w(464) != 0x4650_5853 || w(472) & 0xe0 == 0 || !(2432..65536).contains(&size) { return None } let mut x = vec![0u8; size]; m.read(fp, &mut x).ok()?; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap());
+        // Intel leaves a gap for a feature that is gone; AMD does not. The size tells which.
+        let (k, high, more) = if size >= 2688 { (1088, 1152, 1664) } else { (832, 896, 1408) }; let mut c = Cpu { mxcsr: w(24), ..Default::default() };
+        for n in 0..16 { if bv & 2 != 0 { c.z[n][..16].copy_from_slice(&x[160 + 16 * n..][..16]) } if bv & 4 != 0 { c.z[n][16..32].copy_from_slice(&x[576 + 16 * n..][..16]) } if bv & 0x40 != 0 { c.z[n][32..].copy_from_slice(&x[high + 32 * n..][..32]) } if bv & 0x80 != 0 { c.z[16 + n].copy_from_slice(&x[more + 64 * n..][..64]) } }
+        if bv & 0x20 != 0 { for n in 0..8 { c.k[n] = u64::from_le_bytes(x[k + 8 * n..][..8].try_into().unwrap()) } } Some(c)
+    }
     /// Is this the breakpoint where a handler returns? Then bring the interrupted state back.
     fn returning(&mut self, tid: i32) -> Result<bool> {
         let pid = self.th[&tid].pid; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; let at = r.rip - 1; let Some(&byte) = self.spaces.get(&pid).and_then(|s| s.returns.get(&at)) else { return Ok(false) };
         // Handlers left by longjmp never come back here; drop their frames too.
+        let old = if self.th[&tid].frames.iter().any(|f| f.rsp == r.rsp) { None } else { self.old_frame(pid, r.rsp) };
         let t = self.th.get_mut(&tid).unwrap(); if let Some(i) = t.frames.iter().rposition(|f| f.rsp == r.rsp) { let cut = t.frames.split_off(i); let gone: Vec<u64> = cut[1..].iter().filter_map(|f| f.area).chain(t.area).collect(); let f = cut.into_iter().next().unwrap(); t.area = f.area; if f.area.is_none() { t.sh = f.sh } else { r.gs_base = f.area.unwrap() } if let Some(s) = self.spaces.get_mut(&pid) { s.areas.extend(gone) } }
         // Perform the instruction the breakpoint replaced: glibc and musl use `mov rax, 15` (7 bytes) or `mov eax, 15` (5 bytes), then `syscall`.
         let mut b = [0u8; 8]; let _ = Remote(pid).read(at, &mut b); b[0] = byte; let n = if b[..7] == [0x48, 0xc7, 0xc0, 15, 0, 0, 0] { 7 } else if b[..5] == [0xb8, 15, 0, 0, 0] { 5 } else { eprintln!("transplant: unusual signal return at {at:#x}"); 0 };
-        if n > 0 { r.rax = 15; r.rip = at + n } else { poke(pid, at, &[byte])?; self.spaces.get_mut(&pid).unwrap().returns.remove(&at); r.rip = at } r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; Ok(true)
+        if n > 0 { r.rax = 15; r.rip = at + n } else { poke(pid, at, &[byte])?; self.spaces.get_mut(&pid).unwrap().returns.remove(&at); r.rip = at } r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?;
+        if let Some(o) = old.filter(|_| n > 0) { // let the kernel do its part, then add what it has left out
+            pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; let mut late = vec![]; loop { let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 == 0 { if libc::WSTOPSIG(st) == libc::SIGTRAP { break } late.push(libc::WSTOPSIG(st)) } pt(libc::PTRACE_SINGLESTEP, tid, 0, 0)?; }
+            let (mut r, mut c) = self.load(tid)?; self.uncover(tid, c.rip)?; c.z = o.z; c.k = o.k; c.mxcsr = o.mxcsr; self.store(tid, &mut r, &c)?; for s in late { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, s) }; } self.stats.frames += 1;
+        } Ok(true)
     }
 
     /// A memory access in translated code faulted. Go back to the state before the original instruction and perform it in software, which
@@ -410,7 +431,7 @@ impl Tracer {
                 self.th.insert(new, Thread { pid, sh, started: false, area: na, frames: vec![], entering: false }); if pid == old { if let Some(a) = na { let k = self.th.get_mut(&tid).unwrap(); let (sa, ss) = (k.area.replace(a), std::mem::replace(&mut k.sh, self_shadow(&c))); self.push(tid)?; let k = self.th.get_mut(&tid).unwrap(); k.area = sa; k.sh = ss; } } if let Some(s) = self.early.remove(&new) { self.event(new, libc::WSTOPSIG(s), s >> 16)? }
                 pt(libc::PTRACE_CONT, tid, 0, 0)?;
             }
-            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); t.pid = tid; t.area = None; self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
+            libc::PTRACE_EVENT_EXEC => { let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); t.pid = tid; t.area = None; self.spaces.remove(&tid); if approx::source() != 0 { self.faithful(tid)? } if let Some(v) = std::env::var("TRANSPLANT_TEST_RETURN").ok().and_then(|v| u64::from_str_radix(&v, 16).ok()) { self.watch_returns(tid, &[v])? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             libc::PTRACE_EVENT_STOP => {
                 let t = self.th.get_mut(&tid).unwrap(); let first = !std::mem::replace(&mut t.started, true); if first { if let Some(a) = t.area { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = a; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } }
                 if !first && matches!(sig, libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) { pt(libc::PTRACE_LISTEN, tid, 0, 0)?; } else { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
@@ -429,6 +450,16 @@ fn self_shadow(c: &Cpu) -> Shadow { Shadow { z: c.z.to_vec(), k: c.k } }
 /// Write to a process regardless of page protection.
 /// Hash of original code. `None` if it cannot be read.
 fn original(m: &mut Remote, from: &[(u64, u64)], stops: &BTreeMap<u64, (u8, u8)>) -> Option<u64> { let mut h = cache::START; for (a, b) in from { let mut v = vec![0u8; (b - a) as usize]; m.read(*a, &mut v).ok()?; unstop(stops, *a, &mut v); h = cache::hash(h, &v) } Some(h) }
+/// Can code in a region at `r` reach everything in a module, and be reached from it, with 32-bit distances?
+fn in_reach(r: u64, first: u64, end: u64) -> bool { const FAR: u64 = 3 << 29; r.abs_diff(first) < FAR && (r + REGION).abs_diff(first) < FAR && r.abs_diff(end) < FAR && (r + REGION).abs_diff(end) < FAR }
+/// Free address space for a region in reach of a module, as close as possible. Not right behind the heap, which grows.
+fn gap(maps: &[elf::Map], first: u64, end: u64) -> Option<u64> {
+    let mut best: Option<u64> = None; let mut from = 1u64 << 16; let mut heap = false; let edge = elf::Map { start: 0x7fff_ffff_0000, end: 0x7fff_ffff_0000, exec: false, off: 0, name: String::new() };
+    for x in maps.iter().filter(|x| x.start < edge.start).chain([&edge]) {
+        let lo = if heap { from + (256 << 20) } else { from }; if x.start >= lo + REGION { for p in [lo, x.start - REGION, (first.max(lo)).min(x.start - REGION)] { if in_reach(p, first, end) && best.is_none_or(|b| p.abs_diff(first) < b.abs_diff(first)) { best = Some(p) } } }
+        from = from.max(x.end); heap = x.name == "[heap]" }
+    best.map(|p| p & !4095)
+}
 /// Undo our changes in a copy of code read from `at`.
 fn unstop(stops: &BTreeMap<u64, (u8, u8)>, at: u64, b: &mut [u8]) { for (a, (was, ours)) in stops.range(at..at + b.len() as u64) { let x = &mut b[(a - at) as usize]; if x == ours { *x = *was } } }
 fn poke(pid: i32, a: u64, b: &[u8]) -> Result<()> { use std::os::unix::fs::FileExt; std::fs::OpenOptions::new().write(true).open(format!("/proc/{pid}/mem"))?.write_all_at(b, a) }

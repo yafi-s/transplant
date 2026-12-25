@@ -141,8 +141,8 @@ instructions was pointed out in 2013~\cite{dawson2013}; we have not found a repo
 We measured \ins{rcpps} and \ins{rsqrtps} for every significand on eight CPU models. There is one table per vendor, of 2{,}048 to 8{,}192 entries. If a snapshot
 comes from the other vendor, \sys{} finds these instructions in all functions of all mapped files (\TorchApprox{} in our PyTorch process), puts a breakpoint
 on each, and translates the functions that are reached, with a table lookup in place of the instruction. This works on CPUs with AVX-512 as well, where
-everything else runs natively. The tables agree with the hardware for all $2^{32}$ inputs on both vendors. \pending{With them, \DriftFixed{} moved
-training runs keep their results.}
+everything else runs natively. The tables agree with the hardware for all $2^{32}$ inputs on both vendors. With them, \DriftFixed{} moves of two
+PyTorch programs from AMD to Intel went on exactly as on the source machine; with plain CRIU, 0 of 16 of the same snapshots did.
 
 The goal is that a program goes on as it would have on the CPU it came from, not that it equals a fresh start on the new one: MKL's choice was made and stays.
 The x87 functions also differ between vendors, by one unit in the last of 64 places. There is no table for those; \sys{} reports the first use.

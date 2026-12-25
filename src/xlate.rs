@@ -166,11 +166,11 @@ struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the fun
     asked: bool, /// second half of the memory operand, loaded before anything is written
     early: Option<Register> }
 
-pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false, &[]) }
-/// `loose`: the code was generated at run time, and its generator may still change constants in it. `others`: see `Room::with`.
-pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool, others: &[u64]) -> Result<Translation, IcedError> {
+pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false, &Room::new(ins)) }
+/// `loose`: the code was generated at run time, and its generator may still change constants in it. `room`: where jumps may stand.
+pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool, room: &Room) -> Result<Translation, IcedError> {
     // Which instructions need the model shows only when they are translated, but the analysis depends on it.
-    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose, others)?; if let Some(t) = t { return Ok(t) } slow = met }
+    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose, room)?; if let Some(t) = t { return Ok(t) } slow = met }
 }
 fn touches_memory(i: &Instruction) -> bool { thread_local! { static F: std::cell::RefCell<InstructionInfoFactory> = std::cell::RefCell::new(InstructionInfoFactory::new()) } F.with(|f| !f.borrow_mut().info(i).used_memory().is_empty()) }
 /// Instructions that need the model: always (`true`), or for some operand values.
@@ -182,11 +182,13 @@ pub struct Room { at: HashMap<u64, (u64, bool)>, targets: std::collections::BTre
     calls: std::collections::HashSet<u64>, /// there is a jump whose targets cannot be read off the code: any instruction may be one
     table: bool }
 impl Room {
-    pub fn new(ins: &[Instruction]) -> Room { Room::with(ins, &[]) }
-    /// `others`: places in this function that code elsewhere is known to go to, such as the way back from its cold part, or an exception handler.
-    pub fn with(ins: &[Instruction], others: &[u64]) -> Room {
+    pub fn new(ins: &[Instruction]) -> Room { Room::with(ins, &[], &[]) }
+    /// `rest`: instructions of the same function that are not among `ins`, if only a piece of it is translated: they jump into the piece like any
+    /// other, also through tables. `others`: places in this function that code elsewhere is known to go to, such as the way back from its cold
+    /// part, or an exception handler.
+    pub fn with(ins: &[Instruction], rest: &[Instruction], others: &[u64]) -> Room {
         let mut targets: std::collections::BTreeSet<u64> = others.iter().copied().collect(); let mut calls = std::collections::HashSet::new(); let mut table = false;
-        for i in ins {
+        for i in ins.iter().chain(rest) {
             let t = i.near_branch_target(); if t != 0 { targets.insert(t); } if i.mnemonic() == Mnemonic::Endbr64 { targets.insert(i.ip()); }
             if matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall) { targets.extend([i.ip(), i.next_ip()]); calls.insert(i.ip()); }
             if i.is_ip_rel_memory_operand() { targets.insert(i.ip_rel_memory_address()); } // the address of a label, or data between the code
@@ -199,13 +201,15 @@ impl Room {
         let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; p = *next; if p >= at + 5 { return true } if self.table || !plain { return false } }
     }
 }
+/// Every place this code names as a target or an address: what `Room::with` wants to know about code outside the function.
+pub fn aims<'a>(ins: impl Iterator<Item = &'a Instruction>) -> Vec<u64> { let mut v = vec![]; for i in ins { let t = i.near_branch_target(); if t != 0 { v.push(t) } if i.is_ip_rel_memory_operand() { v.push(i.ip_rel_memory_address()) } } v }
 /// Would a jump at `at` overlap one that is there already?
 pub fn clash<T>(jumps: &BTreeMap<u64, T>, at: u64) -> bool { jumps.range(at.saturating_sub(4)..at + 5).any(|j| *j.0 != at) }
 /// The jumps that overwrite the instruction at `ip` without beginning there. They have to go before the program continues at `ip`.
 pub fn covering<T>(jumps: &BTreeMap<u64, T>, ip: u64) -> Vec<u64> { jumps.range(ip.saturating_sub(4)..ip).map(|x| *x.0).collect() }
 /// Calls after which translated code can go on at once: there is a next instruction, and room for a jump at it.
 pub fn returns(ins: &[Instruction], room: &Room) -> Vec<usize> { (0..ins.len()).filter(|j| matches!(ins[*j].flow_control(), FlowControl::Call | FlowControl::IndirectCall) && ins.get(j + 1).is_some_and(|x| x.ip() == ins[*j].next_ip()) && room.fits(ins[*j].next_ip())).collect() }
-fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool, others: &[u64]) -> Result<(Option<Translation>, Set), IcedError> {
+fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool, room: &Room) -> Result<(Option<Translation>, Set), IcedError> {
     let mut recs: Vec<(CodeLabel, Vec<u8>)> = vec![]; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
     let mut used = 0u32; let mut fx = vec![Fx::default(); n];
     for (j, i) in ins.iter().enumerate() {
@@ -262,7 +266,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     let own = (0..n).filter(|j| foreign(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
     let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), loose, recs: vec![], drop: vec![], asked: false, early: None };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, &Room::with(ins, others)); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, room); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.a.zero_bytes()?; g.save_free()?; g.guard(live[ei] | both, None)?; g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }

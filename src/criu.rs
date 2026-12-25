@@ -42,6 +42,10 @@ pub fn pstree(dir: &Path) -> std::io::Result<Vec<Task>> {
     Ok(entries(&dir.join("pstree.img"))?.iter().filter_map(|e| { let f = fields(e)?; Some(Task { pid: int(&f, 1)? as i32, threads: ints(&f, 5).into_iter().map(|x| x as i32).collect() }) }).collect())
 }
 
+/// Where the signal handlers of a process return to (`sa_restorer`).
+pub fn restorers(dir: &Path, pid: i32) -> Vec<u64> {
+    (|| { let e = entries(&dir.join(format!("core-{pid}.img"))).ok()?; let f = fields(e.first()?)?; let t = fields(msg(&f, 3)?)?; let mut v: Vec<u64> = t.iter().filter_map(|(k, v)| match v { Val::Bytes(b) if *k == 15 => { let s = fields(b)?; (int(&s, 1)? > 1).then(|| int(&s, 3)).flatten() } _ => None }).filter(|a| *a != 0).collect(); v.sort(); v.dedup(); Some(v) })().unwrap_or_default()
+}
 /// Vendor of the CPU the program was frozen on, as `approx` numbers them. 0 if the images do not tell.
 pub fn vendor(dir: &Path) -> u8 { (|| { let e = entries(&dir.join("cpuinfo.img")).ok()?; let f = fields(e.first()?)?; Some(match int(&fields(msg(&f, 1)?)?, 1)? { 1 => crate::approx::INTEL, 2 => crate::approx::AMD, _ => 0 }) })().unwrap_or(0) }
 

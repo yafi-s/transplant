@@ -31,6 +31,7 @@ fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
     let v = wanted().unwrap_or_else(|| criu::vendor(&dir)); if v != 0 { approx::expect(v) } else if std::env::var_os("TRANSPLANT_SOURCE").is_none() {
         eprintln!("transplant: WARNING: the snapshot does not say which CPU it comes from. If that was made by another vendor than this one, rcpps and rsqrtps will give the program other numbers than before.\ntransplant: freeze with `criu dump --cpu-cap=cpu`, or set TRANSPLANT_SOURCE=intel, amd or none") } if std::env::var("TRANSPLANT_CACHE").as_deref() != Ok("off") { t.recall(dir.join("transplant.cache")) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
+    for p in &tree { t.watch_returns(p.pid, &criu::restorers(&dir, p.pid))? }
     for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
     let r = t.run(); t.save(); r?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }

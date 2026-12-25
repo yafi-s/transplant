@@ -220,10 +220,10 @@ enum Why { Entry, Return, Side }
 /// The jumps the supervisor would write into the original code: at function entries, where calls return to, and where control has come in from
 /// outside several times. All branches in the program are known here, as if the supervisor had looked through the whole module.
 fn jumps(p: &Program) -> BTreeMap<u64, Why> {
-    let others = |n: usize| -> Vec<u64> { p.f.iter().enumerate().flat_map(|(m, f)| f.ins.iter().enumerate().map(move |(k, x)| ((m, k), x))).filter(|(at, _)| at.0 != n || !p.listed(*at)).flat_map(|(_, x)| [x.i.near_branch_target(), if x.i.is_ip_rel_memory_operand() { x.i.ip_rel_memory_address() } else { 0 }]).filter(|t| *t != 0).collect() }; let mut v = BTreeMap::new();
+    let others = |n: usize| xlate::aims(p.f.iter().enumerate().filter(|f| f.0 != n).flat_map(|f| f.1.ins.iter().map(|x| &x.i))); let rest = |n: usize| -> Vec<Instruction> { p.f[n].ins.iter().enumerate().filter(|(k, _)| !p.listed((n, *k))).map(|(_, x)| x.i).collect() }; let mut v = BTreeMap::new();
     let units: Vec<(usize, Vec<Instruction>)> = p.f.iter().enumerate().filter(|f| f.1.xlate).map(|(n, f)| (n, f.ins.iter().enumerate().filter(|(k, _)| p.listed((n, *k))).map(|(_, x)| x.i).collect())).collect();
-    for (n, ins) in &units { let f = &p.f[*n]; let room = xlate::Room::with(ins, &others(*n)); let e = f.ins[f.entry].i.ip(); if f.patched && room.fits(e) { v.insert(e, Why::Entry); } for j in xlate::returns(ins, &xlate::Room::new(ins)) { let r = ins[j].next_ip(); if room.fits(r) && !xlate::clash(&v, r) { v.entry(r).or_insert(Why::Return); } } }
-    if p.side { for (n, ins) in &units { let room = xlate::Room::with(ins, &others(*n)); for i in ins.iter().filter(|i| needs_avx512(i.code())) { let ip = i.ip(); if !Rng::new(p.init, ip).one_in(4) && room.fits(ip) && !xlate::clash(&v, ip) { v.entry(ip).or_insert(Why::Side); } } } }
+    for (n, ins) in &units { let f = &p.f[*n]; let room = xlate::Room::with(ins, &rest(*n), &others(*n)); let e = f.ins[f.entry].i.ip(); if f.patched && room.fits(e) { v.insert(e, Why::Entry); } for j in xlate::returns(ins, &xlate::Room::new(ins)) { let r = ins[j].next_ip(); if room.fits(r) && !xlate::clash(&v, r) { v.entry(r).or_insert(Why::Return); } } }
+    if p.side { for (n, ins) in &units { let room = xlate::Room::with(ins, &rest(*n), &others(*n)); for i in ins.iter().filter(|i| needs_avx512(i.code())) { let ip = i.ip(); if !Rng::new(p.init, ip).one_in(4) && room.fits(ip) && !xlate::clash(&v, ip) { v.entry(ip).or_insert(Why::Side); } } } }
     for a in xlate::covering(&v, p.start) { v.remove(&a); } v // no jump is written where a thread stands
 }
 
@@ -240,6 +240,7 @@ fn reference(p: &Program, mut c: Cpu, m: &Ram, mut pend: [Option<[u8; 32]>; 16])
         if i.memory_base() == Register::RSP && i.op0_kind() != OpKind::Memory { let a = (sp.wrapping_add(i.memory_displacement64())).wrapping_sub(STACK) as usize; let s = i.memory_size().size().max(1); if a + s > 4096 || known[a..a + s].iter().any(|k| !k) { return None } }
         if matches!(i.mnemonic(), Mnemonic::Pop | Mnemonic::Popfq) && !known[(sp - STACK) as usize] { return None }
         if strays(&c, i) { return None }
+        if i.flow_control() == FlowControl::IndirectCall && i.op0_kind() == OpKind::Register && !p.f.iter().any(|f| f.base == c.gpr[i.op0_register().number()]) { return None } // calls go to functions
         if i.mnemonic() == Mnemonic::Popfq && peek(sp).is_none_or(|v| v & !0x8d5 != 0x202) { return None } // no single-stepping, no alignment checks
         // The program's handler opens the pages and returns to the instruction: from then on it runs in the original code.
         macro_rules! fault { () => {{ if !p.mend || is_open() { t.stop = Stop::Fault; return Some(t) } let s = t.steps.last_mut().unwrap(); s.mended = true; c = s.c.clone(); callers.truncate(depth); open(true); set_ram(t.rams.last().unwrap()); t.rams.push(ram()); unit = None; before = false; for a in xlate::covering(&jumps, c.rip) { jumps.remove(&a); } continue }} }
@@ -284,8 +285,8 @@ impl Run<'_> {
     /// The step at which translated code handed instruction `ip` to the model, in state `c`. That is the next one at `ip`, unless the lowering
     /// does so only for some operands: then it is the first in which the state agrees.
     fn asked(&self, c: &Cpu, ip: u64) -> Option<usize> {
-        let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?; let k = self.p.at(ip)?;
-        if !matches!(self.p.f[k.0].ins[k.1].i.mnemonic(), Mnemonic::Vscalefps | Mnemonic::Vcvttss2usi | Mnemonic::Vcvttsd2usi | Mnemonic::Vcvtss2usi | Mnemonic::Vcvtsd2usi) || self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
+        let mut v = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == ip && self.t.steps[*s].tr); let first = v.next()?;
+        if self.diff(c, first, true).is_none() { return Some(first) } Some(v.find(|s| self.diff(c, *s, true).is_none()).unwrap_or(first))
     }
     fn hit(&mut self, k: &'static str) { *self.cov.n.entry(k).or_default() += 1 }
     /// The first difference between the state `c` (complete) plus memory and the reference before step `s`.
