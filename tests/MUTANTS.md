@@ -142,7 +142,7 @@ They alter the text of the translator but nothing a program can observe, as far 
 
 ## Survived
 
-- comparison: red zone overwritten (xlate.rs): a gap in the test: it entered generated code only where a call arrives or returns, and there the red zone holds nothing. The supervisor also enters it at the instruction that trapped, in the middle of a function. `within` in seqtest does that now; not run yet
+- comparison: red zone overwritten (xlate.rs): a gap in the test: random programs never stored anything at rsp-8, where it writes, and generated code was entered in the middle of a function only by a jump to a cold part. `tests/seq.txt` holds two programs now that see it; not run again yet
 - begin: said to be known where it depends on the way (xlate.rs): shows only where the state is put back, which few of the programs did. It is now run with SEQ_STEP=2; not run yet
 
 ## Not run yet

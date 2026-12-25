@@ -254,11 +254,15 @@ enum Why { Entry, Return, Side }
 fn room(p: &Program, ins: &[Instruction], r: xlate::Room) -> xlate::Room { if p.loose { r.loose(ins) } else { r } }
 /// How many bytes at the end of an instruction are a constant that the translation of generated code reads where it is.
 fn constant(i: &Instruction) -> u64 { match i.code() { Code::Mov_r64_imm64 => 8, Code::Mov_r32_imm32 => 4, Code::Mov_rm64_imm32 if i.op0_kind() == OpKind::Register => 4, _ => 0 } }
+/// Does it use the red zone: `true` if it reads there, `false` if it writes.
+fn below(i: &Instruction) -> Option<bool> { (i.memory_base() == Register::RSP && i.op_kinds().any(|k| k == OpKind::Memory) && (i.memory_displacement64() as i64) < 0).then(|| i.op0_kind() != OpKind::Memory) }
 /// Where the translation of function `n` begins, and where the jump to it is written: at its first instruction, or in the middle of it. There the
-/// red zone is in use, which it never is where a call arrives or returns.
+/// red zone may be in use, which it never is where a call arrives or returns. So most are between a store there and the load that brings it back.
 fn way_in(p: &Program, n: usize) -> u64 {
     let f = &p.f[n]; let mut r = Rng::new(p.init, 0x317 + n as u64); let v: Vec<u64> = f.ins.iter().enumerate().filter(|(k, x)| p.within && p.listed((n, *k)) && foreign(x.i.code())).map(|(_, x)| x.i.ip()).collect();
-    if v.is_empty() || r.one_in(3) { f.ins[f.entry].i.ip() } else { r.pick(&v) }
+    if v.is_empty() || r.one_in(3) { return f.ins[f.entry].i.ip() }
+    let red: Vec<u64> = v.iter().copied().filter(|a| { let k = f.ins.partition_point(|x| x.i.ip() < *a); f.ins[..k].iter().rev().find_map(|x| below(&x.i)) == Some(false) && f.ins[k..].iter().find_map(|x| below(&x.i)) == Some(true) }).collect();
+    if red.is_empty() || r.one_in(4) { r.pick(&v) } else { r.pick(&red) }
 }
 fn jumps(p: &Program) -> BTreeMap<u64, Why> {
     let others = |n: usize| xlate::aims(p.f.iter().enumerate().filter(|f| f.0 != n).flat_map(|f| f.1.ins.iter().map(|x| &x.i))); let rest = |n: usize| -> Vec<Instruction> { p.f[n].ins.iter().enumerate().filter(|(k, _)| !p.listed((n, *k))).map(|(_, x)| x.i).collect() }; let mut v = BTreeMap::new();
@@ -382,7 +386,8 @@ impl Run<'_> {
                 if p.zero && !matches!(why, Why::Side) && self.t.steps[self.cur].c.z[..16].iter().all(|z| z[32..] == [0; 32]) { unsafe { std::ptr::write_bytes((AREA + area::V as u64) as *mut u8, 0, 16); std::ptr::write_bytes((AREA + area::UP as u64) as *mut u8, 0x5b, 512) } self.hit("function or return entered with empty upper halves") } self.hit(match why { Why::Entry if k != f.entry => "enter generated code in the middle", Why::Entry => "enter function", Why::Return => "enter where a call returns", Why::Side => "enter through side entry" });
                 if matches!(why, Why::Entry) && k != f.entry { // does one of the sixteen quadwords below rsp hold something the program has put there?
                     let s = &self.t.steps[self.cur]; let top = (s.c.gpr[4] - STACK) as usize / 8; let used = |w: usize| s.known[w / 64] >> (w % 64) & 1 != 0; let (any, first) = ((top - 16..top).any(used), used(top - 1));
-                    if any { self.hit("enter generated code in the middle, red zone in use") } if first { self.hit("enter generated code in the middle, red zone in use right below rsp") } }
+                    if any { self.hit("enter generated code in the middle, red zone in use") } if first { self.hit("enter generated code in the middle, red zone in use right below rsp") }
+                    let sp = self.t.steps[self.cur].c.gpr[4]; let next = self.t.steps[self.cur..].iter().take_while(|s| s.c.gpr[4] == sp).find_map(|s| p.at(s.c.rip).and_then(|q| below(&p.f[q.0].ins[q.1].i))); if next == Some(true) { self.hit("enter generated code in the middle, red zone read afterwards") } }
                 if p.loose && !matches!(why, Why::Side) && self.r.one_in(3) { if let Some(v) = self.rewritten(&c, n, ip, a) { return v } } }
             else if foreign(x.i.code()) {
                 let u = self.u[n].as_ref();
@@ -408,10 +413,12 @@ impl Run<'_> {
     /// executed before the next comparison? The translation has to notice, say where it was entered, and leave everything as it was.
     fn rewritten(&mut self, c: &Cpu, n: usize, ip: u64, to: u64) -> Option<Verdict> {
         let mut can = vec![]; for s in &self.t.steps[self.cur..] { let Some(k) = self.p.at(s.c.rip).filter(|k| k.0 == n && self.p.listed(*k)) else { break }; if !s.tr { break } /* a call, for one: that is executed where it is, whatever it is by then */ can.push(self.p.f[n].ins[k.1].i); if s.mended { break } } if can.is_empty() { return None }
-        let i = self.r.pick(&can); let a = (i.ip() + self.r.below(i.len() as u64 - constant(&i))) as *mut u8; let was = unsafe { *a }; unsafe { *a = was ^ (1 + self.r.below(255)) as u8 } let mut d = c.clone(); let sig = enter(&mut d, to); unsafe { *a = was }
+        let i = self.r.pick(&can); let a = (i.ip() + self.r.below(i.len() as u64 - constant(&i))) as *mut u8; let was = unsafe { *a }; let m = ram(); unsafe { *a = was ^ (1 + self.r.below(255)) as u8 } let mut d = c.clone(); let sig = enter(&mut d, to); unsafe { *a = was }
         let bad = |s: String| Some(Verdict::Bad("rewritten code", format!("entering at {ip:x} with another byte in {i} at {:x}: {s}", i.ip()))); let t = &self.u[n].as_ref().unwrap().t; if sig != libc::SIGILL || !t.stale.contains(&d.rip) { return bad(format!("not noticed, signal {sig} at {:x}", d.rip)) }
         let from = unsafe { *((AREA + area::BUF as u64) as *const u64) }; if t.sites.iter().find(|x| x.0 == from).map(|x| x.1) != Some(ip) { return bad(format!("it does not say where it was entered, but {from:x}")) }
-        if d.gpr != c.gpr { return bad(format!("general registers {:x?} instead of {:x?}", d.gpr, c.gpr)) } if (0..16).any(|n| d.z[n][..32] != c.z[n][..32]) { return bad("vector registers changed".into()) } if (d.rflags ^ c.rflags) & 0xcd5 != 0 || d.mxcsr != c.mxcsr { return bad("flags changed".into()) } self.hit("changed code noticed on entering"); None
+        if d.gpr != c.gpr { return bad(format!("general registers {:x?} instead of {:x?}", d.gpr, c.gpr)) } if (0..16).any(|n| d.z[n][..32] != c.z[n][..32]) { return bad("vector registers changed".into()) } if (d.rflags ^ c.rflags) & 0xcd5 != 0 || d.mxcsr != c.mxcsr { return bad("flags changed".into()) }
+        // The red zone too, whether or not this program has something there.
+        let (now, from) = (ram(), 4096 + (c.gpr[4] - 128 - STACK) as usize); if let Some(a) = (from..8192).find(|a| m[*a] != now[*a]) { return bad(format!("stack at rsp{:+} changed", a as i64 - 4096 + STACK as i64 - c.gpr[4] as i64)) } self.hit("changed code noticed on entering"); None
     }
     /// Does anything look at one of these flags from step `s` on, before it is written? What the program did decides, not what it might have done.
     /// Control that leaves the translation, and a fault, show all of them.
@@ -599,7 +606,8 @@ impl Menu {
 }
 
 const APPROX: [Code; 12] = { use Code::*; [Rcpps_xmm_xmmm128, Rcpss_xmm_xmmm32, Rsqrtps_xmm_xmmm128, Rsqrtss_xmm_xmmm32, VEX_Vrcpps_xmm_xmmm128, VEX_Vrcpps_ymm_ymmm256, VEX_Vrcpss_xmm_xmm_xmmm32, VEX_Vrsqrtps_xmm_xmmm128, VEX_Vrsqrtps_ymm_ymmm256, VEX_Vrsqrtss_xmm_xmm_xmmm32, Rcpps_xmm_xmmm128, VEX_Vrsqrtps_ymm_ymmm256] };
-struct Maker<'a> { from: u8, r: Rng, m: &'a Menu, next: u32, st: Style }
+struct Maker<'a> { /// more functions that use the red zone
+    red: bool, from: u8, r: Rng, m: &'a Menu, next: u32, st: Style }
 impl Maker<'_> {
     fn op(&mut self, i: Instruction, to: Option<To>) -> Op { self.next += 1; Op { id: self.next, i, to } }
     fn any(&mut self, list: u8) -> Vec<Op> {
@@ -655,8 +663,9 @@ impl Maker<'_> {
     }
     fn control(&mut self, budget: i64, depth: usize, calls: &[usize], w: [u64; 5]) -> Vec<Op> {
         use Code::*; const J: [Code; 16] = [Jo_rel32_64, Jno_rel32_64, Jb_rel32_64, Jae_rel32_64, Je_rel32_64, Jne_rel32_64, Jbe_rel32_64, Ja_rel32_64, Js_rel32_64, Jns_rel32_64, Jp_rel32_64, Jnp_rel32_64, Jl_rel32_64, Jge_rel32_64, Jle_rel32_64, Jg_rel32_64]; let nop = |s: &mut Self| s.op(Instruction::with(Nopd), None); let br = |s: &mut Self, c: Code, t: To| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(t)) };
-        let red = |s: &mut Self| { let d = 8 * s.r.below(9) as i64; -128 + d }; let mut o = vec![];
-        match self.r.below(12) {
+        let red = |s: &mut Self| { let d = 8 * s.r.below(16) as i64; if s.red && s.r.one_in(3) { -8 } else { -128 + d } }; let mut o = vec![];
+        let what = if self.red && self.r.one_in(3) { 10 } else { self.r.below(12) };
+        match what {
             0..=2 if depth < 2 && budget > 4 => return self.counted(budget, depth, calls, w),
             3 | 4 => { let body = self.block(1 + self.r.clone().below(5) as i64, depth.max(1), calls, w); let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); o.extend(body); let v = self.tight(calls); o.extend(v); if self.r.one_in(3) { let other = self.block(2, 2, &[], w); let e2 = nop(self); o.push(br(self, Jmp_rel32_64, To::Op(e2.id))); o.push(end); o.extend(other); o.push(e2) } else { o.push(end) } }
             5 => { let end = nop(self); let j = self.r.pick(&J); o.push(br(self, j, To::Op(end.id))); if self.r.one_in(3) { let t = if !calls.is_empty() && self.r.one_in(2) { To::Func(self.r.pick(calls)) } else { To::End }; o.push(br(self, Jmp_rel32_64, t)) } else { let i = Instruction::with(Retnq); o.push(self.op(i, None)) } o.push(end) }
@@ -674,7 +683,7 @@ impl Maker<'_> {
 }
 fn make(seed: u64, index: u64, m: &Menu) -> Draft {
     let hard = hard(); let mut r = Rng::new(seed, index); let nf = 2 + r.below(4) as usize; let mut kinds = vec![(false, false)]; for n in 1..nf { kinds.push(if n > 1 && r.one_in(3) { (false, false) } else { (true, r.below(3) != 0) }) }
-    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2), from: 0, hard, step: match std::env::var("SEQ_STEP").as_deref() { Ok(v @ ("0" | "1" | "2")) => v.parse().unwrap(), _ => { let mut r = Rng::new(seed ^ 0x57e9, index); if r.one_in(6) { 1 + r.one_in(5) as u8 } else { 0 } } }, loose: Rng::new(seed ^ 0x1005e, index).one_in(6), within: Rng::new(seed ^ 0x3171, index).one_in(2) }; { let mut r = Rng::new(!seed, index); if r.one_in(4) { d.from = 1 + r.below(2) as u8; if !r.one_in(10) { d.soft = 1 + r.below(2) as u8 } } } let faulty = r.one_in(4) || hard; let mem = r.pick(if hard { &[30, 50, 80] } else { &[10, 30, 50] }); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { from: d.from, r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: if hard { 45 } else { 10 }, faulty, mem } };
+    let mut d = Draft { f: vec![], init: r.next() >> 16, start: None, side: r.one_in(2), soft: r.pick(&[0, 0, 1, 2]), mend: r.one_in(2), from: 0, hard, step: match std::env::var("SEQ_STEP").as_deref() { Ok(v @ ("0" | "1" | "2")) => v.parse().unwrap(), _ => { let mut r = Rng::new(seed ^ 0x57e9, index); if r.one_in(6) { 1 + r.one_in(5) as u8 } else { 0 } } }, loose: Rng::new(seed ^ 0x1005e, index).one_in(6), within: Rng::new(seed ^ 0x3171, index).one_in(2) }; { let mut r = Rng::new(!seed, index); if r.one_in(4) { d.from = 1 + r.below(2) as u8; if !r.one_in(10) { d.soft = 1 + r.below(2) as u8 } } } let faulty = r.one_in(4) || hard; let mem = r.pick(if hard { &[30, 50, 80] } else { &[10, 30, 50] }); let shared: Vec<u32> = { let a = r.below(12) as u32; (a..a + 4).collect() }; let mut k = Maker { red: d.loose && d.within, from: d.from, r: r.clone(), m, next: 0, st: Style { low: vec![], high: (16..32).collect(), edge: if hard { 45 } else { 10 }, faulty, mem } };
     let mut cold: Vec<(Vec<Op>, bool, bool, (u32, u32), u32)> = vec![];
     // One program in six has the `absolute` pattern, most of these with the empty upper halves that lead to the second version of a function.
     let absolute = { let mut r = Rng::new(seed ^ 0xab5, index); if r.one_in(6) { if r.below(4) != 0 { d.init |= 1 << 17 } Some(1 + r.below(2) as usize) } else { None } };
