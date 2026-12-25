@@ -1,5 +1,6 @@
 //! Wake a frozen x86-64 process on a CPU that lacks the vector instructions it was using.
 pub mod approx;
+pub mod cache;
 pub mod criu;
 pub mod elf;
 pub mod interp;
