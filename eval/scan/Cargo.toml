@@ -1,0 +1,12 @@
+[package]
+name = "scan"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Which libraries contain rcpps, rcpss, rsqrtps or rsqrtss?"
+
+[dependencies]
+transplant = { path = "../.." }
+iced-x86 = { version = "1.21", features = ["std", "decoder"], default-features = false }
+
+[workspace]

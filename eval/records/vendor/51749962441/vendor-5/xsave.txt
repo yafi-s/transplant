@@ -1,0 +1,5 @@
+size enabled 2432, supported 2432, parts e7
+AVX        offset   576 size   256
+opmask     offset   832 size    64
+ZMM_Hi256  offset   896 size   512
+Hi16_ZMM   offset  1408 size  1024

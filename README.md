@@ -4,8 +4,22 @@
 
 Freeze a running program on a server with AVX-512 and restore it on a CPU without: it dies within milliseconds, because its libraries chose
 their code paths once, at start-up. Today's tools detect the mismatch and refuse, or pin snapshots to one kind of machine. `transplant` wakes the
-program anyway. It goes on where it stopped, with the same output. How fast depends on the program: numerical loops run about as fast as
-code compiled for the new CPU, whole programs measured so far between 7 and 99 percent of that, and one (cryptography) at 0.3 percent.
+program anyway. It goes on where it stopped, with the same output.
+
+![A language model is frozen in mid-sentence on a server with AVX-512. On a CPU without it, CRIU alone cannot wake it; transplant finishes the story exactly as the original did.](demo/demo.svg)
+
+<sub>Drawn from [the record of a real wake](demo/recorded.txt); only the pace is not the real one.</sub>
+
+In two [evaluations registered beforehand](eval/RESULTS.md), 26 real programs (among them Redis, Node.js, Java, SQLite, ffmpeg, PyTorch training and a language model) were
+frozen 310 times on servers with AVX-512 and woken on machines without:
+
+| Went on with exactly the output of the original | first run | second run, today's version |
+|---|---:|---:|
+| `transplant` | **156 of 156** | **153 of 154** |
+| CRIU alone | 0 of 156 | 0 of 154 |
+
+The one failure is a snapshot that CRIU had already damaged: it does not save the state of Intel's matrix unit (AMX). The price of a wake is speed: 0.71 times that of the same program
+started fresh on the new CPU, on average; many run at full speed, the slowest at a quarter.
 
 ```
 criu dump -t PID -D SNAPSHOT --cpu-cap=cpu ...       # on the old machine: plain CRIU
@@ -27,7 +41,8 @@ tool maps itself into the program it helps. The CPU needs AVX2, FMA and BMI2.
 4. **Stay out of the way.** Calls run in the original code, so return addresses are genuine and exceptions, stack traces and garbage
    collectors work. A signal handler sees the program's own address and registers, wherever the program was interrupted. Page faults in the middle of
    an instruction, threads, `fork`, `execve` and libraries that come and go are handled.
-5. **Remember.** Translations are kept next to the snapshot. The next wake has them in place before the program runs.
+5. **Ask again.** The C library still has the versions of `strlen` and forty others for this CPU, and the functions that choose. They are called once more after the wake.
+6. **Remember.** Translations are kept next to the snapshot. The next wake has them in place before the program runs.
 
 The hard part is one rule: on a CPU with AVX-512, an ordinary AVX instruction also *clears* the upper half of its register. On the new CPU it cannot,
 and does not trap. `src/xlate.rs` explains how the translation finds out.
@@ -35,30 +50,55 @@ and does not trap. `src/xlate.rs` explains how the translation finds out.
 ## Same features, other numbers
 
 `rcpps` and `rsqrtps` return approximations, and AMD and Intel use different tables. A program moved between them goes on with other numbers, without any
-error, even if both CPUs have AVX-512. We measured it on PyTorch training a small transformer: moved from AMD to Intel with plain CRIU, 0 of 20 wakes
-printed what the original went on to print; every other direction was right, 52 of 52. The cause is one kernel that Intel MKL picks on AMD CPUs
-([how we know](https://github.com/yafi-s/transplant/blob/dev/eval/eval/vendor/README.md)).
+error, even if both CPUs have AVX-512. We measured it on PyTorch training a small transformer: moved from AMD to Intel with plain CRIU, 0 of 45 wakes
+printed what the original went on to print; every other direction was right, 141 of 141. The cause is one kernel that Intel MKL picks on AMD CPUs
+([how we know](eval/vendor/README.md)).
 
-`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. With it, 16 of 16 wakes (8 snapshots of two
-PyTorch programs, the old CPU's vendor set by hand) went on exactly as on the source machine; with plain CRIU, 0 of 16 of the same snapshots did. The tables agree with the hardware on all
+`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. With it, 45 of 45 wakes
+of the same snapshots went on exactly as on the source machine. The tables agree with the hardware on all
 2<sup>32</sup> inputs of both instructions, on every Intel and AMD CPU we could test. The idea is not new: Robert O'Callahan described the difference and this
 remedy for recorded programs in [2021](https://robert.ocallahan.org/2021/09/emulating-amd-rsqrtss-etc-on-intel.html). Here it is applied to live ones.
 The x87 functions (`fsin`, `fpatan`, ...) differ too, in the last of 64 bits; there is no table for those, so the tool says when a program uses one.
 
 ## Measured
 
-All runs are on GitHub's free machines and can be repeated from the workflows. The full evaluation (30 programs, 180 snapshots,
-[registered beforehand](https://github.com/yafi-s/transplant/blob/dev/eval/eval/PLAN.md)) is still to come. Until then each result below belongs to the version named with it.
+Everything ran on GitHub's free machines and can be repeated from the workflows. Programs, numbers of snapshots, times and what counts as a success were
+[registered](eval/PLAN.md) before each run. [`eval/RESULTS.md`](eval/RESULTS.md) has the result for each program, and `eval/records` the raw records. A wake passes if the program is
+alive after 30 seconds (15 for the moves between machines with AVX-512) and every line it has printed equals what the original went on to print.
+
+| Snapshots woken | first run (18f6a0c) | second run (de3feb8) | CRIU alone, both |
+|---|---:|---:|---:|
+| 26 real programs, on CPUs without AVX-512 | 156 of 156 | 153 of 154 | 0 of 310 |
+| 4 programs built to be difficult | 24 of 24 | 24 of 24 | 0 of 48 |
+| the same a second time, with the translations kept from the first | 180 of 180 | 177 of 178 | |
+| PyTorch training, moved from AMD to Intel, both with AVX-512 | 30 of 30 | 15 of 15 | 0 of 45 |
+| frozen inside a signal handler, moved between AMD and Intel, both with AVX-512 | 30 of 30 | 32 of 32 | 0 of 62 |
+
+**Speed** against a fresh start of the same program on the same machine, which then uses its own AVX2 code: 0.71 on average (geometric mean), 0.50 in the first run.
 
 | | |
 |---|---|
-| Plain CRIU on CPUs without AVX-512 | 0 of 79 wakes survive, 181 of 181 on CPUs with it ([details](gate/results.md)) |
-| First pilot, 7f13458: 12 programs, among them bash, Python, NumPy, PyTorch; 72 snapshots | 69 correct, none wrong, 3 crashed (fixed). Plain CRIU: 0 of 72 |
-| Second pilot, a344c11: 13 other programs, 25 snapshots, among them Redis, SQLite, x264, x265, ffmpeg, OpenSSL, Go | 20 correct. Node.js crashed (2, fixed); Java crashed on `serialize`, an instruction outside AVX-512 (2, also with plain CRIU; now handled, not measured again); llama.cpp died because CRIU does not carry AMX over (1) |
-| The same run: a program built to have upper halves cleared unseen | wrong in 2 of 2. Threads now go on in translated code right after the restore, which should close this; not measured again |
-| Speed of those programs against a fresh start on the new CPU | gzip and zstd 0.99, xz 0.80, Redis and SQLite 0.68, x264 0.48, x265 0.40, ffmpeg (AV1) 0.24, Go hashing 0.07, OpenSSL 0.003 |
-| Language model (SmolLM2-360M, llama.cpp), frozen mid-sentence on two CPUs, woken on an EPYC 7763, 66a7b31 | 16 of 16 wakes wrote the rest of the text exactly as the original did, at about half the speed of a build for AVX2 (34 against 69 tokens a second) |
-| Loops, 18f6a0c, on an EPYC 7763: compiled for AVX2 and run natively, or compiled for AVX-512 and translated | geometric mean 1.02 times the native time over 16 loops, from 0.53 to 1.70; 1.16 times if the AVX2 build unrolls its loops, which compilers do not do by default. One loop is written differently in the two builds ([`bench`](bench)) |
+| 0.95 to 1.0 | bash, Perl, Redis, SQLite, gzip, zstd, Go hashing, JSON in Python |
+| 0.7 to 0.9 | ffmpeg (AV1), Java, NumPy matrix products, xz, Node.js, PyTorch transformer, llama.cpp |
+| 0.45 to 0.7 | SQLite in Python, PyTorch MLP (0.96 if frozen on AMD, 0.34 on Intel), x264, OpenSSL, PyTorch convolutions, x265, NumPy products with several threads |
+| 0.25 to 0.35 | NumPy functions, NumPy sorting |
+
+**Start-up.** The first new line comes 0.07 to 0.7 s after the start of a wake, and 0.07 to 0.33 s after that of a later one. That pays off for programs that start slowly:
+PyTorch training a transformer needs 4.1 s from scratch, 0.6 s for its first wake and 0.3 s for the next. Most of our programs start in under a tenth of a second and gain nothing.
+
+**Other tools**, attached to the restored programs, on the 156 snapshots of the first run. Neither was made for this.
+- Intel's emulator [SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) got 132 through, at an eighth of the speed of `transplant` (first version). If no thread
+  had been frozen at or near AVX-512 code, that was 120 of 124. If one had, it was 12 of 32, and most of the others went on with wrong output, probably because CRIU cannot bring back registers the CPU does not have.
+- [Dr.avx](https://github.com/solecnugit/Dr.avx), which translates AVX-512 to AVX2 for programs it accompanies from their start, got 5 through. In 58 of all 180 wakes it could not attach to every process.
+
+**Language model.** SmolLM2-360M in llama.cpp, frozen in mid-sentence on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
+([run](https://github.com/yafi-s/transplant/actions/runs/51824521210)).
+
+**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take 1.02 times as long as the same loops compiled for AVX2 (0.53 to 1.70); 1.16 times if the AVX2 build unrolls its loops,
+which compilers do not do by default ([`bench`](bench), measured with 18f6a0c).
+
+**What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each run. Thirty correct seconds
+are thirty correct seconds. Earlier versions did fail, with wrong results as well; [`eval/RESULTS.md`](eval/RESULTS.md) lists those runs too.
 
 ## Tested
 
@@ -66,12 +106,13 @@ All runs are on GitHub's free machines and can be repeated from the workflows. T
   identical. (Six more forms exist only on Knights Mill, which we could not get.) Exception flags were wrong for 358 forms when we first compared them; they are now part of the test.
 - Each translation against the model, on any CPU.
 - Random programs (`seqtest`): several functions with loops, calls, jumps into the middle and page faults, compared state by state with the model. More than a million
-  without a difference in the last complete run ([51794401830](https://github.com/yafi-s/transplant/actions/runs/51794401830), 18f6a0c). In one of six the
-  test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too.
+  without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), the tool as in de3feb8). In one of six the
+  test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too. In another sixth it changes the
+  program's code while it runs; all 35,693 changes were noticed.
 - 157 deliberate bugs in the translator (`tools/mutants.py`): 141 were caught, the other 16 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
-- What random programs cannot see has 72 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
-  translation, threads that end, code that changes, libraries that replace each other. 68 of them were seen to fail on a version before their fix.
+- What random programs cannot see has 75 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
+  translation, threads that end, code that changes, libraries that replace each other. 70 of them were seen to fail on a version before their fix.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; and for
 some hours the tool silently used the wrong vendor's table. Each of these is now a test.
@@ -82,7 +123,8 @@ some hours the tool silently used the wrong vendor's table. Each of these is now
   track of that exactly. In other code it sees it only if the lower half has changed; if not, the program goes on with a wrong upper half and no message.
 - Instructions outside AVX-512 that the new CPU lacks end the program, except `serialize`. So does AMX.
 - Not handled: AVX512-FP16, AMX, programs that use the `gs` register, what a signal handler reads from the saved AVX-512 state, Node.js with `io_uring` (CRIU cannot
-  freeze it), a program that may not map any more memory. A signal with a handler costs about 130 µs, so a timer much faster than 3 kHz leaves no time for the program.
+  freeze it), a program that may not map any more memory. A signal with a handler costs about 0.4 ms
+  ([`bench/signals.c`](bench/signals.c), Ryzen 7 5800X in a virtual machine), so a timer much faster than 2 kHz leaves no time for the program.
 - Code without unwind information or symbols is followed from where it is entered. `rcpps` in such code is not found; the tool counts the places it left alone.
 - It needs root, because CRIU does, and it stays attached to the program.
 

@@ -1,0 +1,6 @@
+{"prog": "np_blas", "artifact": "snap-8", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 39170, "rate": 2061.85, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "np_sort", "artifact": "snap-3", "truth_from": "INTEL(R) XEON(R) PLATINUM 8573C", "pair": null, "alive": true, "lines_checked": 49191, "rate": 2526.72, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "perl_text", "artifact": "snap-3", "truth_from": "INTEL(R) XEON(R) PLATINUM 8573C", "pair": null, "alive": true, "lines_checked": 350648, "rate": 18098.3, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "py_json", "artifact": "snap-6", "truth_from": "AMD EPYC 9V45 96-Core Processor", "pair": null, "alive": true, "lines_checked": 76672, "rate": 4029.37, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "torch_conv", "artifact": "snap-8", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 4443, "rate": 203.5, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "torch_tf", "artifact": "snap-8", "truth_from": "Intel(R) Xeon(R) 6975P-C", "pair": null, "alive": true, "lines_checked": 0, "rate": 82.37, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 0cec67fe27b445da", "want": "0 78f3a173d2160328"}, "err": ""}

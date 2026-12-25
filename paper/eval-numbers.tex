@@ -1,0 +1,263 @@
+% Written by eval/generate.py. Do not edit.
+% runs 51795011144, 51797554668, 51800569157, 51812932929, 51806956217
+\newcommand{\EvalFirstTool}{18f6a0c}  % commit of the tool
+\newcommand{\EvalFirstPrograms}{26}  % real programs
+\newcommand{\EvalFirstConstructed}{4}  % constructed programs
+\newcommand{\EvalFirstSnapshots}{180}  % all snapshots
+\newcommand{\EvalFirstSnapshotsReal}{156}  % of real programs
+\newcommand{\EvalFirstTargets}{AMD EPYC 7763, AMD EPYC 9V74 with AVX-512 hidden}  % CPUs without AVX-512
+\newcommand{\EvalFirstSources}{AMD EPYC 9V45, AMD EPYC 9V74, Intel Xeon Platinum 8573C}  % CPUs that froze
+\newcommand{\EvalFirstWindow}{30}  % seconds watched
+\newcommand{\EvalFirstCriu}{0 of 156}  % plain CRIU, real programs
+\newcommand{\EvalFirstPass}{156 of 156}  % transplant, first wakes, real programs
+\newcommand{\EvalFirstPassConstructed}{24 of 24}  % transplant, constructed programs
+\newcommand{\EvalFirstCached}{156 of 156}  % second wakes, real programs
+\newcommand{\EvalFirstDravx}{5 of 156}  % Dr.avx attached, real programs
+\newcommand{\EvalFirstDravxBeside}{156 of 156}  % transplant in the same run
+\newcommand{\EvalFirstSde}{132 of 156}  % Intel SDE attached, real programs
+\newcommand{\EvalFirstSdeBeside}{156 of 156}  % transplant in the same run
+\newcommand{\EvalFirstControl}{153 of 156}  % plain CRIU onto AVX-512
+\newcommand{\EvalFirstWrong}{0}  % real programs, wrong line
+\newcommand{\EvalFirstDead}{0}  % died
+\newcommand{\EvalFirstHang}{0}  % hung
+\newcommand{\EvalFirstRefused}{0}  % not restored
+\newcommand{\EvalFirstProgramsClean}{26}  % real programs without any failure
+\newcommand{\EvalFirstSpeed}{0.50}  % geometric mean of the medians, against a fresh start
+\newcommand{\EvalFirstSpeedOf}{26}  % programs in that mean
+\newcommand{\EvalFirstSpeedMin}{0.16}  % slowest program
+\newcommand{\EvalFirstSpeedMax}{1.00}  % fastest program
+\newcommand{\EvalFirstFirstLine}{0.20}  % s to the first new line, median over real programs, first wake
+\newcommand{\EvalFirstFirstLineAgain}{0.11}  % second wake
+\newcommand{\EvalFirstFirstLineFresh}{0.079}  % fresh start
+\newcommand{\EvalFirstStartFreshMin}{0.005}  % s to the first new line, fresh start: the program with the lowest median
+\newcommand{\EvalFirstStartFreshMax}{4.35}  % the highest
+\newcommand{\EvalFirstStartWokenMin}{0.059}  % s to the first new line, first wake: the program with the lowest median
+\newcommand{\EvalFirstStartWokenMax}{1.04}  % the highest
+\newcommand{\EvalFirstStartAgainMin}{0.054}  % s to the first new line, second wake: the program with the lowest median
+\newcommand{\EvalFirstStartAgainMax}{0.31}  % the highest
+\newcommand{\EvalFirstStartTorchTfFresh}{4.35}  % torch_tf, s to the first new line, median, fresh start
+\newcommand{\EvalFirstStartTorchTfWoken}{1.02}  % torch_tf, s to the first new line, median, first wake
+\newcommand{\EvalFirstStartTorchTfAgain}{0.31}  % torch_tf, s to the first new line, median, second wake
+\newcommand{\EvalFirstStartTorchMlpFresh}{1.12}  % torch_mlp, s to the first new line, median, fresh start
+\newcommand{\EvalFirstStartTorchMlpWoken}{0.33}  % torch_mlp, s to the first new line, median, first wake
+\newcommand{\EvalFirstStartTorchMlpAgain}{0.17}  % torch_mlp, s to the first new line, median, second wake
+\newcommand{\EvalFirstStartTorchConvFresh}{1.13}  % torch_conv, s to the first new line, median, fresh start
+\newcommand{\EvalFirstStartTorchConvWoken}{1.04}  % torch_conv, s to the first new line, median, first wake
+\newcommand{\EvalFirstStartTorchConvAgain}{0.22}  % torch_conv, s to the first new line, median, second wake
+\newcommand{\EvalFirstDriftAmdIntelCriu}{0 of 30}  % torch_tf, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalFirstDriftAmdIntelOurs}{30 of 30}  % torch_tf, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalFirstDriftIntelAmdCriu}{15 of 15}  % torch_tf, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalFirstDriftIntelAmdOurs}{15 of 15}  % torch_tf, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalFirstDriftIntelIntelCriu}{30 of 30}  % torch_tf, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalFirstDriftIntelIntelOurs}{30 of 30}  % torch_tf, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalFirstDriftAmdAmdCriu}{15 of 15}  % torch_tf, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalFirstDriftAmdAmdOurs}{15 of 15}  % torch_tf, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalFirstFrameAmdIntelCriu}{\pending{?}}  % in_handler frozen inside, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalFirstFrameAmdIntelOurs}{\pending{?}}  % in_handler frozen inside, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalFirstFrameIntelAmdCriu}{0 of 30}  % in_handler frozen inside, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalFirstFrameIntelAmdOurs}{30 of 30}  % in_handler frozen inside, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalFirstFrameIntelIntelCriu}{51 of 60}  % in_handler frozen inside, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalFirstFrameIntelIntelOurs}{60 of 60}  % in_handler frozen inside, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalFirstFrameAmdAmdCriu}{\pending{?}}  % in_handler frozen inside, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalFirstFrameAmdAmdOurs}{\pending{?}}  % in_handler frozen inside, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalFirstTable}{%
+\begin{tabular}{lrrrr}\toprule
+Program & CRIU & \sys & Lines & Speed \\ \midrule
+bash\_loop & 0/6 & 6/6 & 430,330 & 0.64 \\
+perl\_text & 0/6 & 6/6 & 167,727 & 0.62 \\
+py\_idle & 0/6 & 6/6 & 598 & 1.00 \\
+py\_json & 0/6 & 6/6 & 32,350 & 0.53 \\
+py\_sqlite & 0/6 & 6/6 & 52,913 & 0.42 \\
+np\_blas & 0/6 & 6/6 & 15,189 & 0.40 \\
+np\_blas\_mt & 0/6 & 6/6 & 369 & 0.23 \\
+np\_sort & 0/6 & 6/6 & 4,478 & 0.16 \\
+np\_ufunc & 0/6 & 6/6 & 7,485 & 0.19 \\
+torch\_mlp & 0/6 & 6/6 & 81,977 & 0.88 \\
+torch\_tf & 0/6 & 6/6 & 336 & 0.62 \\
+torch\_conv & 0/6 & 6/6 & 897 & 0.26 \\
+node\_json & 0/6 & 6/6 & 101,398 & 0.61 \\
+java & 0/6 & 6/6 & 43,705 & 0.47 \\
+redis & 0/6 & 6/6 & 166,390 & 0.68 \\
+sqlite\_cli & 0/6 & 6/6 & 64,949 & 0.66 \\
+gzip & 0/6 & 6/6 & 6,790 & 0.99 \\
+zstd & 0/6 & 6/6 & 9,527 & 1.00 \\
+xz & 0/6 & 6/6 & 10,413 & 0.79 \\
+openssl & 0/6 & 6/6 & 13,726 & 0.47 \\
+x264 & 0/6 & 6/6 & 3,201 & 0.54 \\
+x265 & 0/6 & 6/6 & 1,352 & 0.40 \\
+ffmpeg\_av1 & 0/6 & 6/6 & 2,929 & 0.23 \\
+llama & 0/6 & 6/6 & 68 & 0.43 \\
+llama\_avx512 & 0/6 & 6/6 & 66 & 0.43 \\
+go\_hash & 0/6 & 6/6 & 130,421 & 0.98 \\
+\midrule
+regs & 0/6 & 6/6 & 30,272 & -- \\
+regs\_vex & 0/6 & 6/6 & 26,737 & -- \\
+in\_handler & 0/6 & 6/6 & 36,863 & -- \\
+throw & 0/6 & 6/6 & 69,553 & 0.40 \\
+\bottomrule\end{tabular}}
+\newcommand{\EvalCompareTable}{%
+\begin{tabular}{lrr}\toprule
+Program & First run & Second run \\ \midrule
+bash\_loop & 0.64 & 0.97 \\
+perl\_text & 0.62 & 0.99 \\
+py\_idle & 1.00 & 1.00 \\
+py\_json & 0.53 & 0.96 \\
+py\_sqlite & 0.42 & 0.69 \\
+np\_blas & 0.40 & 0.79 \\
+np\_blas\_mt & 0.23 & 0.46 \\
+np\_sort & 0.16 & 0.25 \\
+np\_ufunc & 0.19 & 0.35 \\
+torch\_mlp & 0.88 & 0.65 \\
+torch\_tf & 0.62 & 0.77 \\
+torch\_conv & 0.26 & 0.48 \\
+node\_json & 0.61 & 0.78 \\
+java & 0.47 & 0.81 \\
+redis & 0.68 & 0.96 \\
+sqlite\_cli & 0.66 & 0.95 \\
+gzip & 0.99 & 1.00 \\
+zstd & 1.00 & 1.00 \\
+xz & 0.79 & 0.79 \\
+openssl & 0.47 & 0.54 \\
+x264 & 0.54 & 0.55 \\
+x265 & 0.40 & 0.46 \\
+ffmpeg\_av1 & 0.23 & 0.86 \\
+llama & 0.43 & 0.74 \\
+llama\_avx512 & 0.43 & 0.71 \\
+go\_hash & 0.98 & 0.97 \\
+\midrule
+Geometric mean & 0.50 & 0.71 \\
+\bottomrule\end{tabular}}
+\newcommand{\EvalBothTable}{%
+\begin{tabular}{lrrrrr}\toprule
+ & & & & \multicolumn{2}{c}{Speed} \\
+Program & CRIU & \sys & Lines & first & now \\ \midrule
+bash\_loop & 0/6 & 6/6 & 681,084 & 0.64 & 0.97 \\
+perl\_text & 0/6 & 6/6 & 263,975 & 0.62 & 0.99 \\
+py\_idle & 0/6 & 6/6 & 598 & 1.00 & 1.00 \\
+py\_json & 0/6 & 6/6 & 62,170 & 0.53 & 0.96 \\
+py\_sqlite & 0/6 & 6/6 & 81,023 & 0.42 & 0.69 \\
+np\_blas & 0/6 & 6/6 & 30,154 & 0.40 & 0.79 \\
+np\_blas\_mt & 0/6 & 6/6 & 818 & 0.23 & 0.46 \\
+np\_sort & 0/6 & 6/6 & 7,132 & 0.16 & 0.25 \\
+np\_ufunc & 0/6 & 6/6 & 13,732 & 0.19 & 0.35 \\
+torch\_mlp & 0/6 & 6/6 & 31,114 & 0.88 & 0.65 \\
+torch\_tf & 0/6 & 6/6 & 741 & 0.62 & 0.77 \\
+torch\_conv & 0/6 & 6/6 & 1,630 & 0.26 & 0.48 \\
+node\_json & 0/6 & 6/6 & 128,244 & 0.61 & 0.78 \\
+java & 0/6 & 6/6 & 103,946 & 0.47 & 0.81 \\
+redis & 0/6 & 6/6 & 248,443 & 0.68 & 0.96 \\
+sqlite\_cli & 0/6 & 6/6 & 93,608 & 0.66 & 0.95 \\
+gzip & 0/6 & 6/6 & 6,852 & 0.99 & 1.00 \\
+zstd & 0/6 & 6/6 & 9,653 & 1.00 & 1.00 \\
+xz & 0/6 & 6/6 & 10,291 & 0.79 & 0.79 \\
+openssl & 0/6 & 6/6 & 15,977 & 0.47 & 0.54 \\
+x264 & 0/6 & 6/6 & 3,339 & 0.54 & 0.55 \\
+x265 & 0/6 & 6/6 & 1,597 & 0.40 & 0.46 \\
+ffmpeg\_av1 & 0/6 & 6/6 & 10,911 & 0.23 & 0.86 \\
+llama & 0/4 & 3/4 & 0 & 0.43 & 0.74 \\
+llama\_avx512 & 0/6 & 6/6 & 109 & 0.43 & 0.71 \\
+go\_hash & 0/6 & 6/6 & 130,719 & 0.98 & 0.97 \\
+\midrule
+Geometric mean & & & & 0.50 & 0.71 \\
+\midrule
+regs & 0/6 & 6/6 & 15,766 & -- & -- \\
+regs\_vex & 0/6 & 6/6 & 31,241 & -- & -- \\
+in\_handler & 0/6 & 6/6 & 40,842 & -- & -- \\
+throw & 0/6 & 6/6 & 114,457 & 0.40 & 0.64 \\
+\bottomrule\end{tabular}}
+% runs 51818996226, 51822256628, 51824336280
+\newcommand{\EvalTool}{de3feb8}  % commit of the tool
+\newcommand{\EvalPrograms}{26}  % real programs
+\newcommand{\EvalConstructed}{4}  % constructed programs
+\newcommand{\EvalSnapshots}{178}  % all snapshots
+\newcommand{\EvalSnapshotsReal}{154}  % of real programs
+\newcommand{\EvalTargets}{AMD EPYC 7763}  % CPUs without AVX-512
+\newcommand{\EvalSources}{AMD EPYC 9V45, Intel Xeon Platinum 8573C, Intel Xeon 6973P-C, Intel Xeon 6975P-C}  % CPUs that froze
+\newcommand{\EvalWindow}{30}  % seconds watched
+\newcommand{\EvalCriu}{0 of 154}  % plain CRIU, real programs
+\newcommand{\EvalPass}{153 of 154}  % transplant, first wakes, real programs
+\newcommand{\EvalPassConstructed}{24 of 24}  % transplant, constructed programs
+\newcommand{\EvalCached}{153 of 154}  % second wakes, real programs
+\newcommand{\EvalDravx}{\pending{?}}  % Dr.avx attached, real programs
+\newcommand{\EvalDravxBeside}{\pending{?}}  % transplant in the same run
+\newcommand{\EvalSde}{\pending{?}}  % Intel SDE attached, real programs
+\newcommand{\EvalSdeBeside}{\pending{?}}  % transplant in the same run
+\newcommand{\EvalControl}{150 of 154}  % plain CRIU onto AVX-512
+\newcommand{\EvalWrong}{0}  % real programs, wrong line
+\newcommand{\EvalDead}{1}  % died
+\newcommand{\EvalHang}{0}  % hung
+\newcommand{\EvalRefused}{0}  % not restored
+\newcommand{\EvalProgramsClean}{25}  % real programs without any failure
+\newcommand{\EvalSpeed}{0.71}  % geometric mean of the medians, against a fresh start
+\newcommand{\EvalSpeedOf}{26}  % programs in that mean
+\newcommand{\EvalSpeedMin}{0.25}  % slowest program
+\newcommand{\EvalSpeedMax}{1.00}  % fastest program
+\newcommand{\EvalFirstLine}{0.17}  % s to the first new line, median over real programs, first wake
+\newcommand{\EvalFirstLineAgain}{0.15}  % second wake
+\newcommand{\EvalFirstLineFresh}{0.077}  % fresh start
+\newcommand{\EvalStartFreshMin}{0.005}  % s to the first new line, fresh start: the program with the lowest median
+\newcommand{\EvalStartFreshMax}{4.14}  % the highest
+\newcommand{\EvalStartWokenMin}{0.065}  % s to the first new line, first wake: the program with the lowest median
+\newcommand{\EvalStartWokenMax}{0.72}  % the highest
+\newcommand{\EvalStartAgainMin}{0.065}  % s to the first new line, second wake: the program with the lowest median
+\newcommand{\EvalStartAgainMax}{0.33}  % the highest
+\newcommand{\EvalStartTorchTfFresh}{4.14}  % torch_tf, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchTfWoken}{0.56}  % torch_tf, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchTfAgain}{0.30}  % torch_tf, s to the first new line, median, second wake
+\newcommand{\EvalStartTorchMlpFresh}{1.09}  % torch_mlp, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchMlpWoken}{0.42}  % torch_mlp, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchMlpAgain}{0.19}  % torch_mlp, s to the first new line, median, second wake
+\newcommand{\EvalStartTorchConvFresh}{1.11}  % torch_conv, s to the first new line, median, fresh start
+\newcommand{\EvalStartTorchConvWoken}{0.53}  % torch_conv, s to the first new line, median, first wake
+\newcommand{\EvalStartTorchConvAgain}{0.21}  % torch_conv, s to the first new line, median, second wake
+\newcommand{\EvalDriftAmdIntelCriu}{0 of 15}  % torch_tf, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalDriftAmdIntelOurs}{15 of 15}  % torch_tf, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalDriftIntelAmdCriu}{33 of 33}  % torch_tf, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalDriftIntelAmdOurs}{33 of 33}  % torch_tf, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalDriftIntelIntelCriu}{15 of 15}  % torch_tf, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalDriftIntelIntelOurs}{15 of 15}  % torch_tf, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalDriftAmdAmdCriu}{33 of 33}  % torch_tf, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalDriftAmdAmdOurs}{33 of 33}  % torch_tf, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalFrameAmdIntelCriu}{0 of 10}  % in_handler frozen inside, AMD to Intel, both with AVX-512, criu
+\newcommand{\EvalFrameAmdIntelOurs}{10 of 10}  % in_handler frozen inside, AMD to Intel, both with AVX-512, transplant
+\newcommand{\EvalFrameIntelAmdCriu}{0 of 22}  % in_handler frozen inside, Intel to AMD, both with AVX-512, criu
+\newcommand{\EvalFrameIntelAmdOurs}{22 of 22}  % in_handler frozen inside, Intel to AMD, both with AVX-512, transplant
+\newcommand{\EvalFrameIntelIntelCriu}{10 of 10}  % in_handler frozen inside, Intel to Intel, both with AVX-512, criu
+\newcommand{\EvalFrameIntelIntelOurs}{10 of 10}  % in_handler frozen inside, Intel to Intel, both with AVX-512, transplant
+\newcommand{\EvalFrameAmdAmdCriu}{22 of 22}  % in_handler frozen inside, AMD to AMD, both with AVX-512, criu
+\newcommand{\EvalFrameAmdAmdOurs}{22 of 22}  % in_handler frozen inside, AMD to AMD, both with AVX-512, transplant
+\newcommand{\EvalTable}{%
+\begin{tabular}{lrrrr}\toprule
+Program & CRIU & \sys & Lines & Speed \\ \midrule
+bash\_loop & 0/6 & 6/6 & 681,084 & 0.97 \\
+perl\_text & 0/6 & 6/6 & 263,975 & 0.99 \\
+py\_idle & 0/6 & 6/6 & 598 & 1.00 \\
+py\_json & 0/6 & 6/6 & 62,170 & 0.96 \\
+py\_sqlite & 0/6 & 6/6 & 81,023 & 0.69 \\
+np\_blas & 0/6 & 6/6 & 30,154 & 0.79 \\
+np\_blas\_mt & 0/6 & 6/6 & 818 & 0.46 \\
+np\_sort & 0/6 & 6/6 & 7,132 & 0.25 \\
+np\_ufunc & 0/6 & 6/6 & 13,732 & 0.35 \\
+torch\_mlp & 0/6 & 6/6 & 31,114 & 0.65 \\
+torch\_tf & 0/6 & 6/6 & 741 & 0.77 \\
+torch\_conv & 0/6 & 6/6 & 1,630 & 0.48 \\
+node\_json & 0/6 & 6/6 & 128,244 & 0.78 \\
+java & 0/6 & 6/6 & 103,946 & 0.81 \\
+redis & 0/6 & 6/6 & 248,443 & 0.96 \\
+sqlite\_cli & 0/6 & 6/6 & 93,608 & 0.95 \\
+gzip & 0/6 & 6/6 & 6,852 & 1.00 \\
+zstd & 0/6 & 6/6 & 9,653 & 1.00 \\
+xz & 0/6 & 6/6 & 10,291 & 0.79 \\
+openssl & 0/6 & 6/6 & 15,977 & 0.54 \\
+x264 & 0/6 & 6/6 & 3,339 & 0.55 \\
+x265 & 0/6 & 6/6 & 1,597 & 0.46 \\
+ffmpeg\_av1 & 0/6 & 6/6 & 10,911 & 0.86 \\
+llama & 0/4 & 3/4 & 0 & 0.74 \\
+llama\_avx512 & 0/6 & 6/6 & 109 & 0.71 \\
+go\_hash & 0/6 & 6/6 & 130,719 & 0.97 \\
+\midrule
+regs & 0/6 & 6/6 & 15,766 & -- \\
+regs\_vex & 0/6 & 6/6 & 31,241 & -- \\
+in\_handler & 0/6 & 6/6 & 40,842 & -- \\
+throw & 0/6 & 6/6 & 114,457 & 0.64 \\
+\bottomrule\end{tabular}}

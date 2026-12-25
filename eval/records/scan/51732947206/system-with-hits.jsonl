@@ -1,0 +1,76 @@
+{"file":"/usr/lib/jvm/java-21-openjdk-amd64/lib/libjsvml.so","mb":0,"functions":309,"sure":{"rcpps": 37, "rsqrtps": 18, "vrcpps": 46, "vrsqrtps": 21},"in_functions":114,"likely":{},"bytes":0}
+{"file":"/usr/lib/jvm/temurin-25-jdk-amd64/lib/libjsvml.so","mb":0,"functions":309,"sure":{"rcpps": 37, "rsqrtps": 18, "vrcpps": 46, "vrsqrtps": 21},"in_functions":114,"likely":{},"bytes":0}
+{"file":"/usr/lib/jvm/temurin-11-jdk-amd64/lib/libfontmanager.so","mb":2,"functions":1769,"sure":{},"in_functions":0,"likely":{"fsincos": 1},"bytes":10}
+{"file":"/usr/lib/jvm/temurin-11-jdk-amd64/lib/server/libjvm.so","mb":23,"functions":42495,"sure":{},"in_functions":0,"likely":{"fcos": 25, "rcpps": 7, "rsqrtps": 3},"bytes":419}
+{"file":"/usr/lib/jvm/temurin-8-jdk-amd64/jre/lib/amd64/libfreetype.so","mb":0,"functions":1106,"sure":{},"in_functions":0,"likely":{"fsincos": 16},"bytes":25}
+{"file":"/usr/lib/jvm/temurin-8-jdk-amd64/jre/lib/amd64/liblcms.so","mb":0,"functions":963,"sure":{},"in_functions":0,"likely":{"fsincos": 1},"bytes":1}
+{"file":"/usr/lib/jvm/temurin-8-jdk-amd64/jre/lib/amd64/server/libjvm.so","mb":16,"functions":30827,"sure":{},"in_functions":0,"likely":{"fcos": 39, "fsincos": 5, "fyl2xp1": 5},"bytes":591}
+{"file":"/usr/lib/jvm/temurin-21-jdk-amd64/lib/libfontmanager.so","mb":1,"functions":1947,"sure":{},"in_functions":0,"likely":{"fsincos": 1},"bytes":25}
+{"file":"/usr/lib/jvm/temurin-21-jdk-amd64/lib/server/libjvm.so","mb":25,"functions":49917,"sure":{},"in_functions":0,"likely":{"fcos": 10, "fpatan": 1, "fptan": 2, "fsincos": 1, "fyl2x": 1, "fyl2xp1": 1, "rcpps": 2, "rsqrtps": 4},"bytes":190}
+{"file":"/usr/lib/jvm/temurin-21-jdk-amd64/lib/libjsvml.so","mb":0,"functions":308,"sure":{"rcpps": 37, "rsqrtps": 18, "vrcpps": 46, "vrsqrtps": 21},"in_functions":114,"likely":{"rsqrtps": 3},"bytes":42}
+{"file":"/usr/lib/jvm/temurin-17-jdk-amd64/lib/libjsvml.so","mb":0,"functions":309,"sure":{"rcpps": 37, "rsqrtps": 18, "vrcpps": 46, "vrsqrtps": 21},"in_functions":114,"likely":{},"bytes":0}
+{"file":"/usr/lib/llvm-18/bin/clang-reorder-fields","mb":0,"functions":146,"sure":{},"in_functions":0,"likely":{"rcpps": 1},"bytes":4}
+{"file":"/usr/lib/llvm-18/bin/obj2yaml","mb":6,"functions":10726,"sure":{},"in_functions":0,"likely":{"fcos": 5, "fyl2xp1": 1, "rcpps": 4, "rsqrtps": 1},"bytes":424}
+{"file":"/usr/lib/llvm-18/bin/clang-tidy","mb":26,"functions":38249,"sure":{},"in_functions":0,"likely":{"fcos": 13, "fpatan": 1, "fsin": 1, "fyl2x": 1},"bytes":436}
+{"file":"/usr/lib/llvm-18/bin/lldb-server","mb":3,"functions":7073,"sure":{},"in_functions":0,"likely":{"fcos": 37},"bytes":515}
+{"file":"/usr/lib/llvm-18/bin/lld","mb":4,"functions":7376,"sure":{},"in_functions":0,"likely":{"fcos": 13},"bytes":520}
+{"file":"/usr/lib/llvm-18/bin/diagtool","mb":0,"functions":63,"sure":{},"in_functions":0,"likely":{"fsin": 1, "rcpps": 1},"bytes":10}
+{"file":"/usr/lib/llvm-18/bin/llvm-readobj","mb":1,"functions":1554,"sure":{},"in_functions":0,"likely":{"fptan": 1},"bytes":10}
+{"file":"/usr/lib/llvm-18/bin/c-index-test","mb":31,"functions":46624,"sure":{},"in_functions":0,"likely":{"f2xm1": 8, "fcos": 3, "fpatan": 5, "fptan": 1, "fyl2x": 3, "fyl2xp1": 4, "rsqrtps": 1},"bytes":616}
+{"file":"/usr/lib/llvm-18/bin/llvm-exegesis","mb":88,"functions":66328,"sure":{},"in_functions":0,"likely":{"fcos": 269, "fsin": 7, "fsincos": 18, "fyl2x": 2, "fyl2xp1": 3, "rcpps": 22, "rsqrtps": 16, "vrcpss": 1},"bytes":2278}
+{"file":"/usr/lib/llvm-18/bin/llvm-tblgen","mb":3,"functions":4862,"sure":{},"in_functions":0,"likely":{"fcos": 8},"bytes":174}
+{"file":"/usr/lib/llvm-18/lib/libclang-cpp.so.18.1","mb":61,"functions":100571,"sure":{},"in_functions":0,"likely":{"fcos": 33, "fsincos": 2, "fyl2x": 1, "fyl2xp1": 1, "rsqrtps": 1},"bytes":1579}
+{"file":"/usr/lib/llvm-18/lib/LLVMPolly.so","mb":3,"functions":9843,"sure":{},"in_functions":0,"likely":{"fcos": 11, "fptan": 1, "rcpps": 1},"bytes":398}
+{"file":"/usr/lib/llvm-18/lib/libLLVM.so.1","mb":117,"functions":113281,"sure":{},"in_functions":0,"likely":{"f2xm1": 1, "fcos": 272, "fpatan": 1, "fptan": 1, "fsin": 7, "fsincos": 51, "fyl2x": 2, "fyl2xp1": 25, "rcpps": 4, "rsqrtps": 15, "vrcpss": 1},"bytes":2682}
+{"file":"/usr/lib/firefox/libxul.so","mb":181,"functions":280907,"sure":{"rcpps": 1206, "rcpss": 49, "rsqrtps": 366, "rsqrtss": 15, "vrcpps": 22, "vrsqrtps": 10},"in_functions":105,"likely":{"rcpps": 16, "vrcpps": 29},"bytes":169}
+{"file":"/usr/lib/firefox/libmozavcodec.so","mb":4,"functions":3197,"sure":{},"in_functions":0,"likely":{"rcpps": 16, "vrcpps": 26},"bytes":225}
+{"file":"/usr/lib/firefox/libgkcodecs.so","mb":9,"functions":6949,"sure":{"rcpps": 1, "rsqrtps": 3},"in_functions":1,"likely":{},"bytes":32}
+{"file":"/usr/lib/x86_64-linux-gnu/libLLVM-16.so.1","mb":117,"functions":104800,"sure":{},"in_functions":0,"likely":{"f2xm1": 2, "fcos": 286, "fpatan": 1, "fptan": 2, "fsin": 1, "fsincos": 42, "rcpps": 2, "rsqrtps": 12},"bytes":2199}
+{"file":"/usr/lib/x86_64-linux-gnu/libcodec2.so.1.2","mb":16,"functions":611,"sure":{"vrcpps": 4},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libclang-17.so.17","mb":30,"functions":46565,"sure":{},"in_functions":0,"likely":{"fcos": 2, "fpatan": 2, "fsin": 11, "fsincos": 2, "fyl2xp1": 3, "rcpps": 1, "rsqrtps": 2},"bytes":685}
+{"file":"/usr/lib/x86_64-linux-gnu/libm.so.6","mb":0,"functions":878,"sure":{"f2xm1": 5, "fpatan": 22, "fyl2x": 4, "fyl2xp1": 8},"in_functions":21,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libavcodec.so.60.31.102","mb":15,"functions":10718,"sure":{},"in_functions":0,"likely":{"rsqrtps": 4},"bytes":359}
+{"file":"/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1","mb":136,"functions":126595,"sure":{},"in_functions":0,"likely":{"fcos": 217, "fpatan": 7, "fptan": 3, "fsin": 5, "fsincos": 8, "fyl2xp1": 8, "rcpps": 15, "rsqrtps": 4},"bytes":2150}
+{"file":"/usr/lib/x86_64-linux-gnu/libx264.so.164","mb":1,"functions":1243,"sure":{},"in_functions":0,"likely":{"vrcpps": 2},"bytes":197}
+{"file":"/usr/lib/x86_64-linux-gnu/libcaca.so.0.99.20","mb":0,"functions":291,"sure":{"f2xm1": 1, "fyl2x": 1},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libmvec.so.1","mb":0,"functions":571,"sure":{"rcpps": 13, "rsqrtps": 9, "vrcpps": 13, "vrsqrtps": 10},"in_functions":38,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libLLVM-17.so.1","mb":117,"functions":107956,"sure":{},"in_functions":0,"likely":{"fcos": 279, "fpatan": 2, "fptan": 1, "fsin": 5, "fsincos": 15, "fyl2xp1": 23, "rcpps": 2, "rsqrtps": 6},"bytes":2460}
+{"file":"/usr/lib/x86_64-linux-gnu/libclang-18.so.18","mb":32,"functions":49209,"sure":{},"in_functions":0,"likely":{"f2xm1": 6, "fpatan": 4, "fptan": 7, "fsin": 43, "fsincos": 3, "fyl2x": 4, "fyl2xp1": 3, "rcpps": 1, "rsqrtps": 1},"bytes":2132}
+{"file":"/usr/lib/x86_64-linux-gnu/libembree4.so.4","mb":38,"functions":11994,"sure":{"rcpps": 1885, "rcpss": 512, "rsqrtps": 251, "rsqrtss": 787, "vrcpps": 7696, "vrcpss": 1886, "vrsqrtps": 1339, "vrsqrtss": 2796},"in_functions":2574,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/liblldb-16.so.1","mb":15,"functions":29116,"sure":{},"in_functions":0,"likely":{"f2xm1": 4, "fcos": 25, "fpatan": 1, "fyl2x": 2, "fyl2xp1": 9, "rcpps": 4},"bytes":343}
+{"file":"/usr/lib/x86_64-linux-gnu/liblldb-17.so.1","mb":15,"functions":29431,"sure":{},"in_functions":0,"likely":{"f2xm1": 2, "fcos": 17, "fpatan": 2, "fptan": 10, "fyl2x": 6, "fyl2xp1": 2},"bytes":218}
+{"file":"/usr/lib/x86_64-linux-gnu/libjxl.so.0.7.0","mb":3,"functions":4426,"sure":{"rcpps": 21, "vrcpps": 7},"in_functions":12,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libclang-16.so.16.0.6","mb":32,"functions":44702,"sure":{},"in_functions":0,"likely":{"f2xm1": 3, "fcos": 6, "fpatan": 6, "fptan": 7, "fsin": 1, "fsincos": 11, "fyl2x": 8, "fyl2xp1": 5},"bytes":847}
+{"file":"/usr/lib/x86_64-linux-gnu/liblldb-18.so.1","mb":16,"functions":30273,"sure":{},"in_functions":0,"likely":{"fcos": 1, "fpatan": 4, "fptan": 2, "fsincos": 5, "fyl2x": 1, "fyl2xp1": 9},"bytes":133}
+{"file":"/usr/lib/x86_64-linux-gnu/libLLVM.so.19.1","mb":122,"functions":118330,"sure":{},"in_functions":0,"likely":{"fcos": 362, "fpatan": 3, "fptan": 3, "fsin": 5, "fsincos": 17, "fyl2x": 2, "fyl2xp1": 17, "rcpps": 3, "rsqrtps": 26},"bytes":2497}
+{"file":"/usr/lib/x86_64-linux-gnu/libgromacs_mpi.so.8.0.0","mb":16,"functions":12724,"sure":{"rcpps": 495, "rsqrtps": 2335},"in_functions":152,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libOpenImageIO.so.2.4.17","mb":8,"functions":12975,"sure":{"rcpss": 1},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libgromacs_mpi_d.so.8.0.0","mb":17,"functions":12703,"sure":{"rcpps": 467, "rsqrtps": 1244},"in_functions":154,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libopencv_core.so.4.6.0","mb":3,"functions":5594,"sure":{"rsqrtps": 2, "vrsqrtps": 4},"in_functions":3,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libgdal.so.34.3.8.4","mb":23,"functions":28433,"sure":{"rcpps": 2, "rsqrtps": 2, "rsqrtss": 14, "vrcpps": 2},"in_functions":17,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libgromacs.so.8.0.0","mb":17,"functions":12972,"sure":{"rcpps": 495, "rsqrtps": 2335},"in_functions":152,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libopus.so.0.9.0","mb":0,"functions":250,"sure":{"rcpps": 1, "rsqrtps": 1},"in_functions":1,"likely":{},"bytes":0}
+{"file":"/usr/lib/x86_64-linux-gnu/libgromacs_d.so.8.0.0","mb":17,"functions":12953,"sure":{"rcpps": 467, "rsqrtps": 1244},"in_functions":154,"likely":{},"bytes":0}
+{"file":"/usr/lib/llvm-17/bin/obj2yaml","mb":6,"functions":10375,"sure":{},"in_functions":0,"likely":{"fcos": 49, "fptan": 1},"bytes":701}
+{"file":"/usr/lib/llvm-17/bin/clang-tidy","mb":25,"functions":35857,"sure":{},"in_functions":0,"likely":{"f2xm1": 1, "fcos": 41, "fpatan": 3, "fptan": 3, "fyl2x": 1},"bytes":536}
+{"file":"/usr/lib/llvm-17/bin/clang-tblgen","mb":1,"functions":2766,"sure":{},"in_functions":0,"likely":{"fsincos": 17},"bytes":38}
+{"file":"/usr/lib/llvm-17/bin/lld","mb":4,"functions":7137,"sure":{},"in_functions":0,"likely":{"fcos": 11},"bytes":431}
+{"file":"/usr/lib/llvm-17/bin/c-index-test","mb":29,"functions":44284,"sure":{},"in_functions":0,"likely":{"fpatan": 2, "fsin": 1, "fyl2xp1": 1},"bytes":756}
+{"file":"/usr/lib/llvm-17/bin/llvm-exegesis","mb":89,"functions":61680,"sure":{},"in_functions":0,"likely":{"fcos": 222, "fpatan": 1, "fptan": 1, "fsin": 6, "fsincos": 56, "fyl2xp1": 14, "rcpps": 2, "rsqrtps": 6},"bytes":1809}
+{"file":"/usr/lib/llvm-17/bin/llvm-size","mb":0,"functions":45,"sure":{},"in_functions":0,"likely":{"fsincos": 1},"bytes":0}
+{"file":"/usr/lib/llvm-17/bin/llvm-tblgen","mb":3,"functions":4603,"sure":{},"in_functions":0,"likely":{"fcos": 22},"bytes":203}
+{"file":"/usr/lib/llvm-17/lib/clang/17/lib/linux/libclang_rt.asan-x86_64.so","mb":1,"functions":3153,"sure":{},"in_functions":0,"likely":{"fsin": 1, "fyl2xp1": 1},"bytes":26}
+{"file":"/usr/lib/llvm-17/lib/clang/17/lib/linux/libclang_rt.memprof-x86_64.so","mb":0,"functions":2567,"sure":{},"in_functions":0,"likely":{"fsincos": 1},"bytes":42}
+{"file":"/usr/lib/llvm-17/lib/clang/17/lib/linux/libclang_rt.hwasan_aliases-x86_64.so","mb":0,"functions":1855,"sure":{},"in_functions":0,"likely":{"rcpps": 1},"bytes":24}
+{"file":"/usr/lib/llvm-17/lib/LLVMPolly.so","mb":3,"functions":9755,"sure":{},"in_functions":0,"likely":{"fcos": 5},"bytes":403}
+{"file":"/usr/lib/llvm-17/lib/libclang-cpp.so.17","mb":58,"functions":95377,"sure":{},"in_functions":0,"likely":{"fcos": 52, "fsin": 5, "fsincos": 5, "fyl2xp1": 3},"bytes":2123}
+{"file":"/usr/lib/llvm-16/bin/obj2yaml","mb":6,"functions":10098,"sure":{},"in_functions":0,"likely":{"fcos": 98, "fsincos": 6},"bytes":374}
+{"file":"/usr/lib/llvm-16/bin/clang-tidy","mb":27,"functions":33576,"sure":{},"in_functions":0,"likely":{"fcos": 16, "fpatan": 1, "rsqrtps": 3},"bytes":332}
+{"file":"/usr/lib/llvm-16/bin/lld","mb":4,"functions":7006,"sure":{},"in_functions":0,"likely":{"fcos": 20, "fsincos": 3},"bytes":222}
+{"file":"/usr/lib/llvm-16/bin/c-index-test","mb":31,"functions":42489,"sure":{},"in_functions":0,"likely":{"f2xm1": 8, "fcos": 4, "fpatan": 4, "fptan": 4, "fsin": 7, "fyl2x": 8, "rsqrtps": 1},"bytes":1432}
+{"file":"/usr/lib/llvm-16/bin/llvm-exegesis","mb":89,"functions":59338,"sure":{},"in_functions":0,"likely":{"fcos": 317, "fpatan": 3, "fptan": 5, "fsincos": 2, "fyl2x": 4, "fyl2xp1": 1, "rcpps": 5, "rsqrtps": 3, "vrsqrtss": 2},"bytes":1861}
+{"file":"/usr/lib/llvm-16/bin/llvm-tblgen","mb":3,"functions":4329,"sure":{},"in_functions":0,"likely":{"fcos": 29},"bytes":252}
+{"file":"/usr/lib/llvm-16/lib/LLVMPolly.so","mb":3,"functions":9648,"sure":{},"in_functions":0,"likely":{"fcos": 19, "fsincos": 1, "fyl2xp1": 2},"bytes":253}
+{"file":"/usr/lib/llvm-16/lib/libclang-cpp.so.16","mb":59,"functions":92590,"sure":{},"in_functions":0,"likely":{"fcos": 77, "fpatan": 2, "fsin": 2, "fsincos": 2, "rsqrtps": 1},"bytes":2203}
+{"file":"/usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3.14","mb":28,"functions":48219,"sure":{},"in_functions":0,"likely":{"fcos": 23, "fsin": 1},"bytes":1998}
+{"file":"/usr/bin/blender","mb":75,"functions":99329,"sure":{"rcpss": 18, "rsqrtps": 264, "vrcpss": 18},"in_functions":102,"likely":{"f2xm1": 2, "fcos": 323, "fpatan": 3, "fptan": 2, "fsin": 4, "fsincos": 3, "fyl2x": 3, "fyl2xp1": 3, "rcpps": 3, "vrcpss": 1, "vrsqrtss": 2},"bytes":2564}

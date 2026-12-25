@@ -20,6 +20,31 @@ pub fn module(maps: &[Map], addr: u64) -> Option<(&Map, u64)> {
     let base = maps.iter().filter(|x| x.name == m.name && x.off == 0 && x.start <= m.start).map(|x| x.start).max()?; Some((m, base))
 }
 
+/// The sorted table that a module carries for exceptions (`.eh_frame_hdr`): for each function its beginning, and where more is said about it. To find one function
+/// there takes some twenty small reads; `Functions` lists all of them, which for PyTorch means 350,000.
+#[derive(Clone, Copy)]
+pub struct Index { at: u64, n: usize }
+impl Index {
+    pub fn of(m: &mut dyn Mem, base: u64) -> Option<Index> {
+        let mut h = [0u8; 64]; m.read(base, &mut h).ok()?; if &h[..4] != b"\x7fELF" { return None }
+        let (phoff, phsz, phn) = (u64::from_le_bytes(h[32..40].try_into().ok()?), u16::from_le_bytes([h[54], h[55]]) as u64, u16::from_le_bytes([h[56], h[57]]) as u64); let (mut bias, mut hdr) = (None, None);
+        for i in 0..phn {
+            let mut p = [0u8; 56]; m.read(base + phoff + i * phsz, &mut p).ok()?; let q = |o: usize| u64::from_le_bytes(p[o..o + 8].try_into().unwrap());
+            match u32::from_le_bytes(p[..4].try_into().ok()?) { 1 if bias.is_none() => bias = Some(base.wrapping_sub(q(16) - q(16) % 4096)), 0x6474_e550 => hdr = Some((q(16), q(40))), _ => {} }
+        }
+        // version, eh_frame_ptr encoding, count encoding (udata4), table encoding (sdata4 relative to this header)
+        let (va, size) = hdr?; let at = bias?.wrapping_add(va); let mut b = [0u8; 12]; m.read(at, &mut b).ok()?; if b[0] != 1 || b[2] != 3 || b[3] != 0x3b { return None }
+        Some(Index { at: at + 12, n: (u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize).min(size.checked_sub(12)? as usize / 8) })
+    }
+    /// The function around `a`, if this table has it. If not, the symbols of the file may still know one.
+    pub fn containing(&self, m: &mut dyn Mem, a: u64) -> Option<(u64, u64)> {
+        let mut entry = |i: usize| -> Option<(u64, u64)> { let mut b = [0u8; 8]; m.read(self.at + 8 * i as u64, &mut b).ok()?; let r = |o: usize| (self.at - 12).wrapping_add_signed(i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as i64); Some((r(0), r(4))) };
+        let (mut lo, mut hi) = (0, self.n); while lo < hi { let k = (lo + hi) / 2; if entry(k)?.0 <= a { lo = k + 1 } else { hi = k } } let (start, fde) = entry(lo.checked_sub(1)?)?;
+        // a 4-byte pc-relative start and length, which is what GCC, Clang and binutils emit
+        let mut f = [0u8; 16]; m.read(fde, &mut f).ok()?; let pc = (fde + 8).wrapping_add_signed(i32::from_le_bytes(f[8..12].try_into().unwrap()) as i64); let end = start + u32::from_le_bytes(f[12..].try_into().unwrap()) as u64; (pc == start && a < end).then_some((start, end))
+    }
+}
+
 /// Where the dynamic linker is loaded.
 pub fn linker_base(pid: i32, m: &mut dyn Mem) -> Option<u64> {
     let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; let get = |k: u64| aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == k).map(|x| x.1).filter(|b| *b != 0);
@@ -76,17 +101,8 @@ impl Functions {
         v.sort(); Some(v)
     }
     pub fn load(m: &mut dyn Mem, base: u64) -> Option<Functions> {
-        let mut h = [0u8; 64]; m.read(base, &mut h).ok()?; if &h[..4] != b"\x7fELF" { return None }
-        let (phoff, phsz, phn) = (u64::from_le_bytes(h[32..40].try_into().ok()?), u16::from_le_bytes([h[54], h[55]]) as u64, u16::from_le_bytes([h[56], h[57]]) as u64); let (mut bias, mut hdr) = (None, None);
-        for i in 0..phn {
-            let mut p = [0u8; 56]; m.read(base + phoff + i * phsz, &mut p).ok()?; let q = |o: usize| u64::from_le_bytes(p[o..o + 8].try_into().unwrap());
-            match u32::from_le_bytes(p[..4].try_into().ok()?) { 1 if bias.is_none() => bias = Some(base.wrapping_sub(q(16) - q(16) % 4096)), 0x6474_e550 => hdr = Some((q(16), q(40))), _ => {} }
-        }
-        let (bias, (va, size)) = (bias?, hdr?); let at = bias.wrapping_add(va); let mut b = vec![0u8; size as usize]; m.read(at, &mut b).ok()?;
-        // version, eh_frame_ptr encoding, count encoding (udata4), table encoding (sdata4 relative to this header)
-        if b.len() < 12 || b[0] != 1 || b[2] != 3 || b[3] != 0x3b { return None }
-        let n = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize; let mut v: Vec<(u64, u64)> = Vec::with_capacity(n); let i4 = |b: &[u8], o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as i64;
-        let ent: Vec<(u64, u64)> = (0..n).filter(|i| 12 + i * 8 + 8 <= b.len()).map(|i| (at.wrapping_add_signed(i4(&b, 12 + i * 8)), at.wrapping_add_signed(i4(&b, 16 + i * 8)))).collect();
+        let Index { at, n } = Index::of(m, base)?; let mut b = vec![0u8; 8 * n]; m.read(at, &mut b).ok()?; let mut v: Vec<(u64, u64)> = Vec::with_capacity(n); let i4 = |b: &[u8], o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as i64;
+        let ent: Vec<(u64, u64)> = (0..n).map(|i| ((at - 12).wrapping_add_signed(i4(&b, i * 8)), (at - 12).wrapping_add_signed(i4(&b, 4 + i * 8)))).collect();
         let (lo, hi) = (ent.iter().map(|e| e.1).min()?, ent.iter().map(|e| e.1).max()? + 64); let mut fr = vec![0u8; (hi - lo) as usize]; let mut got = fr.len(); while got > 0 && m.read(lo, &mut fr[..got]).is_err() { got = got.saturating_sub(4096.min(got)) }
         for (start, fde) in ent { let o = (fde - lo) as usize; if o + 16 > got { continue }
             // FDE with a 4-byte pc-relative start and length, which is what GCC, Clang and binutils emit.

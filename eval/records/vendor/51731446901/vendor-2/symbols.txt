@@ -1,0 +1,73 @@
+symbols 358698
+== adamw
+vrsqrt14p x1250 mkl_vml_kernel_sSqrt_Z0HAynn+0xe7 (address 0xa7307b7)
+     a7307b7:	vrsqrt14ps %zmm1,%zmm3
+     a7307bd:	vfpclassps $0x5e,%zmm1,%k1
+     a7307c4:	vmulps {rn-sae},%zmm5,%zmm3,%zmm0
+     a7307ca:	vmulps {rn-sae},%zmm1,%zmm3,%zmm2
+     a7307d0:	vcmpltps %zmm3,%zmm6,%k2
+     a7307d7:	kortestw %k2,%k2
+     a7307db:	jne    a730813 <mkl_vml_kernel_sSqrt_Z0HAynn+0x143>
+     a7307dd:	vmovaps %zmm2,%zmm3
+     a7307e3:	vfnmadd213ps {rn-sae},%zmm1,%zmm2,%zmm3
+     a7307e9:	vfmadd213ps {rn-sae},%zmm2,%zmm3,%zmm0
+     a7307ef:	kmovw  %k1,%r15d
+     a7307f3:	vmovaps %zmm1,%zmm0{%k1}
+     a7307f9:	test   %r15d,%r15d
+     a7307fc:	jne    a730845 <mkl_vml_kernel_sSqrt_Z0HAynn+0x175>
+     a7307fe:	vmovups %zmm0,(%rbx,%r10,4)
+     a730805:	add    $0x10,%r10
+     a730809:	cmp    %r12,%r10
+     a73080c:	jb     a7307b0 <mkl_vml_kernel_sSqrt_Z0HAynn+0xe0>
+     a73080e:	.byte 0xe9
+     a73080f:	(bad)
+     a730810:	.byte 0x12
+
+== sqrt
+vrsqrt14p x1250 mkl_vml_kernel_sSqrt_Z0HAynn+0xe7 (address 0xa7307b7)
+     a7307b7:	vrsqrt14ps %zmm1,%zmm3
+     a7307bd:	vfpclassps $0x5e,%zmm1,%k1
+     a7307c4:	vmulps {rn-sae},%zmm5,%zmm3,%zmm0
+     a7307ca:	vmulps {rn-sae},%zmm1,%zmm3,%zmm2
+     a7307d0:	vcmpltps %zmm3,%zmm6,%k2
+     a7307d7:	kortestw %k2,%k2
+     a7307db:	jne    a730813 <mkl_vml_kernel_sSqrt_Z0HAynn+0x143>
+     a7307dd:	vmovaps %zmm2,%zmm3
+     a7307e3:	vfnmadd213ps {rn-sae},%zmm1,%zmm2,%zmm3
+     a7307e9:	vfmadd213ps {rn-sae},%zmm2,%zmm3,%zmm0
+     a7307ef:	kmovw  %k1,%r15d
+     a7307f3:	vmovaps %zmm1,%zmm0{%k1}
+     a7307f9:	test   %r15d,%r15d
+     a7307fc:	jne    a730845 <mkl_vml_kernel_sSqrt_Z0HAynn+0x175>
+     a7307fe:	vmovups %zmm0,(%rbx,%r10,4)
+     a730805:	add    $0x10,%r10
+     a730809:	cmp    %r12,%r10
+     a73080c:	jb     a7307b0 <mkl_vml_kernel_sSqrt_Z0HAynn+0xe0>
+     a73080e:	.byte 0xe9
+     a73080f:	(bad)
+     a730810:	.byte 0x12
+
+== exp
+== log
+vrcp14p x312 mkl_vml_kernel_sLn_Z0HAynn+0x161 (address 0xa6f3841)
+     a6f3841:	vrcp14ps %zmm0,%zmm4
+     a6f3847:	vrcp14ps %zmm1,%zmm5
+     a6f384d:	vrcp14ps %zmm2,%zmm6
+     a6f3853:	vrcp14ps %zmm3,%zmm7
+     a6f3859:	vmovdqu64 0x74f03dd(%rip),%zmm9        # 11be3c40 <vsln_data_avx512>
+     a6f3863:	vpaddd %zmm4,%zmm9,%zmm4
+     a6f3869:	vpaddd %zmm5,%zmm9,%zmm5
+     a6f386f:	vpaddd %zmm6,%zmm9,%zmm8
+     a6f3875:	vpaddd %zmm7,%zmm9,%zmm9
+     a6f387b:	vpandq %zmm4,%zmm30,%zmm7
+     a6f3881:	vpandq %zmm5,%zmm30,%zmm6
+     a6f3887:	vpandq %zmm8,%zmm30,%zmm5
+     a6f388d:	vpandq %zmm9,%zmm30,%zmm4
+     a6f3893:	vpsrld $0x12,%zmm7,%zmm19
+     a6f389a:	.byte 0x62
+
+vrcp14p x312 mkl_vml_kernel_sLn_Z0HAynn+0x167 (address 0xa6f3847)
+vrcp14p x312 mkl_vml_kernel_sLn_Z0HAynn+0x16d (address 0xa6f384d)
+vrcp14p x312 mkl_vml_kernel_sLn_Z0HAynn+0x173 (address 0xa6f3853)
+vrcp14p x2 mkl_vml_kernel_sLn_Z0HAynn+0xdb5 (address 0xa6f4495)
+== tanh

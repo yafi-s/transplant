@@ -1,0 +1,44 @@
+value fsqrt (control)        d59a88a000375998
+value fsin small             d1757d16cb816dea
+value fsin large             30e56bceda62dc68
+value fcos small             9c4e1969ce359468
+value fcos large             afd78eea3fd7f36a
+value fsincos small          e97f22eb1c030a27
+value fsincos large          d81fe0274175d9f3
+value fptan small            1574c7396082af43
+value fptan large            08ed0a3368a326f8
+value f2xm1                  073e61447a225eab
+value fpatan                 c9fa37cbc07b203d
+value fyl2x                  79a6eb37953294da
+value fyl2x near 1           596553ef664c303c
+value fyl2xp1                377b8066a74eeea8
+value fprem                  470877420fbbeab0
+value fprem1                 f94dc8e0ba472a46
+value add (control)          3a81dc2ae1e92aef   undefined 072d953ad230b325
+value and                    19ce613c9ec54584   undefined 072d953ad230b325
+value imul                   e524c952537bf851   undefined 43b725f5700f7821
+value mul                    fa7bf6ded9966d4e   undefined 43b725f5700f7821
+value div                    393b6c38de0470fc   undefined 6f0401d2304f724c
+value bsf                    3d0f4d9a7790a480   undefined 3da1ef999b4bfd25
+value bsr                    fa7614b550f11a56   undefined e410ab201473e321
+value bsf of zero            e8b318e3a378a325   undefined df78e0c443d96850
+value bsf of zero, 32 bit    e8b318e3a378a325   undefined df78e0c443d96850
+value shl                    d90294e91e7e1d5b   undefined 69fc9b3cc000634d
+value shr                    d539b3249fdad619   undefined 9011ae4da9f2e64d
+value sar                    73bb6fbcce734785   undefined a3fba620f2e7754d
+value rol                    30a667b243a78c52   undefined b855d00130895b4d
+value ror                    f15c9b58ade21e59   undefined a929cb772196d14d
+value rcl                    6a43ab064c192b82   undefined b855d00130895b4d
+value rcr                    677a71c538d832b4   undefined 008f8843eed4204d
+value shld                   d7055493df15d183   undefined 69fc9b3cc000634d
+value shrd                   6e0c2f7a1878e52f   undefined d4588d876888c24d
+value shl 8 bit              d4f7710b8eab6edb   undefined 032120e1cd2e7175
+value shld 16 bit            43a426e09d3f4325   undefined f45a116d8c3997d8
+value bt                     47887bf6f17316a1   undefined e0f5d6e0bc0db789
+value tzcnt                  d578ae4b11cf59f5   undefined 785e55d2cd2ac14d
+value lzcnt                  aa6869fe8c275b68   undefined 785e55d2cd2ac14d
+value bextr                  6468280091291739   undefined 959ebc58aee91025
+value bzhi                   0b140551ec261041   undefined 1eded3dd56f4b221
+value blsr                   a42e91d97841f239   undefined 7d45093a72d91721
+value andn                   5045e3c0cb9a3164   undefined 943faec8f88bdfa5
+value bswap 16 bit           1a64bab43145a528   undefined 30932782fd47ff03

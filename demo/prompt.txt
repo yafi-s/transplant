@@ -1,0 +1,3 @@
+<|im_start|>user
+Write a short story about a computer program that falls asleep on one server and wakes up on another.<|im_end|>
+<|im_start|>assistant
