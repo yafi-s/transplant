@@ -238,7 +238,7 @@ impl Tracer {
         if !(3..5).contains(&n) || s.stops.range(at + n..at + 5).next().is_some() || xlate::clash(&s.jumps, at) || s.kept.units.iter().any(|u| u.loose && u.from.iter().any(|r| r.0 <= at && at < r.1)) { return Ok(None) }
         let free = 8 * (n - 1); let base = (at + 5).wrapping_add_signed((i32::from_le_bytes([b[1], b[2], b[3], b[4]]) >> free << free) as i64); let end = base.wrapping_add(1 << free); if base < 1 << 20 || end > 0x7fff_ffff_0000 { return Ok(None) }
         let k = match s.islands.iter().position(|(p, used)| *p >= base && p + 4096 <= end && used + 16 <= 4096) { Some(k) => k, None => {
-            let maps = mapped(pid)?; let mut p = (base + 4095) & !4095; for x in &maps { if x.end <= p { continue } if x.start >= p + 4096 { break } p = x.end + if x.name == "[heap]" { 256 << 20 } else { 0 } } if p + 4096 > end { return Ok(None) }
+            let maps = with_heap(pid, mapped(pid)?); let mut p = (base + 4095) & !4095; for x in &maps { if x.end <= p { continue } if x.start >= p + 4096 { break } p = x.end + if x.name == "[heap]" { 256 << 20 } else { 0 } } if p + 4096 > end { return Ok(None) }
             if !matches!(self.syscall(tid, 9, [p, 4096, 7, 0x100022, !0, 0]), Ok(a) if a == p) { return Ok(None) } let s = self.spaces.get_mut(&pid).unwrap(); s.islands.push((p, 0)); s.islands.len() - 1 } };
         let s = self.spaces.get_mut(&pid).unwrap(); let t = s.islands[k].0 + s.islands[k].1; s.islands[k].1 += 16; let mut j = vec![0xff, 0x25, 0, 0, 0, 0]; j.extend_from_slice(&to.to_le_bytes()); m.write(t, &j).map_err(bad)?; s.kept.extra.push((t, j)); Ok(Some((at, t, n as u8)))
     }
@@ -303,8 +303,8 @@ impl Tracer {
         let near = |r: &Region| in_reach(r.base, first, end) && r.used + (ins.len() as u64 * 400 + 8192) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
             // Another thread may map something there first.
-            let mut now = maps.clone(); let mut tries = 0; let a = loop { let got = gap(&now, first, end); if got.is_none() && self.verbose { eprintln!("transplant: no free address space near {at:#x}") }
-            let Some(a) = got else { return Ok(None) }; match self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0]) { Err(e) if e.raw_os_error() == Some(libc::EEXIST) && tries < 8 => { tries += 1; now = mapped(pid)? } a => break a? } }; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
+            let mut now = with_heap(pid, maps.clone()); let mut tries = 0; let a = loop { let got = gap(&now, first, end); if got.is_none() && self.verbose { eprintln!("transplant: no free address space near {at:#x}") }
+            let Some(a) = got else { return Ok(None) }; match self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0]) { Err(e) if e.raw_os_error() == Some(libc::EEXIST) && tries < 8 => { tries += 1; now = with_heap(pid, mapped(pid)?) } a => break a? } }; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; if self.blob.is_some() && self.spaces[&pid].blob.is_none() { let a = self.new_area(tid)?; self.spaces.get_mut(&pid).unwrap().areas.push(a) } // brings the model with it
         let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate_as(&ins, lo, dst, &mut p, |_| has, loose, &room) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; for (a, n, copy) in &t.copies { let mut v = vec![0u8; *n as usize]; mem.read(*a, &mut v).map_err(bad)?; mem.write(*copy, &v).map_err(bad)?; } drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
@@ -839,6 +839,10 @@ fn self_shadow(c: &Cpu) -> Shadow { Shadow { z: c.z.to_vec(), k: c.k } }
 fn original(m: &mut Remote, from: &[(u64, u64)], stops: &BTreeMap<u64, (u8, u8)>) -> Option<u64> { let mut h = cache::START; for (a, b) in from { let mut v = vec![0u8; (b - a) as usize]; m.read(*a, &mut v).ok()?; unstop(stops, *a, &mut v); h = cache::hash(h, &v) } Some(h) }
 /// Can code in a region at `r` reach everything in a module, and be reached from it, with 32-bit distances?
 fn in_reach(r: u64, first: u64, end: u64) -> bool { const FAR: u64 = 3 << 29; r.abs_diff(first) < FAR && (r + REGION).abs_diff(first) < FAR && r.abs_diff(end) < FAR && (r + REGION).abs_diff(end) < FAR }
+/// A program that has not used its heap yet has none, but the kernel knows where it will begin, and it can only grow if nothing is in its way.
+fn with_heap(pid: i32, mut maps: Vec<elf::Map>) -> Vec<elf::Map> {
+    if maps.iter().any(|x| x.name == "[heap]") { return maps } let at = std::fs::read_to_string(format!("/proc/{}/stat", via(pid))).ok().and_then(|s| s.rsplit(") ").next()?.split(' ').nth(44)?.parse::<u64>().ok()).unwrap_or(0); if at != 0 { maps.push(elf::Map { start: at, end: at, exec: false, off: 0, name: "[heap]".into(), ino: 0 }); maps.sort_by_key(|x| (x.start, x.end)) } maps
+}
 /// Free address space for a region in reach of a module, as close as possible. Not right behind the heap, which grows.
 fn gap(maps: &[elf::Map], first: u64, end: u64) -> Option<u64> {
     let mut best: Option<u64> = None; let mut from = 1u64 << 16; let mut heap = false; let edge = elf::Map { start: 0x7fff_ffff_0000, end: 0x7fff_ffff_0000, exec: false, off: 0, name: String::new(), ino: 0 };
