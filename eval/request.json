@@ -1,1 +1,22 @@
-{ "note": "rehearsal of the second registered run's capture on three programs, with the tool of the first. Not a result", "tool": "18f6a0c63a13b1a51c386769293409568a2e7782", "programs": ["bash_loop", "torch_conv", "in_handler"], "vendors": true, "controls": ["bash_loop"], "snapshots": 3, "machines_per_program": 2, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft" }
+{
+ "note": "second registered run, step 1",
+ "tool": "de3feb8e49615056e01f90d5ee86f59b4bc60e4d",
+ "window": 30,
+ "minutes": 150,
+ "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft",
+ "snapshots": 3,
+ "machines_per_program": 2,
+ "part": [
+  1,
+  2
+ ],
+ "controls": [
+  "bash_loop",
+  "perl_text",
+  "redis",
+  "np_ufunc",
+  "regs",
+  "regs_vex"
+ ],
+ "vendors": true
+}
