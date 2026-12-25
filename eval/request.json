@@ -1,2 +1,2 @@
-{ "note": "third pilot, second try: the three programs added last, every method, on as many machines as there are for freezing",
-  "programs": ["llama_avx512", "in_handler", "throw"], "snapshots": 3, "machines_per_program": 4, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft" }
+{ "note": "Dr.avx where DynamoRIO can attach at all: Ubuntu 22.04, built with the compiler it was tested with. The snapshots of the first pilot, the first of each",
+  "reuse_run": "51726200319", "window": 15, "minutes": 60, "os": "ubuntu-22.04", "methods": "criu,transplant,dravx" }
