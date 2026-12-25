@@ -71,7 +71,7 @@ def hook(live, snap):
 def capture(o, names):
     h = host(); os.makedirs(o, exist_ok=True); json.dump(h, open(f"{o}/host.json", "w"))
     for name in names:
-        p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); live = f"{d}/live"; base = 1_000_000 + 20_000 * [q["name"] for q in ALL].index(name) + rng.randrange(9000)
+        p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); live = f"{d}/live"; base = 1_000_000 + 20_000 * list(BY).index(name) + rng.randrange(9000)
         c = launch(p, live, pid=base); t0 = time.time(); lines = lambda: read(f"{live}/log").count(b"\n")
         while time.time() - t0 < 90 and (time.time() - t0 < p["warm"] or lines() < 3) and c.poll() is None: time.sleep(0.2)
         if c.poll() is not None or lines() < 3: out(o, "capture", prog=name, error="did not start", err=read(f"{live}/err")[-300:].decode(errors="replace")); kill(c.pid); continue
@@ -99,7 +99,7 @@ def compare(truth, got, off):
 SDE, DRAVX = "/opt/rivals/sde/sde64", "/opt/rivals/dravx/bin64/dravx"
 def attach(method, pids, log):
     """Attach a rival to stopped processes. It gets 10 s with them stopped; then they are let go while it is still attaching, if need be."""
-    ps = [subprocess.Popen([SDE, "-future", "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
+    ps = [subprocess.Popen([SDE, "-future", "-attach-pid", str(p)] if method == "sde" else [DRAVX, "-verbose", "-attach", str(p)], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True) for p in pids]; t = time.time()
     while time.time() - t < 10 and any(q.poll() is None for q in ps): time.sleep(0.1)
     r = dict(attach_exit=[q.poll() for q in ps], attach_seconds=round(time.time() - t, 1))
     for p in pids:
@@ -156,7 +156,7 @@ def wake(snaps, o, methods, names):
             if name not in done and "transplant" in group: fresh(o, p, truth); done.add(name)
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
-                for method in group:
+                for method in [x for x in group for _ in range(int(os.environ.get("EVAL_REPEAT", 1)))]:
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)

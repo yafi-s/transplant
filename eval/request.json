@@ -1,3 +1,2 @@
-{ "note": "question 1: do numerical and threaded programs go on to print what the original printed? With the shells and interpreters again on the current build",
-  "programs": ["np_blas", "np_blas_mt", "np_sort", "np_ufunc", "torch_mlp", "torch_tf", "torch_conv", "bash_loop", "perl_text", "py_idle", "py_json", "py_sqlite"],
-  "snapshots": 3, "machines_per_program": 2, "minutes": 60, "methods": "criu,transplant" }
+{ "note": "the snapshots of run 51722178407 again: how often does torch_tf hang, and the first test of the attaching tools with SDE told to emulate everything (-future) and Dr.avx verbose. Not part of the full table",
+  "reuse_run": "51722178407", "programs": ["torch_tf", "np_blas"], "repeat": 3, "minutes": 50, "methods": "transplant,sde,dravx" }

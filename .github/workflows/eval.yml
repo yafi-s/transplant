@@ -78,7 +78,7 @@ jobs:
           K=${{ steps.cpu.outputs.k }}; gh run download $RUN -n prefix; bash eval/setup.sh; sudo mkdir -p /mnt/snaps res; sudo chown $USER /mnt/snaps
           eval $(python3 eval/ticket.py $K-${{ github.run_attempt }} $K-${{ github.run_attempt }}-${{ matrix.i }} ${{ needs.clock.outputs.t }}); echo "$K rank $rank of $total"; [ "$rank" -ge 0 ] || exit 0
           for a in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' | grep '^snap-'); do gh run download $RUN -n $a -D /mnt/snaps/$a; done; df -h /mnt; mkdir -p res; sudo chown $USER res; cat /mnt/snaps/*/capture.jsonl > res/capture.jsonl || true
-          P=$(python3 eval/plan.py wake $rank $total /mnt/snaps); echo "$P"; [ -n "$P" ] || exit 0; M=criu; export EVAL_MINUTES=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("minutes", 60))')
+          P=$(python3 eval/plan.py wake $rank $total /mnt/snaps); echo "$P"; [ -n "$P" ] || exit 0; M=criu; export EVAL_MINUTES=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("minutes", 60))'); export EVAL_REPEAT=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("repeat", 1))')
           if [ $K = tgt ]; then cargo build --release --bin transplant 2>&1 | tail -3; sudo cp target/release/transplant /usr/local/bin/; M=$(python3 -c 'import json; print(json.load(open("eval/request.json")).get("methods", "criu,transplant,sde,dravx"))'); case $M in *sde*) gh run download ${{ github.run_id }} -n dravx; bash eval/rivals.sh; sudo -E python3 eval/harness.py selftest res sde,dravx;; esac; fi
           git rev-parse HEAD > res/commit; sudo -E python3 eval/harness.py wake /mnt/snaps res $M $P
       - if: always()

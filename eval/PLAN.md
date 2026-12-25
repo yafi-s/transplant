@@ -65,3 +65,11 @@ truth, the lines beyond it are not checked (`beyond_truth` in the records).
 - "At" and "near" describe where a thread stopped, not whether its AVX-512 state is still needed.
 
 ## Changes
+
+- 2026-12-24, before the full run: SDE is started with `-future`. In the trial it refused the first AVX-512 instruction because by default it
+  checks against the host's CPU, which would have been an unfair test. Dr.avx is started with `-verbose`, to learn why it cannot attach.
+- 2026-12-24: the numerical and interpreter programs ran first, by themselves (run 51722178407, criu and transplant only). That run is reported
+  separately; the full run takes new snapshots of every program.
+- 2026-12-24: the table also gives the number of lines checked, because slow programs print few in 15 s.
+- 2026-12-24: `torch_ops` was added to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that
+  has AVX-512. It is a tool for finding a cause and does not appear in any total.
