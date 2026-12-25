@@ -8,12 +8,13 @@
 //! nothing happens. The area therefore holds a validity byte per register: `V[n] == 0` means the upper half is zero. Translated code keeps
 //! it exact for every VEX write in the function. For VEX writes in untranslated code, `LOW[n]` remembers the lower half at the moment
 //! control left translated code; if it has changed since, the upper half was cleared.
-use crate::{needs_avx512, state::Cpu};
+use crate::{foreign, state::Cpu};
 use crate::opt::{self, mark, Home};
 use iced_x86::code_asm::{eax, ptr, rax, rsp, CodeAssembler, CodeLabel};
 use iced_x86::{BlockEncoderOptions, Code, FlowControl, IcedError, Instruction, InstructionInfoFactory, MemoryOperand, Mnemonic, OpAccess, OpKind, Register};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
+mod approx;
 mod more;
 
 /// Offsets in the per-thread area.
@@ -36,9 +37,14 @@ pub mod area {
     pub const S_REC: i64 = 3232;
     pub const S_SELF: i64 = 3240; // address of this area
     pub const S_FN: i64 = 3248; // address of `soft::transplant_soft_entry`
+    pub const S_TAB: i64 = 3256; // address of the tables in `approx`
     pub const S_YMM: i64 = 3264;
     /// The part of an area that holds state; the rest is a stack.
     pub const STATE: usize = 4096;
+    /// Full registers, on a CPU that has them.
+    pub const S_ZMM: i64 = 4096;
+    /// Borrowed registers there, in full.
+    pub const S_FULL: i64 = 5120;
     pub const SIZE: usize = 32768;
     pub const USED: usize = 2784;
     /// The contents of an area for a given state: every slot exact and marked valid (code entered in the middle of a function may rely on
@@ -175,6 +181,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         }
         fx[j].clr &= !fx[j].wr;
     }
+    if crate::native() { fx = vec![Fx::default(); n]; used = 0xffff } // no upper halves to look after, no registers to spare
     // Which upper halves are read later inside the function (so the slot itself must hold the right bytes)?
     let succ = |j: usize| -> (Vec<usize>, bool) { let i = &ins[j]; let t = || idx.get(&i.near_branch_target()).copied(); let nx = if j + 1 < n && ins[j + 1].ip() == i.next_ip() { Some(j + 1) } else { None };
         match i.flow_control() { FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall | FlowControl::Interrupt | FlowControl::XbeginXabortXend => (nx.into_iter().collect(), false), FlowControl::ConditionalBranch => (nx.into_iter().chain(t()).collect(), t().is_none()), FlowControl::UnconditionalBranch => (t().into_iter().collect(), t().is_none()), FlowControl::IndirectBranch => (vec![], true), _ => (vec![], false) } };
@@ -209,15 +216,15 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     { let mut ch = true;
         while ch { ch = false; for j in 0..n { let (mut a, mut b, mut c) = if j == ei { (live[ei] | both, 0, 0) } else if pred[j].is_empty() { (0, 0, 0) } else { (!0u32, !0u32, !0u32) };
             for p in &pred[j] { let f = fx[*p]; let w = note[*p]; let x = if is_call(*p) { (live_out[*p] | both, 0, 0) } else if slow.get(p) == Some(&true) { (!0, (k0[*p] | f.clr) & !f.wr, 0) } else { ((k1[*p] | f.wr & w) & !(f.clr & w), (k0[*p] | f.clr) & !f.wr, if slow.contains_key(p) { 0 } else { (m0[*p] | f.clr & w) & !(f.wr & w) }) }; a &= x.0; b &= x.1; c &= x.2 }
-            if needs_avx512(ins[j].code()) { (b, c) = (0, 0) } // code may be entered here with any upper half
+            if foreign(ins[j].code()) { (b, c) = (0, 0) } // code may be entered here with any upper half
             if (a, b, c) != (k1[j], k0[j], m0[j]) { (k1[j], k0[j], m0[j]) = (a, b, c); ch = true } } } }
 
     if ins.iter().any(|i| i.segment_prefix() == Register::GS) { return Err(opt::refuse("the function uses gs itself")) }
     // Keeping registers for the whole function means saving them around every call. Where AVX-512 is rare, each instruction borrows its own.
-    let own = (0..n).filter(|j| needs_avx512(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
+    let own = (0..n).filter(|j| foreign(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
     let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false), soft: dispatch(entry), recs: vec![], drop: vec![], asked: false, early: None };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let mut out = Translation { free: vec![], homes: Default::default(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let mut out = Translation { free: vec![], homes: Default::default(), live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.a.zero_bytes()?; g.save_free()?; g.guard(live[ei] | both, None)?; g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }
@@ -225,8 +232,8 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); g.asked = false; let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = if is_call(j) { 0 } else { (dirty[j] | f.wr | f.sse) & !f.clr & !k0[j] & !soon & 0xffff }; let now = (f.wr | f.clr | f.sse) & soon; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
-                if !needs_avx512(i.code()) { let z = i.mnemonic() == Mnemonic::Vzeroupper; if z { g.mark(mark::CLEARING)? } g.same(i)?; if z { g.mark(mark::CLEARED)? } } else {
-                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if g.asked { met.insert(j, false); } if ok { out.fast += 1 } else { met.insert(j, true); out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; if dispatch(i.ip()) && crate::soft::covers(i) { recs.push(g.call_soft(i)?) } else { g.same(i)? } g.save_free()?; g.mark(mark::LOAD)?; g.lows(now)?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let mut l = g.a.create_label(); starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut l)?; g.a.zero_bytes()?; leave.insert(j, l); g.restore_free()?; g.lows(after)?; g.a.jmp(i.next_ip())? } continue }
+                if !foreign(i.code()) { let z = i.mnemonic() == Mnemonic::Vzeroupper; if z { g.mark(mark::CLEARING)? } g.same(i)?; if z { g.mark(mark::CLEARED)? } } else {
+                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if g.asked { met.insert(j, false); } if ok { out.fast += 1 } else { met.insert(j, true); out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; if dispatch(i.ip()) && crate::soft::covers(i) { recs.push(g.call_soft(i)?) } else if !crate::needs_avx512(i.code()) { return Err(opt::refuse("an instruction that does not trap needs the model in the program")) } else { g.same(i)? } g.save_free()?; g.mark(mark::LOAD)?; g.lows(now)?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let mut l = g.a.create_label(); starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut l)?; g.a.zero_bytes()?; leave.insert(j, l); g.restore_free()?; g.lows(after)?; g.a.jmp(i.next_ip())? } continue }
                 }
                 g.valid(f.wr & !k1[j] & note[j], 1)?; g.valid(f.clr & !m0[j] & note[j], 0)?; g.clear(f.clr & live_out[j])?; g.lows(now)?;
             }
@@ -339,7 +346,10 @@ impl Gen<'_> {
     }
     /// Like `src`, but always in a register, and with broadcasts expanded.
     fn reg(&mut self, i: &Instruction, n: u32, h: usize, t: Register) -> Result<Register, IcedError> {
-        match self.src(i, n, h) { Some(Src::R(r)) => Ok(r), Some(m) => { self.ld(t, m)?; Ok(t) }
+        match self.src(i, n, h) { Some(Src::R(r)) => Ok(r),
+            // no more than the instruction itself reads: what follows may be another page
+            Some(Src::M(m)) if i.op_kind(n) == OpKind::Memory && i.memory_size().size() < 32 => { let c = match i.memory_size().size() { 16 => Code::VEX_Vmovdqu_xmm_xmmm128, 8 => Code::VEX_Vmovq_xmm_xmmm64, 4 => Code::VEX_Vmovss_xmm_m32, _ => Code::VEX_Vmovdqu_ymm_ymmm256 }; self.i(Instruction::with2(c, if c == Code::VEX_Vmovdqu_ymm_ymmm256 { t } else { x(t.number()) }, m))?; Ok(t) }
+            Some(m) => { self.ld(t, m)?; Ok(t) }
             None => { let m = mem(i, 0).unwrap(); self.i(Instruction::with2(if i.memory_size().size() == 8 { Code::VEX_Vbroadcastsd_ymm_m64 } else { Code::VEX_Vbroadcastss_ymm_m32 }, t, m))?; Ok(t) } }
     }
     /// All-ones in the elements of half `h` whose mask bit is set.
@@ -366,7 +376,7 @@ impl Gen<'_> {
         if d < 16 && h == 0 { self.ld(y(d), r) } else { self.st(slot, r) }
     }
     fn lower(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
-        let from = self.a.instructions().len(); let r = self.lower1(i, live).unwrap_or(false); self.done()?; if !r { self.log = Default::default(); let to = self.a.instructions().len(); if to > from { self.drop.push((from, to)) } } if r { return Ok(true) } self.lower_more(i)
+        let from = self.a.instructions().len(); let r = if crate::approx::is(i.code()) { self.approximate(i) } else { self.lower1(i, live) }.unwrap_or(false); self.done()?; if !r { self.log = Default::default(); let to = self.a.instructions().len(); if to > from { self.drop.push((from, to)) } } if r { return Ok(true) } self.lower_more(i)
     }
     fn lower1(&mut self, i: &Instruction, live: u32) -> Result<bool, IcedError> {
         use Mnemonic::*; let oc = i.code().op_code(); let vl = if oc.is_lig() { 16 } else { 16usize << oc.l() }; let halves = if vl == 64 { 2 } else { 1 }; let m = i.mnemonic(); let nm = format!("{m:?}"); let masked = i.op_mask() != Register::None; let _ = live;

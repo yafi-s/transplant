@@ -34,7 +34,31 @@ global_asm!(
     "mov rax,gs:[{G}+0]; mov rsp,gs:[{G}+32]; jmp qword ptr gs:[{RET}]", ".globl transplant_soft_stop", "transplant_soft_stop: int3",
     REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, MX = const S_MXCSR, Y = const S_YMM, RET = const S_RET, body = sym transplant_soft,
 );
-extern "C" { pub fn transplant_soft_entry(); /// where the supervisor lets the model return to when it needs to know that it is done
+// The same for a CPU with AVX-512, where only instructions like `rcpps` are left to the model. It is compiled for AVX2 and so touches nothing
+// but zmm0-15.
+global_asm!(
+    ".globl transplant_soft_entry_native", "transplant_soft_entry_native:",
+    "mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]",
+    "mov gs:[{G}+0],rax; mov gs:[{G}+8],rcx; mov gs:[{G}+16],rdx; mov gs:[{G}+24],rbx; mov gs:[{G}+32],rsp; mov gs:[{G}+40],rbp; mov gs:[{G}+48],rsi; mov gs:[{G}+56],rdi",
+    "mov gs:[{G}+64],r8; mov gs:[{G}+72],r9; mov gs:[{G}+80],r10; mov gs:[{G}+88],r11; mov gs:[{G}+96],r12; mov gs:[{G}+104],r13; mov gs:[{G}+112],r14; mov gs:[{G}+120],r15",
+    "mov rsp, gs:[{ME}]; lea rsp, [rsp + {TOP}]; pushfq; pop rax; mov gs:[{FL}], rax; cld",
+    ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu64 zmmword ptr gs:[{Z} + 64*\\i], zmm\\i", ".endr",
+    "mov rdi, gs:[{ME}]; call {body}",
+    ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu64 zmm\\i, zmmword ptr gs:[{Z} + 64*\\i]", ".endr",
+    "mov rax, gs:[{FL}]; push rax; popfq",
+    "mov rcx,gs:[{G}+8]; mov rdx,gs:[{G}+16]; mov rbx,gs:[{G}+24]; mov rbp,gs:[{G}+40]; mov rsi,gs:[{G}+48]; mov rdi,gs:[{G}+56]",
+    "mov r8,gs:[{G}+64]; mov r9,gs:[{G}+72]; mov r10,gs:[{G}+80]; mov r11,gs:[{G}+88]; mov r12,gs:[{G}+96]; mov r13,gs:[{G}+104]; mov r14,gs:[{G}+112]; mov r15,gs:[{G}+120]",
+    "mov rax,gs:[{G}+0]; mov rsp,gs:[{G}+32]; jmp qword ptr gs:[{RET}]",
+    REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, Z = const S_ZMM, RET = const S_RET, body = sym transplant_soft_native,
+);
+/// The state the native entry saved.
+pub fn saved_native(b: &[u8], c: &mut Cpu) { let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap()); for n in 0..16 { c.z[n].copy_from_slice(&b[S_ZMM as usize + 64 * n..][..64]); c.gpr[n] = q(S_GPR + 8 * n as i64) } c.rflags = q(S_FLAGS) }
+pub const NATIVE_STATE: usize = S_ZMM as usize + 1024;
+unsafe extern "C" fn transplant_soft_native(a: *mut u8) {
+    let b = std::slice::from_raw_parts_mut(a, NATIVE_STATE); let rec = ((a.add(S_REC as usize) as *const u64).read() as *const Record).read_unaligned(); let mut c = Cpu::default(); saved_native(b, &mut c); c.rip = rec.ins.ip();
+    if !matches!(crate::approx::step(&mut c, &rec.ins, &mut Local, rec.shape.approx), Ok(true)) { std::arch::asm!("ud2", options(noreturn)) } let d = rec.ins.op0_register().number(); b[S_ZMM as usize + 64 * d..][..64].copy_from_slice(&c.z[d]);
+}
+extern "C" { fn transplant_soft_entry_native(); pub fn transplant_soft_entry(); /// where the supervisor lets the model return to when it needs to know that it is done
     fn transplant_soft_stop(); }
 
 /// The state saved by the entry code, together with the slots, as one CPU state.
@@ -72,6 +96,10 @@ impl Blob {
     fn phdrs(&self) -> impl Iterator<Item = (u32, u64, u64, u64, u64)> + '_ { let (o, s, n) = (self.u64(32) as usize, self.u16(54) as usize, self.u16(56) as usize); (0..n).map(move |i| { let p = o + i * s; (u32::from_le_bytes(self.file[p..p + 4].try_into().unwrap()), self.u64(p + 8), self.u64(p + 16), self.u64(p + 32), self.u64(p + 40)) }) }
     /// How far behind the entry point the breakpoint is.
     pub fn stop() -> u64 { transplant_soft_stop as *const () as u64 - transplant_soft_entry as *const () as u64 }
+    /// How far behind the entry point the one for this CPU is.
+    pub fn door() -> u64 { if crate::native() { (transplant_soft_entry_native as *const () as u64).wrapping_sub(transplant_soft_entry as *const () as u64) } else { 0 } }
+    /// How far behind the entry point the tables of `approx` are.
+    pub fn tables() -> u64 { crate::approx::tables().wrapping_sub(transplant_soft_entry as *const () as u64) }
     /// The image for address `at`, and the address of the entry point in it.
     pub fn image(&self, at: u64) -> (Vec<u8>, u64) {
         let mut m = vec![0u8; self.len]; for (t, off, va, fs, _) in self.phdrs() { if t == 1 { m[va as usize..(va + fs) as usize].copy_from_slice(&self.file[off as usize..(off + fs) as usize]) } }

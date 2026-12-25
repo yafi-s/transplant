@@ -54,6 +54,9 @@ fn gs(o: i64) -> MemoryOperand { MemoryOperand::new(Register::None, Register::No
 fn y(n: usize) -> Register { Register::YMM0 + n as u32 }
 fn st(o: i64, r: usize) -> Instruction { Instruction::with2(Code::VEX_Vmovdqu_ymmm256_ymm, gs(o), y(r)).unwrap() }
 fn ld(r: usize, o: i64) -> Instruction { Instruction::with2(Code::VEX_Vmovdqu_ymm_ymmm256, y(r), gs(o)).unwrap() }
+/// Save and return a borrowed register, all of it.
+fn spill(r: usize) -> Instruction { if crate::native() { Instruction::with2(Code::EVEX_Vmovdqu64_zmmm512_k1z_zmm, gs(S_FULL + 64 * r as i64), Register::ZMM0 + r as u32).unwrap() } else { st(SPILL + 32 * r as i64, r) } }
+fn fill(r: usize) -> Instruction { if crate::native() { Instruction::with2(Code::EVEX_Vmovdqu64_zmm_k1z_zmmm512, Register::ZMM0 + r as u32, gs(S_FULL + 64 * r as i64)).unwrap() } else { ld(r, SPILL + 32 * r as i64) } }
 fn mv(d: usize, s: usize) -> Instruction { Instruction::with2(Code::VEX_Vmovdqa_ymm_ymmm256, y(d), y(s)).unwrap() }
 /// The first scratch register number. Numbers from here on are not real.
 pub const VIRTUAL: usize = 16;
@@ -224,16 +227,16 @@ fn finish(work: Vec<Work>, homes: Vec<Home>, temps: &[usize], starts: &[(usize, 
         let real = p > 0 && p < last; let ins = if real { starts[p - 1].1 } else { 0 }; let v8: Vec<u8> = vec.iter().map(|r| *r as u8).collect(); let mut clean = false;
         if real { segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone() }) }
         for (k, i) in ops.iter().enumerate() {
-            if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * *r as i64, *r)) } }
+            if k == 1 && !vec.is_empty() { for r in &vec { out.push(spill(*r)) } }
             let Some(m) = is_mark(i) else { out.push(*i); continue }; assert_eq!(i.ip(), 0, "label on a mark");
             let turn = |out: &Vec<Instruction>, segments: &mut Vec<Segment>, c: bool| if real { segments.push(Segment { first: out.len(), ins, clean: c, vec: if c { vec![] } else { v8.clone() } }) };
-            if matches!(m, mark::SAVE | mark::BACK) { for r in free.iter().chain(if m == mark::BACK { &vec[..] } else { &[] }) { out.push(st(SPILL + 32 * *r as i64, *r)) } }
+            if matches!(m, mark::SAVE | mark::BACK) { for r in free.iter().chain(if m == mark::BACK { &vec[..] } else { &[] }) { out.push(spill(*r)) } }
             if m == mark::CLEARED { if let Some(r) = free.first() { let x = Register::XMM0 + *r as u32; out.push(Instruction::with3(Code::VEX_Vpxor_xmm_xmm_xmmm128, x, x, x)?); for r in &free { out.push(Instruction::with2(Code::VEX_Vmovdqu_xmmm128_xmm, gs(SPILL + 32 * *r as i64 + 16), x)?) } } }
             if matches!(m, mark::LOAD | mark::BACK | mark::CLEARED) { for h in &homes { out.push(ld(h.reg as usize, h.slot)) } if clean { turn(&out, &mut segments, false); clean = false } } // only now: whoever continues at the saving above has everything outside
             if matches!(m, mark::LEAVE | mark::OUT | mark::CLEARING) { for h in homes.iter().filter(|h| h.written) { out.push(st(h.slot, h.reg as usize)) } }
-            if matches!(m, mark::LEAVE | mark::OUT) { for r in free.iter().chain(if m == mark::OUT { &vec[..] } else { &[] }) { out.push(ld(*r, SPILL + 32 * *r as i64)) } turn(&out, &mut segments, true); clean = true }
+            if matches!(m, mark::LEAVE | mark::OUT) { for r in free.iter().chain(if m == mark::OUT { &vec[..] } else { &[] }) { out.push(fill(*r)) } turn(&out, &mut segments, true); clean = true }
         }
-        if !vec.is_empty() { for r in &vec { out.push(ld(*r, SPILL + 32 * *r as i64)) } }
+        if !vec.is_empty() { for r in &vec { out.push(fill(*r)) } }
     }
     out.extend(data); Ok(Output { code: out, free, homes, segments })
 }

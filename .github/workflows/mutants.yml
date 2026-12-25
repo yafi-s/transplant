@@ -1,6 +1,6 @@
 name: mutants
 # Does seqtest notice deliberate bugs in the translator? One at a time, see tools/mutants.py.
-on: { workflow_dispatch: {}, push: { branches: ['dev/**'], paths: ['tools/mutants.py', '.github/workflows/mutants.yml'] } }
+on: { workflow_dispatch: {}, push: { branches: [dev/lower], paths: ['tools/mutants.py', '.github/workflows/mutants.yml'] } }
 concurrency: { group: 'mutants-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   mutants:
