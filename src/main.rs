@@ -3,7 +3,7 @@
 //! transplant inspect DIR                show the AVX-512 state a snapshot holds
 use std::path::PathBuf;
 use std::process::{exit, Command};
-use transplant::{criu, trace::*};
+use transplant::{approx, criu, trace::*};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); let verbose = std::env::var_os("TRANSPLANT_STATS").is_some();
@@ -27,6 +27,8 @@ fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
     for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
+    // TRANSPLANT_SOURCE: whose approximate instructions to reproduce, if not those of the CPU named in the images.
+    let v = match std::env::var("TRANSPLANT_SOURCE").as_deref() { Ok("intel") => approx::INTEL, Ok("amd") => approx::AMD, Ok(_) => 0, Err(_) => criu::vendor(&dir) }; if v != 0 { approx::expect(v) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
     for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
     t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }
