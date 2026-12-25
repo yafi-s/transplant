@@ -20,6 +20,12 @@ pub fn choosers(pid: i32, maps: &[Map], m: &mut dyn Mem) -> Option<Choosers> {
 }
 /// Call every function in a list that ends with 0 (`rbx`) with its place in the list (`r13`), store what they return (`r12`), and stop.
 pub const LOOP: [u8; 31] = [0x48, 0x8b, 0x03, 0x48, 0x85, 0xc0, 0x74, 0x16, 0x44, 0x89, 0xef, 0x41, 0xff, 0xc5, 0xff, 0xd0, 0x49, 0x89, 0x04, 0x24, 0x48, 0x83, 0xc3, 0x08, 0x49, 0x83, 0xc4, 0x08, 0xeb, 0xe2, 0xcc];
+/// The features of this CPU, as one number.
+pub fn cpu() -> u64 {
+    let mut h = crate::cache::START; for (leaf, sub) in LEAVES { let c = cpuid(leaf, sub); /* the rest of leaf 1 differs from core to core */ for v in if leaf == 1 { &c[2..] } else { &c[..] } { h = crate::cache::hash(h, &v.to_le_bytes()) } } h
+}
+const LEAVES: [(u32, u32); GROUPS] = [(1, 0), (7, 0), (0x8000_0001, 0), (0xd, 1), (0x8000_0007, 0), (0x8000_0008, 0), (7, 1), (0x19, 0), (0x14, 0), (0x24, 0)];
+fn cpuid(leaf: u32, sub: u32) -> [u32; 4] { let c = unsafe { if leaf & 0x7fff_ffff > std::arch::x86_64::__cpuid(leaf & 0x8000_0000).eax & 0x7fff_ffff { return [0; 4] } std::arch::x86_64::__cpuid_count(leaf, sub) }; [c.eax, c.ebx, c.ecx, c.edx] }
 /// The most groups of CPUID bits we know. Version 2.33 of glibc has 8, 2.35 has 9, 2.39 has 10.
 pub const GROUPS: usize = 10;
 /// How many groups there are, from where the library says each of them is.
@@ -29,8 +35,7 @@ pub const fn size(groups: usize) -> usize { 20 + 32 * groups + 4 }
 /// preferences. `None` if it does not look the way we know it.
 pub fn reduced(t: &[u8]) -> Option<Vec<u8>> {
     let groups = (t.len() - 24) / 32; let w = |o: usize| u32::from_le_bytes(t[o..o + 4].try_into().unwrap()); let at = |k: usize, r: usize| 20 + 32 * k + 16 + 4 * r; let (has, uses) = (w(20 + 32 + 4), w(at(1, 1))); if uses & !has != 0 || uses & (1 << 5 | 1 << 16) != 1 << 5 | 1 << 16 || w(0) > 8 || !(7..256).contains(&w(4)) { return None }
-    let cpuid = |leaf: u32, sub: u32| { let c = unsafe { if leaf & 0x7fff_ffff > std::arch::x86_64::__cpuid(leaf & 0x8000_0000).eax & 0x7fff_ffff { return [0; 4] } std::arch::x86_64::__cpuid_count(leaf, sub) }; [c.eax, c.ebx, c.ecx, c.edx] };
-    let mut o = t.to_vec(); for (k, (leaf, sub)) in [(1, 0), (7, 0), (0x8000_0001, 0), (0xd, 1), (0x8000_0007, 0), (0x8000_0008, 0), (7, 1), (0x19, 0), (0x14, 0), (0x24, 0)].into_iter().enumerate().take(groups) { for (r, v) in cpuid(leaf, sub).into_iter().enumerate() { o[at(k, r)..at(k, r) + 4].copy_from_slice(&(w(at(k, r)) & v).to_le_bytes()) } }
+    let mut o = t.to_vec(); for (k, (leaf, sub)) in LEAVES.into_iter().enumerate().take(groups) { for (r, v) in cpuid(leaf, sub).into_iter().enumerate() { o[at(k, r)..at(k, r) + 4].copy_from_slice(&(w(at(k, r)) & v).to_le_bytes()) } }
     // On Intel CPUs with transactional memory glibc prefers versions that avoid `vzeroupper`, and there is none with AVX2 for a CPU without it. The preference is
     // bit 10 until 2.36 and bit 11 from 2.38 on; the other one of the two only a user can set, and no choice for such a CPU depends on it.
     if o[at(1, 1) + 1] & 8 == 0 { let p = 20 + 32 * groups; let v = w(p) & !(3 << 10); o[p..p + 4].copy_from_slice(&v.to_le_bytes()) } Some(o)

@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct Unit { /// the original code: stretches of it, and a hash over all
     pub from: Vec<(u64, u64)>, pub hash: u64, /// where the translation is, and its bytes
-    pub at: u64, pub code: Vec<u8>, pub map: Vec<(u64, u64)>, pub back: BTreeMap<u64, Back>, /// original address, upper halves needed there, validity bytes needed there, room for a jump
+    pub at: u64, pub code: Vec<u8>, pub map: Vec<(u64, u64)>, pub back: Vec<(u64, Back)>, /// original address, upper halves needed there, validity bytes needed there, room for a jump
     pub side: Vec<(u64, (u32, u32, bool))>, pub free: Vec<usize>, pub homes: Arc<Vec<Home>>, /// jumps written into the original code: from, to, bytes that were changed
     pub jumps: Vec<(u64, u64, u8)>, /// generated at run time: may be replaced by other code
     pub loose: bool, /// see `xlate::Translation`
@@ -21,27 +21,41 @@ pub struct Kept { /// code regions: address, bytes in use, constants at the star
     pub extra: Vec<(u64, Vec<u8>)>, /// pages for `Tracer::pun`, with the bytes in use
     pub islands: Vec<(u64, u64)>, pub stops: Vec<(u64, u8)>, /// what was mapped when all code was searched for breakpoints (`trace::layout`); 0: it was not
     pub searched: u64, /// functions on some thread's stack that have no AVX-512 in them
-    pub plain: Vec<(u64, u64)> }
+    pub plain: Vec<(u64, u64)>, /// functions of the C library and the versions that take their place, with the files and the CPU this holds for (`Tracer::redispatch`)
+    pub exchanged: (u64, Vec<(u64, u64)>), /// bounds of functions that only a list of the whole file could tell
+    pub known: Vec<(u64, u64)> }
 
-trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; }
+trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; fn put_all(v: &[Self], o: &mut Vec<u8>) { for x in v { x.put(o) } } fn get_all(n: usize, b: &mut &[u8]) -> Option<Vec<Self>> { let mut v = Vec::with_capacity(n); for _ in 0..n { v.push(Self::get(b)?) } Some(v) } }
+impl Io for u8 { fn put(&self, o: &mut Vec<u8>) { o.push(*self) } fn get(b: &mut &[u8]) -> Option<Self> { let (x, r) = b.split_first()?; *b = r; Some(*x) } fn put_all(v: &[Self], o: &mut Vec<u8>) { o.extend_from_slice(v) } fn get_all(n: usize, b: &mut &[u8]) -> Option<Vec<Self>> { let (x, r) = b.split_at_checked(n)?; *b = r; Some(x.to_vec()) } }
 macro_rules! num { ($($t:ty),*) => { $(impl Io for $t { fn put(&self, o: &mut Vec<u8>) { o.extend_from_slice(&self.to_le_bytes()) } fn get(b: &mut &[u8]) -> Option<Self> { let (x, r) = b.split_at_checked(std::mem::size_of::<$t>())?; *b = r; Some(<$t>::from_le_bytes(x.try_into().ok()?)) } })* } }
-num!(u8, u32, u64, i64, usize);
+num!(u32, u64, i64, usize);
 impl Io for bool { fn put(&self, o: &mut Vec<u8>) { o.push(*self as u8) } fn get(b: &mut &[u8]) -> Option<Self> { Some(u8::get(b)? != 0) } }
-impl<T: Io> Io for Vec<T> { fn put(&self, o: &mut Vec<u8>) { self.len().put(o); for x in self { x.put(o) } } fn get(b: &mut &[u8]) -> Option<Self> { let n = usize::get(b)?; if n > b.len() { return None } (0..n).map(|_| T::get(b)).collect() } }
+impl<T: Io> Io for Vec<T> { fn put(&self, o: &mut Vec<u8>) { self.len().put(o); T::put_all(self, o) } fn get(b: &mut &[u8]) -> Option<Self> { let n = usize::get(b)?; if n > b.len() { return None } T::get_all(n, b) } }
 impl<A: Io, B: Io> Io for (A, B) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?)) } }
 impl<A: Io, B: Io, C: Io> Io for (A, B, C) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o); self.2.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?, C::get(b)?)) } }
 macro_rules! rec { ($t:ident { $($f:ident),* } $($rest:tt)*) => { impl Io for $t { fn put(&self, o: &mut Vec<u8>) { $(self.$f.put(o);)* } fn get(b: &mut &[u8]) -> Option<Self> { $(let $f = Io::get(b)?;)* Some($t { $($f,)* $($rest)* }) } } } }
+impl Io for crate::xlate::Few { fn put(&self, o: &mut Vec<u8>) { o.push(self.len() as u8); o.extend_from_slice(self) } fn get(b: &mut &[u8]) -> Option<Self> { let n = u8::get(b)? as usize; if n > 16 { return None } let (x, r) = b.split_at_checked(n)?; *b = r; Some(x.into()) } }
 rec!(Home { reg, slot, written });
 rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx, ones, zeros, vague, held } homes: Default::default());
-rec!(Kept { regions, units, extra, islands, stops, searched, plain });
+impl Io for Kept {
+    // PyTorch leaves ten megabytes, nearly all of them in the units. With their lengths known several CPUs can read them at once.
+    fn put(&self, o: &mut Vec<u8>) { self.regions.put(o); self.units.len().put(o); for u in &self.units { let at = o.len(); 0usize.put(o); u.put(o); let n = o.len() - at - 8; o[at..at + 8].copy_from_slice(&n.to_le_bytes()) } self.extra.put(o); self.islands.put(o); self.stops.put(o); self.searched.put(o); self.plain.put(o); self.exchanged.put(o); self.known.put(o) }
+    fn get(b: &mut &[u8]) -> Option<Self> {
+        let regions = Io::get(b)?; let n = usize::get(b)?; if n > b.len() { return None } let mut parts = vec![]; for _ in 0..n { let l = usize::get(b)?; let (x, r) = b.split_at_checked(l)?; *b = r; parts.push(x) }
+        let one = |x: &[u8]| { let mut x = x; Unit::get(&mut x).filter(|_| x.is_empty()) }; let cpus = if parts.iter().map(|p| p.len()).sum::<usize>() < 1 << 18 { 1 } else { std::thread::available_parallelism().map_or(2, |n| n.get()).min(8) };
+        let units: Option<Vec<Unit>> = if cpus == 1 { parts.into_iter().map(one).collect() } else {
+            let next = std::sync::atomic::AtomicUsize::new(0); let mut got: Vec<(usize, Option<Unit>)> = std::thread::scope(|s| (0..cpus).map(|_| s.spawn(|| { let mut v = vec![]; loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(p) = parts.get(k) else { return v }; v.push((k, one(p))) } })).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()); got.sort_by_key(|x| x.0); got.into_iter().map(|x| x.1).collect() };
+        Some(Kept { regions, units: units?, extra: Io::get(b)?, islands: Io::get(b)?, stops: Io::get(b)?, searched: Io::get(b)?, plain: Io::get(b)?, exchanged: Io::get(b)?, known: Io::get(b)? })
+    }
+}
 impl Io for Unit {
     // Both versions of a function (`xlate::Quick`) have homes of their own, and none where everything is outside: each list once, and which belongs where.
-    fn put(&self, o: &mut Vec<u8>) { let mut lists: Vec<Vec<Home>> = vec![]; let which: Vec<u8> = self.back.values().map(|b| match lists.iter().position(|l| *l == *b.homes) { Some(k) => k as u8, None => { lists.push(b.homes.to_vec()); lists.len() as u8 - 1 } }).collect(); lists.put(o); which.put(o);
-        self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o); self.copies.put(o); self.sites.put(o); self.stale.put(o) }
+    fn put(&self, o: &mut Vec<u8>) { let mut lists: Vec<Vec<Home>> = vec![]; let which: Vec<u8> = self.back.iter().map(|(_, b)| match lists.iter().position(|l| *l == *b.homes) { Some(k) => k as u8, None => { lists.push(b.homes.to_vec()); lists.len() as u8 - 1 } }).collect(); lists.put(o); which.put(o);
+        self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o); self.copies.put(o); self.sites.put(o); self.stale.put(o) }
     fn get(b: &mut &[u8]) -> Option<Self> {
         let lists: Vec<Vec<Home>> = Io::get(b)?; let lists: Vec<Arc<Vec<Home>>> = lists.into_iter().map(Arc::new).collect(); let which: Vec<u8> = Io::get(b)?;
-        let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; let back: Vec<(u64, Back)> = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?; u.loose = Io::get(b)?; u.copies = Io::get(b)?; u.sites = Io::get(b)?; u.stale = Io::get(b)?;
-        if back.len() != which.len() { return None } for ((a, mut x), k) in back.into_iter().zip(which) { x.homes = lists.get(k as usize)?.clone(); u.back.insert(a, x); } Some(u)
+        let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; u.back = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?; u.loose = Io::get(b)?; u.copies = Io::get(b)?; u.sites = Io::get(b)?; u.stale = Io::get(b)?;
+        if u.back.len() != which.len() { return None } for ((_, x), k) in u.back.iter_mut().zip(which) { x.homes = lists.get(k as usize)?.clone() } Some(u)
     }
 }
 
@@ -56,7 +70,14 @@ pub const START: u64 = 0xcbf29ce484222325;
 pub static MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Only the same build, reproducing the same CPU on the same kind of CPU, may use a file. So each has its own.
 pub fn file(dir: &std::path::Path) -> std::path::PathBuf { dir.join(format!("transplant-{:016x}.cache", key())) }
-fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *K.get_or_init(|| hash(hash(START, &std::fs::read("/proc/self/exe").unwrap_or_default()), &[crate::approx::source(), crate::native() as u8, MODEL.load(std::sync::atomic::Ordering::Relaxed) as u8])) }
+/// This executable as far as it is loaded into memory. Behind that is only what debuggers want, and five times as much.
+pub fn myself() -> &'static [u8] {
+    static ME: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new(); ME.get_or_init(|| { use std::os::unix::fs::FileExt; let read = || -> Option<Vec<u8>> {
+        let f = std::fs::File::open("/proc/self/exe").ok()?; let mut h = [0u8; 64]; f.read_exact_at(&mut h, 0).ok()?; let (o, s, n) = (u64::from_le_bytes(h[32..40].try_into().ok()?), u16::from_le_bytes([h[54], h[55]]) as u64, u16::from_le_bytes([h[56], h[57]]) as u64); let mut end = o + s * n;
+        for i in 0..n { let mut p = [0u8; 56]; f.read_exact_at(&mut p, o + i * s).ok()?; if p[..4] == [1, 0, 0, 0] { end = end.max(u64::from_le_bytes(p[8..16].try_into().ok()?) + u64::from_le_bytes(p[32..40].try_into().ok()?)) } } let mut v = vec![0u8; end as usize]; f.read_exact_at(&mut v, 0).ok()?; Some(v) };
+        read().or_else(|| std::fs::read("/proc/self/exe").ok()).unwrap_or_default() })
+}
+fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *K.get_or_init(|| hash(hash(START, myself()), &[crate::approx::source(), crate::native() as u8, MODEL.load(std::sync::atomic::Ordering::Relaxed) as u8])) }
 
 pub fn save(path: &std::path::Path, k: &[(u32, &Kept)]) -> std::io::Result<()> {
     let mut o = b"transplant cache\n".to_vec(); key().put(&mut o); k.len().put(&mut o); for (p, x) in k { p.put(&mut o); x.put(&mut o) } let h = hash(START, &o); h.put(&mut o);

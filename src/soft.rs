@@ -88,11 +88,11 @@ pub fn covers(i: &Instruction) -> bool {
 }
 
 /// This executable as it must look in memory at a chosen address.
-pub struct Blob { file: Vec<u8>, pub len: usize, entry: u64 }
+pub struct Blob { file: &'static [u8], pub len: usize, entry: u64 }
 impl Blob {
     /// `None` unless this is a static position-independent executable.
     pub fn new() -> Option<Blob> {
-        let file = std::fs::read("/proc/self/exe").ok()?; let me = std::fs::read_link("/proc/self/exe").ok()?; let base = crate::elf::maps(std::process::id() as i32).ok()?.iter().find(|m| m.off == 0 && std::path::Path::new(&m.name) == me).map(|m| m.start)?;
+        let file = Some(crate::cache::myself()).filter(|f| f.len() > 64)?; let me = std::fs::read_link("/proc/self/exe").ok()?; let base = crate::elf::maps(std::process::id() as i32).ok()?.iter().find(|m| m.off == 0 && std::path::Path::new(&m.name) == me).map(|m| m.start)?;
         let b = Blob { len: 0, entry: transplant_soft_entry as *const () as u64 - base, file }; if b.u16(16) != 3 || b.phdrs().any(|p| p.0 == 3) { return None } let len = b.phdrs().filter(|p| p.0 == 1).map(|p| p.2 + p.4).max()? as usize; Some(Blob { len: (len + 4095) & !4095, ..b })
     }
     fn u16(&self, o: usize) -> u16 { u16::from_le_bytes(self.file[o..o + 2].try_into().unwrap()) }
