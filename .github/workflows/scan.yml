@@ -1,0 +1,15 @@
+name: scan
+# Which programs and libraries contain instructions whose results differ between AMD and Intel? See eval/scan/.
+on: { push: { paths: ['eval/scan/**', '.github/workflows/scan.yml'] } }
+permissions: { contents: read, actions: read }
+env: { GH_TOKEN: '${{ github.token }}' }
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download 51726200319 -n prefix && bash eval/scan/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: scan, path: res, retention-days: 90 }
