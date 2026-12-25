@@ -2,7 +2,7 @@ name: dravx
 # Can Dr.avx run or attach to anything here, on Ubuntu 22.04 or 24.04? DynamoRIO's own release 11.3 is the comparison: Dr.avx is built on version 10.
 on: { push: { paths: ['.github/workflows/dravx.yml', 'eval/dravx.sh'] } }
 jobs:
-  t:
+  t:   # on the runner's own system
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04], i: [1, 2] } }
@@ -12,3 +12,13 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: 'dravx-${{ matrix.os }}-${{ matrix.i }}', path: res, retention-days: 90 }
+  c:   # Ubuntu 20.04 with GCC 9.4, which its README names as the tested system, in a container
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm --privileged -v "$PWD:/r" -w /r ubuntu:20.04 bash eval/dravx.sh; sudo chown -R $USER res
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'dravx-2004-${{ matrix.i }}', path: res, retention-days: 90 }

@@ -1,3 +1,2 @@
-{ "note": "the snapshots of the second pilot with the release candidate a344c11",
-  "reuse_run": "51735888117", "programs": ["node_json", "java", "redis", "sqlite_cli", "gzip", "zstd", "xz", "openssl", "x264", "x265", "ffmpeg_av1", "llama", "go_hash", "regs", "regs_vex", "throw"],
-  "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached" }
+{ "note": "java: what does the virtual machine say when it dies after the move? Its crash report, on every kind of machine",
+  "reuse_run": "51735888117", "programs": ["java"], "every_machine": true, "window": 10, "minutes": 30, "methods": "criu,transplant", "control_methods": "criu,transplant" }

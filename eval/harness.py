@@ -65,7 +65,9 @@ def where(img):
             if n >= 16: break
             if i.bytes[0] == 0x62 or i.mnemonic[0] == "k": k = "at" if n == 0 else "near"; break
         r.append(k)
-    return dict(threads=len(r), at=r.count("at"), near=r.count("near"))
+    # SIGALRM is blocked while its handler runs: that is how `in_handler` shows where it was stopped.
+    alarm = sum(int(re.search(rb"SigBlk:\s*(\w+)", read(f"/proc/{os.path.basename(c)[5:-4]}/status") or b"SigBlk: 0")[1], 16) >> 13 & 1 for c in glob.glob(f"{img}/core-*.img"))
+    return dict(threads=len(r), at=r.count("at"), near=r.count("near"), alarm_blocked=alarm)
 def hook(live, snap):
     if os.environ.get("CRTOOLS_SCRIPT_ACTION") != "post-dump": return   # every process is still stopped at this point
     shutil.rmtree(f"{snap}/live", ignore_errors=True); subprocess.run(["cp", "-a", live, f"{snap}/live"], check=True)
@@ -94,8 +96,13 @@ def capture(o, names):
         shutil.rmtree(live); subprocess.run(f"tar -C / -cf - opt/t/run/{name} | zstd -q -T0 -3 --long=27 -o {o}/{name}.tar.zst", shell=True, check=True); shutil.rmtree(d)
 
 # ---- wake ----
-def compare(truth, got, off):
-    """Whole lines only, starting with the line in progress at the snapshot."""
+def compare(truth, got, off, streams=None):
+    """Whole lines only, starting with the line in progress at the snapshot. Two parts of a program may print at their own pace, each with its own first letter
+    (`streams`): then the lines of each are compared among themselves, and each has to go on."""
+    if streams:
+        pick = lambda b, c: b"".join(l for l in b[:b.rfind(b"\n") + 1].splitlines(True) if l[:1] == c); before = got[:off]; p = [(c, compare(pick(truth, c), pick(got, c), len(pick(before, c)))) for c in streams]
+        odd = [l for l in got[off:got.rfind(b"\n") + 1].splitlines() if l[:1] not in streams]; bad = next((dict(r["first_bad"], stream=c.decode()) for c, r in p if r["first_bad"]), dict(line=0, got=odd[0][:200].decode(errors="replace"), want="") if odd else None)
+        return dict(new_lines=sum(r["new_lines"] for _, r in p), beyond_truth=sum(r["beyond_truth"] for _, r in p), same_before=all(r["same_before"] for _, r in p), good_lines=sum(r["good_lines"] for _, r in p) if all(r["new_lines"] for _, r in p) else 0, first_bad=bad, streams={c.decode(): r["good_lines"] for c, r in p})
     b = got.rfind(b"\n", 0, off) + 1; g = got[b:].split(b"\n")[:-1]; t = truth[b:].split(b"\n")[:-1]; r = dict(new_lines=len(g), beyond_truth=max(0, len(g) - len(t)), same_before=got[:off] == truth[:off])
     for i, (x, y) in enumerate(zip(g, t)):
         if x != y: return dict(r, good_lines=i, first_bad=dict(line=i, got=x[:200].decode(errors="replace"), want=y[:200].decode(errors="replace")))
@@ -176,7 +183,10 @@ def wake1(p, m, s, truth, method):
     if tool:
         try: r["tool_exit"] = tool.wait(20)
         except subprocess.TimeoutExpired: tool.kill(); r["tool_exit"] = "hung"
-    r.update(compare(truth, got, m["offset"])); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=r["start_up"]["steady"] if dead is None else None)
+    r.update(compare(truth, got, m["offset"], p.get("streams"))); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=r["start_up"]["steady"] if dead is None else None)
+    if r["first_bad"]:
+        b = got.rfind(b"\n", 0, m["offset"]) + 1; r["after_first_bad"] = b"\n".join(got[b:].split(b"\n")[r["first_bad"]["line"]:][:25]).decode(errors="replace")[:2500]
+        r["crash_report"] = "\n".join(read(f).decode(errors="replace")[:9000] for f in glob.glob(f"{live}/hs_err*.log")[:1])
     r["result"] = "different" if r["first_bad"] or not r["same_before"] else "dead" if dead is not None else "identical" if r["good_lines"] >= MIN_LINES else "stalled"
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
     if tool:
@@ -189,7 +199,7 @@ def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(WINDOW, p["warm"] + 15), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
-    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+    x = compare(truth, g, 0, p.get("streams")) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
     open("/proc/sys/kernel/core_pattern", "w").write("|/bin/true")   # no crash reports: they keep a dead process around for seconds
     if "sde" in methods and os.environ.get("SDE_ACCEPTED") != "1": sys.exit("Intel SDE needs SDE_ACCEPTED=1, see rivals.sh")

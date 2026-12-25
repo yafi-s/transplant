@@ -7,7 +7,7 @@ what the original printed?
 
 ## Programs
 
-All 29 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last three are constructed and
+All 30 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last four are constructed and
 never enter the totals of the others. Exact commands: [`programs.py`](programs.py).
 
 | | Program | What it is | Warm-up |
@@ -40,11 +40,14 @@ never enter the totals of the others. Exact commands: [`programs.py`](programs.p
 | 26 | `go_hash` | static Go program without libc | 4 s |
 | 27 | `regs` | constructed: every AVX-512 register live across a loop | 2 s |
 | 28 | `regs_vex` | constructed: also clears upper halves without changing lower halves | 2 s |
-| 29 | `throw` | constructed: C++ exceptions thrown through AVX-512 functions, 2 threads | 2 s |
+| 29 | `in_handler` | constructed: a timer signal's handler runs most of the time, on top of a loop with every AVX-512 register live | 2 s |
+| 30 | `throw` | constructed: C++ exceptions thrown through AVX-512 functions, 2 threads | 2 s |
 
 `go_hash` and `py_idle` are there because they may well survive without help. `regs` keeps all 32 zmm registers and 7 masks live across a loop.
 `regs_vex` also rewrites registers with a VEX instruction that clears the upper half without changing the lower half, a case we expect to be hard
-to follow from outside.
+to follow from outside. `in_handler` is there because a kernel on a CPU without AVX-512 drops the AVX-512 part of a signal frame when the handler returns: only programs frozen
+inside a handler on real AVX-512 machines can show whether that state is kept. Its loop and its handler print lines of their own (`m` and `h`), which are compared separately,
+and both have to go on; for each snapshot we record whether it was taken inside the handler.
 
 All programs run without end and print numbered lines. Most lines are a hash chained over all earlier work, so a wrong bit in any step changes
 every later line. `/opt/t` holds the same bytes on both machines.
@@ -53,7 +56,7 @@ every later line. `/opt/t` holds the same bytes on both machines.
 
 | | |
 |---|---|
-| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **174 in all** (156 of real programs, 18 constructed) |
+| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **180 in all** (156 of real programs, 24 constructed) |
 | Moment of a snapshot | after warm-up and 3 printed lines, then a random pause of 0.3 to 4 s before each |
 | The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
 | A wake is watched for | **30 s** after the restore, or until the first process is gone |
@@ -148,3 +151,5 @@ first result.
 - `llama` uses AMX on Intel CPUs that have it, and such a process does not survive CRIU even between two of those machines (51735888117). `llama` stays as it is.
   `llama_avx512`, the same program without the AMX library, was added so that the comparison does not depend only on which CPU we were given.
 - First wakes are made without `transplant.cache`. Second wakes with it have a table of their own.
+- `in_handler` was added for the reason given above.
+- `throw` converted negative numbers to an unsigned type, which C++ leaves undefined; a fresh start with AVX2 differed from line 62 on. Repaired before the full run.
