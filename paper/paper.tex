@@ -247,7 +247,7 @@ translations. CRIU alone passed \EvalCriu. Woken by CRIU alone on machines with 
 \EvalHang{} hung and \EvalRefused{} were not restored. \pending{Causes.}
 
 \paragraph{Rivals.} Dr.avx~\cite{tang2026dravx}, attached to the restored process, passed \EvalDravx{}; \sys{} passed \EvalDravxBeside{} on the same snapshots. Its documentation describes starting
-programs, not attaching to them, so this is not what it was made for. Intel's emulator SDE~\cite{intel_sde}, attached the same way, passed \EvalSde, \sys{} \EvalSdeBeside. \pending{Speeds.}
+programs, not attaching to them, and we found nothing in its code that takes over the missing registers of a process it attaches to, so this is not what it was made for. Intel's emulator SDE~\cite{intel_sde}, attached the same way, passed \EvalSde, \sys{} \EvalSdeBeside. \pending{Speeds.}
 
 \paragraph{A language model} (SmolLM2-360M in llama.cpp), frozen on two CPUs in the middle of a sentence and woken on an EPYC 7763, wrote the rest of the text exactly as the original did
 in 16 of 16 wakes, at 34 tokens a second against 69 for a build that uses AVX2.
@@ -264,7 +264,7 @@ whose state CRIU does not save. Programs that use \ins{gs} themselves are only i
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},
-and also keeps the missing registers in thread-local memory. It accompanies a program from its start, sees every instruction, and so has no invisible writes; it reports \pending{x} of native speed for llama.cpp, more than we reach. We found no handling of exception flags in its rewriting code. Chimera~\cite{he2026chimera} rewrites
+and also keeps the missing registers in thread-local memory. It accompanies a program from its start, sees every instruction, and so has no invisible writes; its authors report 95 to 99\,\% of native tokens per second for llama.cpp, where we reach half. We found no handling of exception flags in its rewriting code. Chimera~\cite{he2026chimera} rewrites
 RISC-V extensions so that threads can move between unequal cores, with registers in memory and a fault handler for what static rewriting missed; the program
 is prepared ahead of time. Emulating missing instructions on a fault is old~\cite{opemu_linux,arm64_legacy,georgakoudis2014}; others move the thread to a
 capable core instead~\cite{li2010,brantsch2019}.
