@@ -199,3 +199,6 @@ Their results are in [`RESULTS.md`](RESULTS.md).
   therefore recorded as "harness error" instead of "stalled". In the first half this hit 9 controls with `transplant+soft` and no other wake. The function is back from the Dr.avx step on; the second half still
   ran without it. A harness error counts as a failure. The controls hit by it are repeated in a run of their own, reported next to the first ones.
 - The steps for Dr.avx, Intel SDE and moves between machines with AVX-512 make no fresh starts, to save time: speeds against a fresh start come only from the two halves.
+- Written before the results were known: chance froze all six `in_handler` snapshots of the registered run inside the signal handler, and all on Xeon 8573C. So the registered run says nothing about freezing it outside
+  the handler, which 3a82c9e failed, nor about its frames going from AMD to Intel. Two extra runs with the same commit of the tool wake older snapshots for that: 8 of run 51766654791 and 18 of run 51749962414.
+  6 of these 26 were frozen outside the handler. They are not part of the registered run and are reported separately.
