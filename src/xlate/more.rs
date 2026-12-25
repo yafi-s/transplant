@@ -60,6 +60,9 @@ impl Gen<'_> {
             Vrangeps | Vrangepd | Vrangess | Vrangesd => self.range(i),
             Vreduceps | Vreducepd | Vreducess | Vreducesd => self.reduce(i),
             Vscalefpd | Vscalefsd => self.scale_double(i),
+            Valignd | Valignq => self.align(i),
+            Vpscatterdd | Vpscatterdq | Vpscatterqd | Vpscatterqq | Vscatterdps | Vscatterdpd | Vscatterqps | Vscatterqpd => self.scatter(i),
+            Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq | Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd => self.gather_one_by_one(i),
             _ => self.convert(i),
         }
     }
@@ -918,5 +921,72 @@ impl Gen<'_> {
             g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, a, abs)?; g.gt(f, u, u, inf)?; g.choose(out, out, v, u)
         })?;
         self.round_out(rc)?; Ok(true)
+    }
+}
+
+// ---- concatenate and shift, gathers and scatters ----
+impl Gen<'_> {
+    /// valignd and valignq: the elements of both operands as one long number, shifted down. In bytes that is vpalignr, which works within
+    /// 128-bit lanes, fed with the pair of lanes next to each other. Nothing goes through memory.
+    fn align(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let es = if i.mnemonic() == Mnemonic::Valignq { 8 } else { 4 }; let k = (i.immediate8() as usize & (vl / es - 1)) * es;
+        let t = self.take(i, 8)?; let (middle, out, sc) = (t[4], [t[5], t[6]], t[7]);
+        // the halves from the least significant one up: the second operand's, then the first's. All before anything is written
+        let mut c = [Register::None; 4]; for h in 0..halves { c[h] = self.load(i, 2, h, t[h])?; c[halves + h] = self.load(i, 1, h, t[2 + h])?; }
+        if vl == 16 { self.i(Instruction::with4(VEX_Vpalignr_xmm_xmm_xmmm128_imm8, x(out[0].number()), x(c[1].number()), x(c[0].number()), k as u32))? }
+        else { for h in 0..halves { let (q, r) = ((k + 32 * h) / 32, ((k + 32 * h) % 32) as u32);
+                if r == 0 { self.ld(out[h], c[q])?; continue }
+                let (low, high) = (c[q], c[q + 1]); self.i(Instruction::with4(VEX_Vperm2i128_ymm_ymm_ymmm256_imm8, middle, low, high, 0x21u32))?;
+                if r < 16 { self.i(Instruction::with4(VEX_Vpalignr_ymm_ymm_ymmm256_imm8, out[h], middle, low, r))? } else if r == 16 { self.ld(out[h], middle)? } else { self.i(Instruction::with4(VEX_Vpalignr_ymm_ymm_ymmm256_imm8, out[h], high, middle, r - 16))? } } }
+        for h in 0..halves { self.hold(i, h, out[h], es, sc)? } Ok(true)
+    }
+    /// What a gather or scatter needs: bytes per value and per index, the number of elements, and the address of an element whose index is
+    /// in `at`. `None` for the forms this does not handle.
+    fn elements(&self, i: &Instruction, at: Register) -> Option<(usize, usize, usize, MemoryOperand)> {
+        let nm = format!("{:?}", i.mnemonic()); let rest = nm.split_once("gather").or_else(|| nm.split_once("scatter"))?.1; let is = if rest.starts_with('q') { 8 } else { 4 }; let es = if rest.ends_with("pd") || rest == "dq" || rest == "qq" { 8 } else { 4 };
+        // without a base register the index may hold whole addresses
+        let base = i.memory_base(); if i.op_mask() == Register::None { return None } let short = base.is_gpr32() || base == Register::None && i.memory_displ_size() == 4;
+        let d = if short { i.memory_displacement32() as i32 as i64 } else { i.memory_displacement64() as i64 }; if d != d as i32 as i64 { return None }
+        // with 32-bit addressing the sum wraps there, so the low half of the index is all that counts
+        let at = if short { at.full_register32() } else { at };
+        Some((es, is, shape(i).0 / es.max(is), MemoryOperand::new(base, at, i.memory_index_scale(), d, if short { 4 } else { 8 }, false, i.segment_prefix())))
+    }
+    /// The index vector to `BUF`, then element `j`'s index into a general register.
+    fn save_indices(&mut self, i: &Instruction, is: usize, n: usize, t: Register) -> E {
+        let ix = i.memory_index().number(); for h in 0..(n * is).div_ceil(32) { let s: Src = if ix < 16 && h == 0 { y(ix).into() } else { gs(half(ix, h)).into() }; self.ld(t, s)?; self.st(gs(BUF + 32 * h as i64), t)? } Ok(())
+    }
+    /// The elements the mask selects, lowest first: `m` holds the bits that are left, `j` gets the number of the next one.
+    fn selected(&mut self, i: &Instruction, n: usize, m: Register, j: Register, mut one: impl FnMut(&mut Self) -> E) -> E {
+        use Code::*; let m32 = m.full_register32(); self.i(Instruction::with2(Mov_r32_rm32, m32, kslot(i)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, m32, (1u32 << n) - 1))? }
+        let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm32_r32, m32, m32))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r32_rm32, j.full_register32(), m32))?;
+        one(self)?; self.i(Instruction::with2(VEX_Blsr_r32_rm32, m32, m32))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()
+    }
+    fn index_into(&mut self, a: Register, j: Register, is: usize) -> E {
+        let from = MemoryOperand::new(Register::None, j, is as u32, BUF, 8, false, Register::GS); self.i(if is == 8 { Instruction::with2(Code::Mov_r64_rm64, a, from) } else { Instruction::with2(Code::Movsxd_r64_rm32, a, from) })
+    }
+    fn clear_mask(&mut self, i: &Instruction) -> E { self.i(Instruction::with2(Code::Mov_rm64_imm32, kslot(i), 0)) }
+    /// Elements are stored one at a time, lowest first, and the mask is cleared only after the last one. So a fault leaves the mask as it
+    /// was, and the model, which then executes the whole instruction, stores the same values again up to the same fault.
+    fn scatter(&mut self, i: &Instruction) -> R {
+        use Code::*; let Some((es, is, n, _)) = self.elements(i, Register::RAX) else { return Ok(false) };
+        let t = self.take(i, 1)?[0]; let [m, j, a, v] = [self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]; let (_, _, _, to) = self.elements(i, a).unwrap();
+        self.save_indices(i, is, n, t)?; let src = i.op1_register().number(); for h in 0..(n * es).div_ceil(32) { let s: Src = if src < 16 && h == 0 { y(src).into() } else { gs(half(src, h)).into() }; self.ld(t, s)?; self.st(gs(BUF + 64 + 32 * h as i64), t)? }
+        self.save_flags()?;
+        self.selected(i, n, m, j, |g| { g.index_into(a, j, is)?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF + 64, 8, false, Register::GS);
+            if es == 8 { g.i(Instruction::with2(Mov_r64_rm64, v, from))?; g.i(Instruction::with2(Mov_rm64_r64, to, v)) } else { g.i(Instruction::with2(Mov_r32_rm32, v.full_register32(), from))?; g.i(Instruction::with2(Mov_rm32_r32, to, v.full_register32())) } })?;
+        self.clear_mask(i)?; self.restore_flags()?; Ok(true)
+    }
+    /// The gathers `lower1` leaves, those of fewer than four elements: all elements are read before the destination or the mask changes.
+    fn gather_one_by_one(&mut self, i: &Instruction) -> R {
+        use Code::*; let Some((es, is, n, _)) = self.elements(i, Register::RAX) else { return Ok(false) };
+        let t = self.take(i, 1)?[0]; let [m, j, a, v] = [self.gpr(i)?, self.gpr(i)?, self.gpr(i)?, self.gpr(i)?]; let (_, _, _, from) = self.elements(i, a).unwrap(); let d = i.op0_register().number(); let halves = (n * es).div_ceil(32);
+        self.save_indices(i, is, n, t)?; for h in 0..halves { let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t, s)?; self.st(gs(BUF + 64 + 32 * h as i64), t)? }
+        self.save_flags()?;
+        self.selected(i, n, m, j, |g| { g.index_into(a, j, is)?; let to = MemoryOperand::new(Register::None, j, es as u32, BUF + 64, 8, false, Register::GS);
+            if es == 8 { g.i(Instruction::with2(Mov_r64_rm64, v, from))?; g.i(Instruction::with2(Mov_rm64_r64, to, v)) } else { g.i(Instruction::with2(Mov_r32_rm32, v.full_register32(), from))?; g.i(Instruction::with2(Mov_rm32_r32, to, v.full_register32())) } })?;
+        self.clear_mask(i)?; self.restore_flags()?;
+        // everything above the elements becomes zero
+        for h in 0..halves { self.ld(t, gs(BUF + 64 + 32 * h as i64))?; if n * es < 32 { let keep = self.kbytes(first(n * es)); self.i3(VEX_Vpand_ymm_ymm_ymmm256, t, t, keep)? } if d < 16 && h == 0 { self.ld(y(d), t)? } else { self.st(gs(half(d, h)), t)? } }
+        Ok(true)
     }
 }
