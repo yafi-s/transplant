@@ -1,8 +1,10 @@
+Tool: b33279d, src/ as in main at fd0ec33. Woken on: AMD EPYC 7763 64-Core Processor. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.
+
 ## Outcome per program
 
-Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.
+Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.
 
-| Program | Snapshots | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
+| Program | Snapshots taken | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|
 | torch_tf | 6 | 0 / 0 of 48 | **0**/30, 29 dead, 1 restore failed | **15**/30, 15 restore failed | **36**/72, 36 different |
 
@@ -24,6 +26,8 @@ Speed: lines per second of a woken program, in the last third of the time watche
 | Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | torch_tf | 104, 218 | **0.295** (0.171 to 0.353) | 15 | **13.6** (8 to 15.6) | **45.4** (42.1 to 46.9) | 335340 | 0 | 15/15 | 0 | no, from line 0 |
+
+Geometric mean of the medians of 1 real programs: **0.30**, on AMD EPYC 7763 64-Core Processor. 
 
 ### Cold start
 

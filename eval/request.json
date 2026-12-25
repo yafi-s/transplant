@@ -1,2 +1,2 @@
-{ "note": "Dr.avx where DynamoRIO can attach at all: Ubuntu 22.04, built with the compiler it was tested with. The snapshots of the first pilot, the first of each",
-  "reuse_run": "51726200319", "window": 15, "minutes": 60, "os": "ubuntu-22.04", "methods": "criu,transplant,dravx" }
+{ "note": "AMD to Intel and back with snapshots that hold cpuinfo.img, and without telling transplant anything: torch_tf is the program, torch_ops the diagnostic, in_handler because plain CRIU got it wrong from AMD to Intel",
+  "programs": ["torch_tf", "in_handler"], "diagnostic": ["torch_ops"], "snapshots": 3, "machines_per_program": 6, "window": 15, "minutes": 60, "methods": "criu,transplant", "control_methods": "criu,transplant" }

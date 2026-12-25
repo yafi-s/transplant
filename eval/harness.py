@@ -153,6 +153,7 @@ def states(sid, tool):
     try: a = look(); time.sleep(0.5); return [a, look()]
     except Exception as e: return repr(e)
 def tail(s, n=1200): return s[-n:].decode(errors="replace")
+QUIET = "(output of Intel SDE is not published)"
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
     if method.startswith("transplant") and "+cached" not in method:   # the first wake of a snapshot; "+cached" is a later one, with the translations kept beside it
@@ -193,13 +194,20 @@ def wake1(p, m, s, truth, method):
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
         r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
         x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
-    if method in ("sde", "dravx") or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
+    if method == "sde": r["tool"] = QUIET
+    elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(15, p["warm"] + 12), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
     x = compare(truth, g, 0, p.get("streams")) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+def scratch(o, p, truth, src, cpu, method):
+    """The program started from scratch by a rival, which makes it take the AVX-512 path: SDE says that the CPU has everything. Dr.avx does not pretend, so most
+    programs choose their AVX2 code under it. For speed against `transplant`, whose woken program is on the AVX-512 path too, and to see whether the output is right."""
+    live = f"{RUN}/{p['name']}/live"; q = dict(p, env={**p["env"], "LD_LIBRARY_PATH": p["env"].get("LD_LIBRARY_PATH", "") if method == "sde" else ""}); c = launch(q, live, ([SDE, "-future", "--"] if method == "sde" else [DRAVX, "--"]) + p["cmd"])
+    dead, _, g, su = watch(f"{live}/log", max(30, p["warm"] * 3), lambda: c.poll() is None); kill(c.pid); c.wait(); x = compare(truth, g, 0, p.get("streams")) if truth else {}
+    out(o, "scratch", prog=p["name"], artifact=src, truth_from=cpu, method=method, alive=dead is None, rate=su["steady"], start_up=su, lines_checked=x.get("good_lines"), same_as_truth=not x.get("first_bad"))
 def wake(snaps, o, methods, names):
     open("/proc/sys/kernel/core_pattern", "w").write("|/bin/true")   # no crash reports: they keep a dead process around for seconds
     if "sde" in methods and os.environ.get("SDE_ACCEPTED") != "1": sys.exit("Intel SDE needs SDE_ACCEPTED=1, see rivals.sh")
@@ -219,6 +227,7 @@ def wake(snaps, o, methods, names):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)
+                    if method in ("sde", "dravx") and m["snap"] == 0: scratch(o, p, truth, src, m["src"], method)
                     if method == "transplant" and "criu" in group: fresh(o, p, truth, src, m["src"], pair=m["snap"])   # alternating: wake, fresh start, wake, ...
             shutil.rmtree(d, ignore_errors=True)
 def selftest(o, methods):
@@ -231,7 +240,7 @@ def selftest(o, methods):
                 # The tools must not pick up the libraries of the prefix.
                 c = launch(dict(BY["np_blas"], env={**env, "LD_LIBRARY_PATH": ""}), live, t + cmd)
                 time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
-                out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None, tool=tail(read(f"{live}/err"), 1500))
+                out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None, tool=QUIET if t and t[0] == SDE else tail(read(f"{live}/err"), 1500))
         for stopped in (False, True):
             c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
             if stopped: os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
@@ -239,7 +248,7 @@ def selftest(o, methods):
             for q in ps:
                 try: os.killpg(q.pid, signal.SIGKILL)
                 except OSError: pass
-            out(o, "selftest", method=method, test="attaches to bash, " + ("stopped" if stopped else "running"), alive=up, more_output=more, tool_mapped=mapped, tool=tail(read(log.name), 3000), **a)
+            out(o, "selftest", method=method, test="attaches to bash, " + ("stopped" if stopped else "running"), alive=up, more_output=more, tool_mapped=mapped, tool=QUIET if method == "sde" else tail(read(log.name), 3000), **a)
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "hook": hook(a[1], a[2])

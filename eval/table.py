@@ -16,8 +16,16 @@ def wilson(k, n):
 def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
 med = lambda l: S.median(l) if l else None
 T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"] and r["method"] == "criu"]; methods = [m for m in ("criu", "transplant", "transplant+source", "transplant+cached", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
-print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
-print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
+def tool():
+    """The commit the tool was built from, and the last commit of main with the same src/, if git can tell."""
+    import subprocess
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip(); o = []
+    for c in sorted({open(f).read().strip() for f in glob.glob(f"{D}/*/commit")}):
+        t = git("rev-parse", f"{c}:src"); m = next((x for x in git("log", "--first-parent", "--format=%h", "-400", git("merge-base", c, "origin/main") or c).split() if git("rev-parse", f"{x}:src") == t), None) if t else None; o.append(f"{c[:7]}" + (f", src/ as in main at {m}" if m else ""))
+    return "; ".join(o) or "unknown"
+print(f"Tool: {tool()}. Woken on: {', '.join(sorted({r['host'] for r in T})) or 'no machine without AVX-512'}. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.\n")
+print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.\n")
+print("| Program | Snapshots taken | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
 real = {p["name"] for p in ALL if not p["constructed"]}
 for p in ALL:
     n = p["name"]; k = [r for r in cap if r.get("ok") and r["prog"] == n]; w = [r["where"] for r in k if "threads" in r["where"]]
@@ -90,8 +98,13 @@ print("\n## How the other tools failed (most common last words)\n")
 for m in [m for m in methods if not m.startswith("transplant")]:
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
+sc = [dict(r, res=os.path.basename(d[:-1])) for d in sorted(glob.glob(f"{D}/*/")) for r in lines(d + "scratch.jsonl")]
+if sc:
+    print("\n## Programs started from scratch by the other tools\n\nSpeed: steady lines per second divided by those of the same program woken by transplant on the same machine.\n\n| Program | Tool | Runs | Alive | Prints what the original printed | Lines compared | Lines/s | Speed against transplant |\n|---|---|---:|---:|---:|---:|---:|---:|")
+    for k in sorted({(r["prog"], r["method"]) for r in sc}):
+        l = [r for r in sc if (r["prog"], r["method"]) == k]; v = [r["rate"] / med(w) for r in l if r["rate"] and (w := [x["late_rate"] for x in T if x["method"] == "transplant" and x["result"] == "identical" and x.get("late_rate") and (x["res"], x["prog"], x["artifact"]) == (r["res"], r["prog"], r["artifact"])])]; print(f"| {k[0]} | {k[1]} | {len(l)} | {sum(r['alive'] for r in l)} | {sum(r['same_as_truth'] and bool(r['lines_checked']) for r in l)} | {min(r['lines_checked'] or 0 for r in l)} | {span([r['rate'] for r in l])} | {span(v)} |")
 print("\n## Self-test of the other tools on these machines\n"); 
-for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "line_100", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said=r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
+for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "line_100", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said="" if r["method"] == "sde" else r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
 print("\n## Every wake\n\n<details><summary>All of them, with the number of lines checked</summary>\n\n| Program | Snapshot | From | To | Method | Outcome | Lines checked | Seconds | Died after |\n|---|---|---|---|---|---|---:|---:|---:|")
 for r in sorted(rows, key=lambda r: (r["a512"], r["prog"], r["artifact"], r["snap"], r["method"])): print(f"| {r['prog']} | {r['artifact']} {r['snap']} | {r['src']} | {r['host']} | {('control' if r['method'] == 'criu' else r['method'] + ', AVX-512 host') if r['a512'] else r['method']} | {r['result']} | {r.get('good_lines', 0)} | {r.get('seconds', 0)} | {r.get('died_after') or ''} |")
 print("\n</details>")

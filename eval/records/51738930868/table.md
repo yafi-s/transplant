@@ -1,8 +1,10 @@
+Tool: cc370ff, src/ as in main at a344c11. Woken on: AMD EPYC 7763 64-Core Processor. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.
+
 ## Outcome per program
 
-Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.
+Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.
 
-| Program | Snapshots | Threads at / near AVX-512 | criu | transplant | transplant+cached | control: CRIU, AVX-512 host |
+| Program | Snapshots taken | Threads at / near AVX-512 | criu | transplant | transplant+cached | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|---|
 | node_json | 2 | 0 / 0 of 14 | **0**/2, 2 dead | **0**/2, 2 dead | **0**/2, 2 dead | **2**/2 |
 | java | 2 | 0 / 0 of 26 | **0**/2, 1 different, 1 restore failed | **0**/2, 2 different | **0**/2, 2 different | **0**/2, 2 different |
@@ -54,6 +56,31 @@ Speed: lines per second of a woken program, in the last third of the time watche
 | regs | 15135, 15172 | - | 0 | - | - | 3 | 0 | 2/2 | 0 | crashed |
 | regs_vex | 0, 0 | - | 0 | - | - | 3 | 0 | 2/2 | 0 | crashed |
 | throw | 35900, 35966 | **0.389** (0.387 to 0.391) | 2 | **2,407** (2,404 to 2,410) | **6,194** (6,168 to 6,220) | 10 | 0 | 1/2 | 0 | no, from line 62 |
+
+Geometric mean of the medians of 10 real programs: **0.29**, on AMD EPYC 7763 64-Core Processor. Without a speed, because no wake passed: node_json, java, llama.
+
+### Second wakes
+
+The same snapshot again, with the translations of the first wake beside it.
+
+| Program | Wakes | Outcome | Lines checked (fewest) | Traps, first wake | Traps, second wake | Speed, second divided by first |
+|---|---:|---|---:|---:|---:|---:|
+| node_json | 2 | **0**/2, 2 dead | 0 | **6** (6 to 6) | **0** (0 to 0) | - |
+| java | 2 | **0**/2, 2 different | 529 | **51.5** (51 to 52) | **2.5** (1 to 4) | - |
+| redis | 2 | **2**/2 | 86773 | **16** (16 to 16) | **0** (0 to 0) | **0.968** (0.966 to 0.969) |
+| sqlite_cli | 2 | **2**/2 | 34006 | **12** (12 to 12) | **0** (0 to 0) | **0.998** (0.98 to 1.02) |
+| gzip | 2 | **2**/2 | 3445 | **7** (7 to 7) | **0** (0 to 0) | **0.998** (0.995 to 1) |
+| zstd | 2 | **2**/2 | 4862 | **15** (15 to 15) | **0.5** (0 to 1) | **0.998** (0.992 to 1) |
+| xz | 2 | **2**/2 | 5294 | **10.5** (10 to 11) | **0** (0 to 0) | **0.992** (0.984 to 1) |
+| openssl | 2 | **2**/2 | 48 | **39.5** (38 to 41) | **4.5** (3 to 6) | **1.03** (1 to 1.06) |
+| x264 | 2 | **2**/2 | 1479 | **84** (84 to 84) | **0** (0 to 0) | **0.99** (0.986 to 0.994) |
+| x265 | 2 | **2**/2 | 711 | **117** (107 to 127) | **0** (0 to 0) | **1.01** (1 to 1.01) |
+| ffmpeg_av1 | 2 | **2**/2 | 1582 | **278** (276 to 280) | **0** (0 to 0) | **0.99** (0.978 to 1) |
+| llama | 1 | **0**/1, 1 dead | 0 | **32** (32 to 32) | **0** (0 to 0) | - |
+| go_hash | 2 | **2**/2 | 4689 | **10** (8 to 12) | **0** (0 to 0) | **0.996** (0.992 to 1) |
+| regs | 2 | **2**/2 | 15158 | **3** (3 to 3) | **1** (1 to 1) | **1.01** (1 to 1.01) |
+| regs_vex | 2 | **0**/2, 2 different | 0 | **3** (3 to 3) | **1** (1 to 1) | - |
+| throw | 2 | **2**/2 | 35940 | **10** (10 to 10) | **0.5** (0 to 1) | **0.997** (0.994 to 1) |
 
 ### Cold start
 

@@ -1,8 +1,10 @@
+Tool: 5a9129d, src/ as in main at 7a430af. Woken on: AMD EPYC 7763 64-Core Processor. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.
+
 ## Outcome per program
 
-Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.
+Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.
 
-| Program | Snapshots | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
+| Program | Snapshots taken | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|
 | bash_loop | 6 | 0 / 0 of 6 | **0**/6, 6 dead | **6**/6 | **6**/6 |
 | perl_text | 6 | 0 / 0 of 6 | **0**/6, 6 dead | **6**/6 | **6**/6 |

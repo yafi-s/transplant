@@ -1,8 +1,10 @@
+Tool: bc8a4e4, src/ as in main at ba9832f. Woken on: AMD EPYC 7763 64-Core Processor. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.
+
 ## Outcome per program
 
-Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.
+Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.
 
-| Program | Snapshots | Threads at / near AVX-512 | criu | transplant | transplant+cached | transplant+trap | transplant+soft | dravx | control: CRIU, AVX-512 host |
+| Program | Snapshots taken | Threads at / near AVX-512 | criu | transplant | transplant+cached | transplant+trap | transplant+soft | dravx | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|---|---|---|---|
 | node_json | 2 | 0 / 0 of 14 | **0**/2, 2 dead | **0**/2, 2 dead | **0**/2, 2 dead | **0**/1, 1 dead | **1**/1 | **0**/2, 2 dead | **2**/2 |
 | java | 2 | 0 / 0 of 26 | **0**/2, 2 different | **0**/2, 2 different | **0**/2, 2 different | **0**/1, 1 different | **0**/1, 1 different | **0**/2, 2 dead | **2**/2 |
@@ -54,6 +56,31 @@ Speed: lines per second of a woken program, in the last third of the time watche
 | regs | 11996, 12010 | - | 0 | - | - | 3 | 0 | 2/2 | 0 | crashed |
 | regs_vex | 0, 0 | - | 0 | - | - | 3 | 0 | 2/2 | 0 | crashed |
 | throw | 31754, 31880 | **0.358** (0.355 to 0.36) | 2 | **2,128** (2,126 to 2,129) | **5,947** (5,914 to 5,981) | 10 | 0 | 1/2 | 0 | no, from line 62 |
+
+Geometric mean of the medians of 10 real programs: **0.26**, on AMD EPYC 7763 64-Core Processor. Without a speed, because no wake passed: node_json, java, llama.
+
+### Second wakes
+
+The same snapshot again, with the translations of the first wake beside it.
+
+| Program | Wakes | Outcome | Lines checked (fewest) | Traps, first wake | Traps, second wake | Speed, second divided by first |
+|---|---:|---|---:|---:|---:|---:|
+| node_json | 2 | **0**/2, 2 dead | 0 | **6** (6 to 6) | **0** (0 to 0) | - |
+| java | 2 | **0**/2, 2 different | 386 | **51.5** (51 to 52) | **2.5** (1 to 4) | - |
+| redis | 2 | **2**/2 | 85533 | **16** (16 to 16) | **0** (0 to 0) | **1** (1 to 1.01) |
+| sqlite_cli | 2 | **2**/2 | 33564 | **12** (12 to 12) | **0** (0 to 0) | **1** (1 to 1) |
+| gzip | 2 | **2**/2 | 3434 | **7** (7 to 7) | **0** (0 to 0) | **0.996** (0.996 to 0.996) |
+| zstd | 2 | **2**/2 | 4842 | **15** (15 to 15) | **0.5** (0 to 1) | **1.01** (1 to 1.01) |
+| xz | 2 | **2**/2 | 4905 | **11** (11 to 11) | **0** (0 to 0) | **1.03** (1.01 to 1.05) |
+| openssl | 2 | **2**/2 | 48 | **25** (25 to 25) | **1** (1 to 1) | **1** (1 to 1) |
+| x264 | 2 | **2**/2 | 971 | **83.5** (83 to 84) | **0** (0 to 0) | **1** (0.967 to 1.04) |
+| x265 | 2 | **2**/2 | 522 | **118** (110 to 125) | **1.5** (0 to 3) | **0.98** (0.944 to 1.02) |
+| ffmpeg_av1 | 2 | **2**/2 | 1218 | **274** (273 to 276) | **0** (0 to 0) | **1.01** (1 to 1.01) |
+| llama | 1 | **0**/1, 1 dead | 0 | **24** (24 to 24) | **0** (0 to 0) | - |
+| go_hash | 2 | **2**/2 | 4762 | **12.5** (12 to 13) | **0** (0 to 0) | **1.15** (1.03 to 1.27) |
+| regs | 2 | **2**/2 | 11989 | **3** (3 to 3) | **1** (1 to 1) | **0.994** (0.989 to 1) |
+| regs_vex | 2 | **0**/2, 2 different | 0 | **3** (3 to 3) | **1** (1 to 1) | - |
+| throw | 2 | **2**/2 | 33683 | **10** (10 to 10) | **0.5** (0 to 1) | **1.08** (1.06 to 1.09) |
 
 ### Cold start
 
@@ -194,11 +221,11 @@ Speed: steady lines per second under transplant divided by those of the same sna
 
 ## Self-test of the other tools on these machines
 
-- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007fe4524b96bb 0x30322e302e303120>\n"}
-- 3 x {"method": "dravx", "test": "attaches to bash, running", "alive": false, "first_line": null, "attach_exit": [1], "tool_mapped": [], "output": false, "said": "/bin64/../lib64/debug/libdynamorio.so: is this an incomplete installation?\nWARNING: /opt/rivals/dravx/bin64/.. does not appear to be a valid DynamoRIO root\nINFO: using ptrace to inject\nERROR: unable to attach; check pid and system ptrace permissions\n"}
-- 3 x {"method": "dravx", "test": "attaches to bash, stopped", "alive": false, "first_line": null, "attach_exit": [1], "tool_mapped": [], "output": false, "said": "/bin64/../lib64/debug/libdynamorio.so: is this an incomplete installation?\nWARNING: /opt/rivals/dravx/bin64/.. does not appear to be a valid DynamoRIO root\nINFO: using ptrace to inject\nERROR: unable to attach; check pid and system ptrace permissions\n"}
-- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007fb8f50b96bb 0x30322e302e303120>\n"}
-- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007f2d956b96bb 0x30322e302e303120>\n"}
+- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "line_100": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007fe4524b96bb 0x30322e302e303120>\n"}
+- 3 x {"method": "dravx", "test": "attaches to bash, running", "alive": false, "first_line": null, "line_100": null, "attach_exit": [1], "tool_mapped": [], "output": false, "said": "/bin64/../lib64/debug/libdynamorio.so: is this an incomplete installation?\nWARNING: /opt/rivals/dravx/bin64/.. does not appear to be a valid DynamoRIO root\nINFO: using ptrace to inject\nERROR: unable to attach; check pid and system ptrace permissions\n"}
+- 3 x {"method": "dravx", "test": "attaches to bash, stopped", "alive": false, "first_line": null, "line_100": null, "attach_exit": [1], "tool_mapped": [], "output": false, "said": "/bin64/../lib64/debug/libdynamorio.so: is this an incomplete installation?\nWARNING: /opt/rivals/dravx/bin64/.. does not appear to be a valid DynamoRIO root\nINFO: using ptrace to inject\nERROR: unable to attach; check pid and system ptrace permissions\n"}
+- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "line_100": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007fb8f50b96bb 0x30322e302e303120>\n"}
+- 1 x {"method": "dravx", "test": "starts regs itself", "alive": false, "first_line": null, "line_100": null, "attach_exit": null, "tool_mapped": null, "output": false, "said": "api -stack_size 56K -signal_stack_size 32K -max_elide_jmp 0 -max_elide_call 0 -early_inject -emulate_brk -no_inline_ignored_syscalls -native_exec_default_list '' -no_native_exec_managed_code -no_indcall2direct \n0x00007f2d956b96bb 0x30322e302e303120>\n"}
 
 ## Every wake
 

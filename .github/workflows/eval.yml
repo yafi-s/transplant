@@ -2,11 +2,11 @@ name: eval
 # Freeze programs on machines with AVX-512, wake them on machines without, compare with what the originals went on to print. See eval/PLAN.md.
 # Starts when eval/request.json changes, so that every run's settings are in the history.
 on:
-  workflow_dispatch: { inputs: { sde: { type: boolean, default: false, description: 'Also download and use Intel SDE. Its licence has an indemnity clause: switch this on only if you have read and accept it' } } }
+  workflow_dispatch: { inputs: { request: { type: string, default: '', description: 'name of a file in eval/requests, without .json; empty: eval/request.json' }, sde: { type: boolean, default: false, description: 'Also download and use Intel SDE. Its licence has an indemnity clause: switch this on only if you have read and accept it. Adds the method sde' } } }
   push: { paths: ['eval/request.json'] }
 concurrency: { group: 'eval-${{ github.sha }}', cancel-in-progress: false }
 permissions: { contents: read, actions: read }
-env: { GH_TOKEN: '${{ github.token }}', SDE_ACCEPTED: "${{ inputs.sde && '1' || '' }}" }
+env: { GH_TOKEN: '${{ github.token }}', REQUEST: '${{ inputs.request }}', SDE_ACCEPTED: "${{ inputs.sde && '1' || '' }}" }
 jobs:
   prefix:
     runs-on: ubuntu-24.04
@@ -14,6 +14,8 @@ jobs:
     outputs: { t: '${{ steps.n.outputs.t }}', reuse: '${{ steps.t.outputs.reuse }}', os: '${{ steps.t.outputs.os }}' }
     steps:
       - uses: actions/checkout@v4
+      - if: inputs.request
+        run: cp "eval/requests/$REQUEST.json" eval/request.json
       - id: t
         run: |
           python3 - >> $GITHUB_OUTPUT <<'P'
@@ -52,6 +54,8 @@ jobs:
     strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } }
     steps:
       - uses: actions/checkout@v4
+      - if: inputs.request
+        run: cp "eval/requests/$REQUEST.json" eval/request.json
       - id: cpu
         run: |
           grep -m1 'model name' /proc/cpuinfo; if grep -q avx512f /proc/cpuinfo; then echo "k=cap" >> $GITHUB_OUTPUT; grep -m1 'model name' /proc/cpuinfo > ticket; fi
@@ -85,6 +89,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - if: inputs.request
+        run: cp "eval/requests/$REQUEST.json" eval/request.json
       - id: cpu
         run: |
           grep -m1 'model name' /proc/cpuinfo | tee ticket; if grep -q avx512f /proc/cpuinfo; then echo "k=ctl" >> $GITHUB_OUTPUT; else echo "k=tgt" >> $GITHUB_OUTPUT; fi
@@ -108,6 +114,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - if: inputs.request
+        run: cp "eval/requests/$REQUEST.json" eval/request.json
       - uses: actions/download-artifact@v4
         with: { pattern: 'res-*', path: results }
       - run: python3 eval/table.py results | tee table.md >> $GITHUB_STEP_SUMMARY; cat table.md

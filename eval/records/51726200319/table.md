@@ -1,8 +1,10 @@
+Tool: 24940dd, src/ as in main at 7f13458. Woken on: AMD EPYC 7763 64-Core Processor. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.
+
 ## Outcome per program
 
-Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.
+Bold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure. The numbers in the columns of the methods are wakes.
 
-| Program | Snapshots | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
+| Program | Snapshots taken | Threads at / near AVX-512 | criu | transplant | control: CRIU, AVX-512 host |
 |---|---:|---:|---|---|---|
 | bash_loop | 6 | 0 / 0 of 6 | **0**/6, 6 dead | **6**/6 | **6**/6 |
 | perl_text | 6 | 0 / 0 of 6 | **0**/6, 6 dead | **6**/6 | **6**/6 |
@@ -46,6 +48,8 @@ Speed: lines per second of a woken program, in the last third of the time watche
 | torch_mlp | 0, 47428 | **0.866** (0.141 to 0.883) | 5 | **2,721** (448 to 2,784) | **3,154** (3,143 to 3,171) | 12 | 0 | 0/5 | 0 | no, from line 0 |
 | torch_tf | 198, 328 | **0.249** (0.154 to 0.356) | 6 | **11** (6.98 to 15.3) | **44.5** (41.9 to 46) | 504621 | 0 | 6/6 | 0 | no, from line 0 |
 | torch_conv | 0, 519 | **0.15** (0.137 to 0.157) | 4 | **17.4** (17.4 to 17.5) | **116** (110 to 128) | 200038 | 0 | 0/4 | 0 | no, from line 0 |
+
+Geometric mean of the medians of 12 real programs: **0.35**, on AMD EPYC 7763 64-Core Processor. 
 
 ## A fresh start on each CPU against the original run
 

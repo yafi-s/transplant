@@ -1,0 +1,2 @@
+{ "note": "Intel SDE beside CRIU and transplant, on the snapshots of the first pilot. Starts only by hand, with the switch `sde`",
+  "reuse_run": "51726200319", "window": 15, "minutes": 100, "methods": "criu,transplant" }
