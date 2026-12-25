@@ -179,8 +179,8 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 3{,}000 that are reached first from where the program is, and more when it leaves them.
 
 \paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
-the original code. The next wake puts them in place before the program runs. In the second evaluation wakes had become slower than in the first, because the library was asked again in every
-process. We changed three things: a single function is looked up in the sorted index that every library carries for exceptions, instead of listing all functions of the file, 350{,}000 in the case of
+the original code. The next wake puts them in place before the program runs. In the second evaluation, the step that asks the library again was the largest item in the
+second wakes of several programs. We changed three things: a single function is looked up in the sorted index that every library carries for exceptions, instead of listing all functions of the file, 350{,}000 in the case of
 PyTorch; the answers of the library are worked out once per file and kept beside the snapshot, bound to the files and the features of the CPU; and stored translations are read on several cores. A third registered run woke
 the snapshots of the second once more, with both versions in turn on the same machines (Table~\ref{tab:start}). The median time from starting the wake to the first new line of output fell from \EvalThirdOldWoken{} to
 \EvalThirdFirstLine\,s for a first wake and from \EvalThirdOldAgain{} to \EvalThirdFirstLineAgain\,s for a second, restoring by CRIU included.
@@ -267,8 +267,8 @@ translations. CRIU alone passed \EvalCriu. The failure is a snapshot of \ins{lla
 snapshot dies at the same address under CRIU alone on a CPU with AVX-512. In the first evaluation chance had not frozen it on such a CPU, and \EvalFirstPass{} passed. Woken by CRIU alone on machines with
 AVX-512, \EvalControl{} passed; the others are this snapshot and the PyTorch runs of \S\ref{sec:drift}.
 
-Speed is \EvalSpeed{} of a fresh start on average (geometric mean), after \EvalFirstSpeed{} in the first evaluation. \ins{torch\_mlp} is slower than before because of where it was frozen: its libraries choose
-other kernels on Intel, and from there it reaches 0.34, from AMD 0.96; the first evaluation had it from AMD only. With all translation switched off, so that every AVX-512 instruction traps, 36 of 60
+Speed is \EvalSpeed{} of a fresh start on average (geometric mean), after \EvalFirstSpeed{} in the first evaluation. \ins{torch\_mlp} is slower than before because of where it was frozen: from
+Intel it reaches 0.34, from AMD 0.96, and the first evaluation had it from AMD only. We have not traced why. With all translation switched off, so that every AVX-512 instruction traps, 36 of 60
 snapshots of the first evaluation passed; 20 were too slow to print three lines, and 4 went on with wrong numbers, probably because ordinary instructions between two traps clear upper halves that nobody
 then notices: what \S\ref{sec:state} is about.
 

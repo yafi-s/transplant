@@ -95,7 +95,7 @@ A snapshot pays off for programs that start slowly: PyTorch training a transform
 in 13 of the 26 programs; those that start within a few milliseconds are faster from scratch.
 
 **Other tools**, attached to the restored programs, on the 156 snapshots of the first run. Neither was made for this.
-- Intel's emulator [SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) got 132 through, at an eighth of the speed of `transplant` (first version). If no thread
+- Intel's emulator [SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) got 132 through; in those wakes it printed an eighth as many lines per second as `transplant` (first version). If no thread
   had been frozen at or near AVX-512 code, that was 120 of 124. If one had, it was 12 of 32, and most of the others went on with wrong output, probably because CRIU cannot bring back registers the CPU does not have.
 - [Dr.avx](https://github.com/solecnugit/Dr.avx), which translates AVX-512 to AVX2 for programs it accompanies from their start, got 5 through. In 58 of all 180 wakes it could not attach to every process.
 
