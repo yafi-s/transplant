@@ -180,7 +180,8 @@ type Set = BTreeMap<usize, bool>;
 /// return, no exception handler, and not our own code, which goes back to the original for every call.
 pub struct Room { at: HashMap<u64, (u64, bool)>, targets: std::collections::BTreeSet<u64>, /// executed where they are, so never to be covered at all
     calls: std::collections::HashSet<u64>, /// there is a jump whose targets cannot be read off the code: any instruction may be one
-    table: bool }
+    table: bool, /// loads of constants, which no jump may cover if they are read where they are, see `loose`
+    constants: std::collections::HashSet<u64> }
 impl Room {
     pub fn new(ins: &[Instruction]) -> Room { Room::with(ins, &[], &[]) }
     /// `rest`: instructions of the same function that are not among `ins`, if only a piece of it is translated: they jump into the piece like any
@@ -194,13 +195,17 @@ impl Room {
             if i.is_ip_rel_memory_operand() { targets.insert(i.ip_rel_memory_address()); } // the address of a label, or data between the code
             table |= i.flow_control() == FlowControl::IndirectBranch && !(i.op0_kind() == OpKind::Memory && (i.is_ip_rel_memory_operand() || i.memory_base() == Register::None && i.memory_index() == Register::None)); // a jump through a fixed slot is a call at the end
         }
-        Room { at: ins.iter().map(|i| (i.ip(), (i.next_ip(), i.flow_control() == FlowControl::Next))).collect(), targets, calls, table }
+        Room { at: ins.iter().map(|i| (i.ip(), (i.next_ip(), i.flow_control() == FlowControl::Next))).collect(), targets, calls, table, constants: Default::default() }
     }
+    /// For code generated at run time, whose translation reads constants from the original (`constant`): a jump over them would be read as one.
+    pub fn loose(mut self, ins: &[Instruction]) -> Room { self.constants = ins.iter().filter(|i| constant(i).is_some()).map(|i| i.ip()).collect(); self }
     pub fn fits(&self, at: u64) -> bool {
         if self.calls.contains(&at) || self.targets.range(at + 1..at + 5).next().is_some() { return false }
-        let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; p = *next; if p >= at + 5 { return true } if self.table || !plain { return false } }
+        let mut p = at; loop { let Some((next, plain)) = self.at.get(&p) else { return false }; if self.constants.contains(&p) { return false } p = *next; if p >= at + 5 { return true } if self.table || !plain { return false } }
     }
 }
+/// Loads of constants that a translation of generated code reads from the original: with what, and how long the constant is.
+fn constant(i: &Instruction) -> Option<(Code, u64)> { match i.code() { Code::Mov_r64_imm64 => Some((Code::Mov_r64_rm64, 8)), Code::Mov_r32_imm32 => Some((Code::Mov_r32_rm32, 4)), Code::Mov_rm64_imm32 if i.op0_kind() == OpKind::Register => Some((Code::Movsxd_r64_rm32, 4)), _ => None } }
 /// Every place this code names as a target or an address: what `Room::with` wants to know about code outside the function.
 pub fn aims<'a>(ins: impl Iterator<Item = &'a Instruction>) -> Vec<u64> { let mut v = vec![]; for i in ins { let t = i.near_branch_target(); if t != 0 { v.push(t) } if i.is_ip_rel_memory_operand() { v.push(i.ip_rel_memory_address()) } } v }
 /// Would a jump at `at` overlap one that is there already?
@@ -326,7 +331,7 @@ impl Gen<'_> {
     /// (a `lea` of a label, a recursive call) into the middle of the translation.
     fn same(&mut self, i: &Instruction) -> E {
         // Constants in generated code may be replaced later (HotSpot keeps object addresses there): read them where they are.
-        if self.loose { let r = i.op0_register(); let n = i.next_ip(); let v = match i.code() { Code::Mov_r64_imm64 => Some((Code::Mov_r64_rm64, 8)), Code::Mov_r32_imm32 => Some((Code::Mov_r32_rm32, 4)), Code::Mov_rm64_imm32 if i.op0_kind() == OpKind::Register => Some((Code::Movsxd_r64_rm32, 4)), _ => None }; if let Some((c, b)) = v { let i = Instruction::with2(c, r, rip(n - b))?; return self.a.add_instruction(i) } }
+        if self.loose { let r = i.op0_register(); let n = i.next_ip(); if let Some((c, b)) = constant(i) { let i = Instruction::with2(c, r, rip(n - b))?; return self.a.add_instruction(i) } }
         let mut i = *i; i.set_ip(0); self.a.add_instruction(i)
     }
     /// Emit one instruction. It is encoded once on trial, so that a combination of operands that does not exist is found here, where the

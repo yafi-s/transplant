@@ -6,7 +6,7 @@ T=$(realpath "$1"); shift; S=$(cd "$(dirname "$0")/c/arrive" && pwd); D=$(mktemp
 grep -q avx512f /proc/cpuinfo && { echo "this CPU has AVX-512: nothing to see here"; exit 0; }
 grep -q GenuineIntel /proc/cpuinfo && other=amd || other=intel
 gcc -O2 -mavx512f -shared -fPIC -DC=3 -o liba.so "$S/lib.c" && gcc -O2 -mavx512f -shared -fPIC -DC=7 -o libb.so "$S/lib.c" || exit 2
-bad=0; for n in ${@:-approx_fault cold_part handler_moves_rip vfork_child code_changed dlclose_dlopen no_exec_memory}; do
+bad=0; for n in ${@:-approx_fault cold_part handler_moves_rip vfork_child code_changed constant_covered dlclose_dlopen no_exec_memory}; do
     gcc -O2 -mavx512f -o "$n" "$S/$n.c" -ldl || exit 2; unset TRANSPLANT_SOURCE; [ "$n" = approx_fault ] && export TRANSPLANT_SOURCE=$other
     # libraries at the same address in both runs, so that the outputs can be compared
     want=$(TRANSPLANT_SOFT=1 timeout 20 setarch -R "$T" run -- "./$n" 2> /dev/null; echo "exit $?"); got=$(timeout 20 setarch -R "$T" run -- "./$n" 2> err; echo "exit $?")
