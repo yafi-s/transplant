@@ -170,7 +170,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
 /// `loose`: the code was generated at run time, and its generator may still change constants in it.
 pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool) -> Result<Translation, IcedError> {
     // Which instructions need the model shows only when they are translated, but the analysis depends on it.
-    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose)?; if met == slow { return Ok(t) } slow = met }
+    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose)?; if let Some(t) = t { return Ok(t) } slow = met }
 }
 fn touches_memory(i: &Instruction) -> bool { thread_local! { static F: std::cell::RefCell<InstructionInfoFactory> = std::cell::RefCell::new(InstructionInfoFactory::new()) } F.with(|f| !f.borrow_mut().info(i).used_memory().is_empty()) }
 /// Instructions that need the model: always (`true`), or for some operand values.
@@ -189,7 +189,7 @@ impl Room {
 }
 /// Calls after which translated code can go on at once: there is a next instruction, and room for a jump at it.
 pub fn returns(ins: &[Instruction], room: &Room) -> Vec<usize> { (0..ins.len()).filter(|j| matches!(ins[*j].flow_control(), FlowControl::Call | FlowControl::IndirectCall) && ins.get(j + 1).is_some_and(|x| x.ip() == ins[*j].next_ip()) && room.fits(ins[*j].next_ip())).collect() }
-fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool) -> Result<(Translation, Set), IcedError> {
+fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool) -> Result<(Option<Translation>, Set), IcedError> {
     let mut recs: Vec<(CodeLabel, Vec<u8>)> = vec![]; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
     let mut used = 0u32; let mut fx = vec![Fx::default(); n];
     for (j, i) in ins.iter().enumerate() {
@@ -272,6 +272,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     }
     let tail = g.a.instructions().len(); g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.restore_free()?; g.lows(m)?; g.a.jmp(t)? }
     let data = g.a.instructions().len(); recs.append(&mut g.recs); for (mut l, b) in recs { g.a.set_label(&mut l)?; g.a.db(&b)? }
+    if met != *slow { return Ok((None, met)) } // the analysis was made for other assumptions
     let pool = (g.pool.base, g.pool.base + Pool::SIZE as u64); let mut raw = g.a.take_instructions(); let (mut starts, mut tail, mut data) = (starts, tail, data);
     for (a, b) in g.drop.iter().rev() { raw.drain(a..b); let n = b - a; for x in starts.iter_mut().map(|s| &mut s.0).chain([&mut tail, &mut data]) { if *x >= *b { *x -= n } } } if std::env::var_os("TRANSPLANT_SHOW").is_some_and(|x| x == "raw") { for i in &raw { eprintln!("    raw {} {i}", i.ip()) } } let o = opt::run(opt::Input { code: raw, starts: &starts, tail, data, depth: &depth, low: &low, pool })?;
     let r = iced_x86::BlockEncoder::encode(64, iced_x86::InstructionBlock::new(&o.code, at), BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; let end = at + r.code_buffer.len() as u64;
@@ -282,7 +283,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false } }); }
     if show() { let mut f = iced_x86::GasFormatter::new(); let mut t = String::new(); use iced_x86::Formatter; let mut j = 0; let mut seg = 0; eprintln!("--- {entry:#x} -> {at:#x}: free {:?} homes {:?} start {:#x}", out.free, out.homes, out.entry);
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
-    out.code = r.code_buffer; Ok((out, met))
+    out.code = r.code_buffer; Ok((Some(out), met))
 }
 /// Build the tables that translating needs. Takes several milliseconds the first time.
 pub fn warm() {

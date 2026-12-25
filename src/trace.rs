@@ -171,7 +171,8 @@ impl Tracer {
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at, &stops)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
-        let known = func.is_some(); let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::new(&ins);
+        let mut part = false; if let Some(all) = func.as_ref().filter(|f| f.len() > REACH) { let s = &self.spaces[&pid]; func = Some(near(all, at, |a| s.map.contains_key(&a))); part = true }
+        let known = func.is_some() && !part; let ins = match func.or_else(|| reach(&mut mem, at, &stops)) { Some(i) => i, None => { if self.verbose { eprintln!("transplant: cannot follow the code at {at:#x}") } return Ok(None) } }; if approx::source() != 0 { for i in ins.iter().filter(|i| approx::inexact(i.code())) { self.tell(i) } } let entry = if known { ins[0].ip() } else { at }; let (lo, hi) = (entry, ins.last().unwrap().next_ip()); let base = m.start; let loose = elf::module(&maps, at).is_none(); let room = xlate::Room::new(&ins);
         // Code goes within 2 GB of the module, so that direct calls and RIP-relative data still reach.
         let end = if m.name.is_empty() { m.end } else { maps.iter().filter(|x| x.name == m.name).map(|x| x.end).max().unwrap() }; let near = |r: &Region| r.base.abs_diff(base) < 1 << 30 && r.base.abs_diff(end) < 1 << 30 && r.used + (ins.len() as u64 * 200 + 4096) < REGION;
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
@@ -410,6 +411,14 @@ fn poke(pid: i32, a: u64, b: &[u8]) -> Result<()> { use std::os::unix::fs::FileE
 fn whole(m: &mut Remote, lo: u64, hi: u64, at: u64, stops: &BTreeMap<u64, (u8, u8)>) -> Option<Vec<iced_x86::Instruction>> {
     let mut b = vec![0u8; (hi - lo) as usize]; m.read(lo, &mut b).ok()?; unstop(stops, lo, &mut b); let mut ins = vec![]; let mut d = Decoder::with_ip(64, &b, lo, DecoderOptions::NONE); while d.can_decode() { let i = d.decode(); if i.is_invalid() { return None } ins.push(i) }
     let starts: std::collections::HashSet<u64> = ins.iter().map(|i| i.ip()).collect(); if !starts.contains(&at) || ins.iter().any(|i| i.near_branch_target() != 0 && (lo..hi).contains(&i.near_branch_target()) && !starts.contains(&i.near_branch_target())) { return None } Some(ins)
+}
+/// Of a huge function (numerical kernels have tens of thousands of instructions) only the part around `at` is translated: what is reached first
+/// from there, without what has been translated before. The rest follows when the program gets there.
+const REACH: usize = 3000;
+fn near(all: &[iced_x86::Instruction], at: u64, done: impl Fn(u64) -> bool) -> Vec<iced_x86::Instruction> {
+    use iced_x86::FlowControl::*; let find = |a: u64| all.binary_search_by_key(&a, |i| i.ip()).ok(); let mut seen = std::collections::BTreeSet::new(); let mut todo = std::collections::VecDeque::from([at]);
+    while let Some(mut a) = todo.pop_front() { while seen.len() < REACH { let Some(k) = find(a).filter(|k| !seen.contains(k) && (all[*k].ip() == at || !done(all[*k].ip()))) else { break }; seen.insert(k); let i = &all[k]; match i.flow_control() { ConditionalBranch => { todo.push_back(i.near_branch_target()); a = i.next_ip() } UnconditionalBranch => a = i.near_branch_target(), Return | IndirectBranch | Exception => break, _ => a = i.next_ip() } } }
+    seen.into_iter().map(|k| all[k]).collect()
 }
 /// Every instruction reachable from `at` through direct jumps, up to a limit.
 fn reach(m: &mut Remote, at: u64, stops: &BTreeMap<u64, (u8, u8)>) -> Option<Vec<iced_x86::Instruction>> {
