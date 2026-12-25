@@ -21,19 +21,19 @@ jobs:
         run: |
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
           sudo bash tests/vendor.sh target/x86_64-unknown-linux-musl/release/transplant $VENDOR
-  # Do the tests fail with the tool of older commits (`here`: this one)? Machines with AVX-512 cannot tell; they run the programs without the tool.
+  # Do the tests fail with the tool of older commits (`here`: this one)? Machines with AVX-512 cannot tell; two of them run the programs without the tool.
   # The first machine also tries the deliberate bugs named in `mutant`. This job does not fail.
   older:
     if: ${{ inputs.commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
     env: { COMMITS: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}', MUTANT: '${{ inputs.mutant }}' }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: |
-          grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; if grep -q avx512f /proc/cpuinfo; then [ -n "$TESTS" ] && bash tests/arrive.sh /bin/true $TESTS || true; exit 0; fi
+          grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; if grep -q avx512f /proc/cpuinfo; then [ -n "$TESTS" ] && [ ${{ matrix.n }} -le 2 ] && bash tests/arrive.sh /bin/true $TESTS || true; exit 0; fi
           if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
           for c in $COMMITS; do [ $c = here ] && c=$GITHUB_SHA; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
             [ -n "$TESTS" ] && bash tests/arrive.sh $B $TESTS || true; [ -n "$VENDOR" ] && sudo bash tests/vendor.sh $B $VENDOR || true; done
@@ -50,7 +50,7 @@ jobs:
   freeze:
     needs: criu
     runs-on: ubuntu-24.04
-    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -64,7 +64,7 @@ jobs:
     needs: freeze
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } } # about one machine in six has no AVX-512
     env: { FROZEN: '${{ inputs.frozen }}' }
     steps:
       - uses: actions/checkout@v4

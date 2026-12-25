@@ -40,23 +40,31 @@ M = [
  ("original address kept on copied instructions", X, "let mut i = *i; i.set_ip(0); self.a.add_instruction(i)", "self.a.add_instruction(*i)", 1),
  ("guard compares its scratch register with itself", O, "if i.code() == Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256 && i.op2_kind()", "if false && i.op2_kind()", 1),
  ("side entry: guard reads registers that were saved before", X, "if n == t || saved.contains(&n) {", "if n == t && own.is_none() {", 1),
- ("guard compares only 128 bits", X, "Code::VEX_Vpmovmskb_r32_ymm, Register::EAX, y(t)))?; self.a.cmp(eax, -1)?", "Code::VEX_Vpmovmskb_r32_xmm, Register::EAX, x(t)))?; self.a.cmp(eax, 0xffff)?", 1),
- ("guard does not restore the flags", X, "self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))", "self.a.lea(rsp, rsp + 136)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))", 1),
+ ("guard compares only 128 bits", X, "Code::VEX_Vpmovmskb_r32_ymm, Register::ECX, y(t)))?; self.i(Instruction::with1(Code::Not_rm32, Register::ECX))?;", "Code::VEX_Vpmovmskb_r32_xmm, Register::ECX, x(t)))?; self.i(Instruction::with1(Code::Not_rm16, Register::CX))?;", 1),
+ ("guard changes the flags", X, "self.i(Instruction::with1(Code::Not_rm32, Register::ECX))?; self.a.jrcxz(ok)?", "self.i(Instruction::with2(Code::Xor_rm32_imm8, Register::ECX, -1i32))?; self.a.jrcxz(ok)?", 1),
+ ("guard: rcx not brought back", X, "self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RCX, gs(GPR)))\n    }", "Ok(())\n    }", 1),
  ("resume after a rewind skips the way out", X, "match leave.get(&j) { Some(l) => find(l), None =>", "match leave.get(&j) { Some(_) if false => 0, _ =>", 1),
  ("resume after a rewind repeats the instruction", X, "marks.get(j + 1).map_or(end, |m| find(&m.1))", "find(&marks[j].1)", 1),
  ("rewind: flags not recovered", X, "if self.flags { c.rflags", "if false { c.rflags", 1),
  ("rewind: general registers not recovered", X, "for (n, g) in self.gpr.iter().enumerate() { c.gpr", "for (n, g) in self.gpr.iter().enumerate().skip(9) { c.gpr", 1),
  ("rewind: borrowed vector registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.free.iter() {", 1),
  ("rewind: scratch registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.vec.iter() {", 1),
- ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("fn restore_flags(&mut self) -> E { self.a.lea(rsp, rsp - 128)?;", "fn restore_flags(&mut self) -> E {")),
- ("red zone overwritten when flags are saved", X, "self.log.1 = true; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.log.1 = true; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
- ("red zone overwritten by the guard", X, "Register::RAX))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;\n", "Register::RAX))?; self.a.pushfq()?;\n", 1, ("self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))", "self.a.popfq()?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))")),
+ ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;", "self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?;")),
+ ("red zone overwritten when flags are saved", X, "self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
+ # generated code is compared with a copy
+ ("comparison: red zone overwritten", X, "self.a.lea(rsp, rsp - 128)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 128)?;", "self.a.lea(rsp, rsp + 0)?; self.a.call(same)?; self.a.set_label(&mut l)?; self.a.lea(rsp, rsp + 0)?;", 1, ("self.a.lea(rsp, rsp + 136)?; self.a.set_label(stale)?", "self.a.lea(rsp, rsp + 8)?; self.a.set_label(stale)?")),
+ ("comparison: changes the flags", X, "self.i(Instruction::with1(Not_rm32, Register::ECX))?; self.a.jrcxz(fine)?;", "self.i(Instruction::with2(Xor_rm32_imm8, Register::ECX, -1i32))?; self.a.jrcxz(fine)?;", 1),
+ ("comparison: rcx not brought back", X, "self.a.set_label(&mut fine)?; self.i(Instruction::with2(Mov_r64_rm64, c, gs(GPR)))?;", "self.a.set_label(&mut fine)?;", 1),
+ ("comparison: rcx not brought back where the code has changed", X, "gs(BUF), c))?; self.i(Instruction::with2(Mov_r64_rm64, c, gs(GPR)))?;", "gs(BUF), c))?;", 1),
+ ("comparison: leaves out what is behind a branch", X, "todo.extend(&next[j].0)", "todo.extend(next[j].0.first())", 1),
+ ("comparison: the wrong part after a call", X, "same[checks.1[&(j + 1)]]", "same[checks.1[&ei]]", 1),
+ ("room: constants that are read where they are", X, "if self.constants.contains(&p) { return false }", "", 1),
  ("half of the result written before the operand is loaded", X, "if !wide { return Ok(t) }", "if true { return Ok(t) }", 1),
  ("borrowed general registers not given back", X, "for (s, r) in std::mem::take(&mut self.gp).into_iter().enumerate() {", "for (s, r) in std::mem::take(&mut self.gp).into_iter().enumerate().skip(1) {", 1),
- ("borrowed vector registers not given back", O, "if !vec.is_empty() { for r in &vec { out.push(fill(*r)) } }", "if !vec.is_empty() { for r in &vec[1..] { out.push(fill(*r)) } }", 1),
+ ("borrowed vector registers not given back", O, "for r in &back { out.push(fill(*r)) }", "for r in back.iter().skip(1) { out.push(fill(*r)) }", 1),
  ("scratch registers not restored before a software instruction", X, "or_default() += 1; g.restore_free()?; if dispatch", "or_default() += 1; if dispatch", 1),
  ("registers in use not saved after a software instruction", X, "else { g.same(i)? } g.save_free()?; g.mark(mark::LOAD)?;", "else { g.same(i)? } g.mark(mark::LOAD)?;", 1),
- ("landing: registers in use not saved", X, ".unwrap().1)? } g.save_free()?;", ".unwrap().1)? }", 1),
+ ("landing: registers in use not saved", X, ".unwrap().1))? } g.save_free()?;", ".unwrap().1))? }", 1),
  ("landing: homes not loaded", X, "else { g.guard(lv, None)? } g.mark(mark::LOAD)? } }", "else { g.guard(lv, None)? } } }", 1),
  ("landing: leads to the call instead of behind it", X, "out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect();", "out.returns = landing.iter().map(|(a, _)| (*a, out.entry)).collect();", 1),
  ("call made by the translation: its return address is on the stack", X, "g.a.jmp(i.ip())?; if back_in", "g.same(i)?; if back_in", 1),
@@ -105,7 +113,7 @@ M = [
  ("fewer registers saved than used", O, "let mut free: Vec<usize> = temps[..most].to_vec();", "let mut free: Vec<usize> = temps[..most.saturating_sub(1)].to_vec();", 1),
  ("registers with homes not saved", O, "free.extend(homes.iter().map(|h| h.reg as usize));", "free.extend(homes.iter().skip(1).map(|h| h.reg as usize));", 1),
  ("borrowed register saved in the wrong place", O, "if k == 1 && !vec.is_empty() { for r in &vec { out.push(spill(*r)) } }", "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * (*r as i64 ^ 1), *r as usize)) } }", 1),
- ("borrowed registers not noted for the rewind", O, "segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone() })", "segments.push(Segment { first: out.len(), ins, clean: false, vec: vec![] })", 1),
+ ("borrowed registers not noted for the rewind", O, "segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone(), held: h8 })", "segments.push(Segment { first: out.len(), ins, clean: false, vec: vec![], held: h8 })", 1),
  ("lowering that goes outside does not return borrowed registers", O, "for r in free.iter().chain(if m == mark::OUT { &vec[..] } else { &[] })", "for r in free.iter()", 1),
  ("outside begins before the registers are restored", O, "out.push(fill(*r)) } turn(&out, &mut segments, true); clean = true }", "out.push(fill(*r)) } let n = out.len() - 1; turn(&out, &mut segments, true); if let Some(s) = segments.last_mut().filter(|_| real) { s.first = n } clean = true }", 1),
  ("outside noted as inside", O, "turn(&out, &mut segments, true); clean = true }", "clean = true }", 1),
@@ -139,8 +147,8 @@ M = [
  ("approx: scalar loads sixteen bytes", A, "(true, Some(m)) => Instruction::with2(VEX_Vbroadcastss_xmm_m32, src, m)", "(true, Some(m)) => Instruction::with2(VEX_Vmovdqu_xmm_xmmm128, src, m)", 1),
  ("approx: borrowed registers not returned for the model", A, "self.asked = true; self.unborrow()?;", "self.asked = true;", 1),
  # the second version of a function, and what is known about bytes in it
- ("second version entered with upper halves in use", X, "if let Some(q) = quick { g.unless_zero(q.other.entry)? }", "", 1),
- ("second version entered after a call with upper halves in use", X, "if let Some(q) = quick { g.unless_zero(q.other.returns.iter().find(|r| r.0 == i.next_ip()).unwrap().1)? }", "", 1),
+ ("second version entered with upper halves in use", X, "if let Some(q) = &quick { g.unless_zero(other(entry, q.other.entry))? }", "", 1),
+ ("second version entered after a call with upper halves in use", X, "if let Some(q) = &quick { g.unless_zero(other(i.next_ip(), q.other.returns.iter().find(|r| r.0 == i.next_ip()).unwrap().1))? }", "", 1),
  ("second version: only half of the registers looked at", X, "a, gs(V + 8)))?;", "a, gs(V)))?;", 1),
  ("second version: rax lost on the way in", X, "self.i(Instruction::with2(Code::Mov_r64_rm64, a, gs(GPR)))?; self.a.jrcxz(ok)?;", "self.a.jrcxz(ok)?;", 1),
  ("second version: stale slots taken for zeros", X, "if few >> n & 1 != 0 { self.st(gs(half(n, 1)), t)? }", "let _ = n;", 1, ("self.zero_slots(few)?", "")),
@@ -167,12 +175,39 @@ M = [
  ("begin: bytes that should be 1 left alone", X, "if self.ones >> n & 1 != 0 { *x = 1 }", "", 1),
  ("begin: bytes that should be 0 left alone", X, "if self.zeros >> n & 1 != 0 { *x = 0 }", "let _ = &x;", 1),
  ("begin: said to be known where it depends on the way", X, "if self.clean || self.vague { return None }", "if self.clean { return None }", 1),
- ("begin: borrowed registers taken back before they are borrowed", X, "Some(Back { vec: vec![], gpr: vec![], flags: false, mx: false, ..self.clone() })", "Some(self.clone())", 1),
+ ("begin: borrowed registers taken back before they are borrowed", X, "Some(Back { vec: self.held.clone(), gpr: vec![], flags: false, mx: false, ..self.clone() })", "Some(self.clone())", 1),
+ # registers that stay borrowed over several instructions
+ ("held: forgotten where an instruction begins", X, "Some(Back { vec: self.held.clone(),", "Some(Back { vec: vec![],", 1),
+ ("held: forgotten in the record", O, "vec: v8.clone(), held: h8 }", "vec: v8.clone(), held: { let _ = &h8; vec![] } }", 1),
+ ("held: forgotten when an instruction faults", O, "held.iter().chain(&vec).map(|r| *r as u8).collect(); let mut clean", "vec.iter().map(|r| *r as u8).collect(); let mut clean", 1),
+ ("held: given back one instruction too late", O, "for r in &back { out.push(fill(*r)) }", "for r in &std::mem::replace(&mut late, back) { out.push(fill(*r)) }", 1, ("let mut segments: Vec<Segment> = vec![];\n    for (p, Piece", "let mut segments: Vec<Segment> = vec![]; let mut late: Vec<usize> = vec![];\n    for (p, Piece")),
+ ("held: across a place where code is entered", O, "if met[q] || shut[q] || touch[q]", "if shut[q] || touch[q]", 1),
+ ("held: across a way out", O, "if met[q] || shut[q] || touch[q]", "if met[q] || touch[q]", 1),
+ ("held: over an instruction that uses the register", O, "if met[q] || shut[q] || touch[q] >> r & 1 != 0 {", "if met[q] || shut[q] {", 1),
+ ("held: lent out a second time", O, "real >> r & 1 == 0 && !regs.contains(r)", "real >> r & 1 == 0", 1),
+ # flags that are not put back because they are written again
+ ("flags: thought dead although an instruction reads them", X, "i.rflags_read() & all != 0 || i.flow_control()", "i.flow_control()", 1),
+ ("flags: thought dead behind a way out", X, "|| i.flow_control() != FlowControl::Next", "", 1),
+ ("flags: thought dead although a memory access may fault", X, "|| i.mnemonic() != Lea && touches_memory(i)", "", 1),
+ ("flags: thought dead in front of an instruction for the model", X, "if slow.contains_key(&k) || i.ip() != at", "if i.ip() != at", 1),
  ("dress: registers not filled", X, "c.z[h.reg as usize][..32].copy_from_slice(&old[n][32 * k..][..32]) } }", "let _ = (&old, n, k); } }", 1),
+ # flags brought back with sahf, and compress by a table
+ ("sahf: the overflow flag is lost", X, "self.i(Instruction::with2(Add_r8_rm8, al, al))?;", "", 1),
+ ("sahf: rax not brought back", X, "return self.i(Instruction::with2(Mov_r64_rm64, Register::RAX, keep));", "return Ok(());", 1),
+ ("sahf: flags as the lowering has left them", X, "self.i(Ok(Instruction::with(Sahf)))?; return", "return", 1),
+ ("sahf: rax borrowed without a note for the rewind", X, "self.gp.push(Register::RAX); self.log.0.push(0);", "self.gp.push(Register::RAX);", 1),
+ ("compress: wrong order for one mask", B, "= at as u8 } table.resize(", "= at as u8 } table[5 * 8 + 1] ^= 1; table.resize(", 1),
+ ("compress: wrong count for one mask", B, "= at as u8 } table.resize(", "= at as u8 } table[entries * 8 + 5] += 1; table.resize(", 1),
+ ("compress: one dword too many stored", B, "let from = |index: Register, back: i64| MemoryOperand", "self.i(Instruction::with2(Add_rm64_imm8, lo, 1i32))?; let from = |index: Register, back: i64| MemoryOperand", 1),
+ ("compress: the ends of the operand not probed first", B, "let mut p = Instruction::with2(Or_rm8_imm8, at(probe), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))?", "let _ = at(probe);", 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
  "(unmodified)": "this is the translator as it is",
+ "(unmodified, every state put back)": "and so is this",
+ "sahf: rax borrowed without a note for the rewind": "until the flags are brought back rax still holds the program's own value, and after that nothing can fault",
+ "compress: the ends of the operand not probed first": "a store that faults may leave its first elements in memory: the model, which repeats it after the fault, and the way without rcx do so too. The test does not compare memory there",
+ "sahf: rax not brought back": "rax is borrowed there, and all seven lowerings that bring the flags back are done with their own registers by then; the program's value comes from the area afterwards",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
@@ -195,8 +230,11 @@ def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
     # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
-    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
-        if not any(q in name for q in part.split("|")) and name != "(unmodified)" or at % n != k: continue
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M + [("(unmodified, every state put back)", X, "use area::*;\n", "use area::*;\n", 1)]):
+        if not any(q in name for q in part.split("|")) and not name.startswith("(unmodified") or at % n != k: continue
+        # What only a signal handler gets to see shows only in programs that are walked through.
+        # Put back at every place, a validity byte is never out of date, so what `begin` does about that needs places in between.
+        now = dict(env, SEQ_STEP="1") if name.startswith("begin:") else dict(env, SEQ_STEP="2") if name.startswith(("(unmodified,", "dress:")) else env
         shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A, B)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break
@@ -204,11 +242,14 @@ def main():
         else:
             open(p, "w").write(t); r = subprocess.run(["nice", "-n", "15", "cargo", "build", "--release", "-j3", "--target", "x86_64-unknown-linux-musl", "--bin", "seqtest"], cwd=src, env=env, capture_output=True, text=True)
             if r.returncode: print(f"NOBUILD {name}: " + "".join(re.findall(r"^error.*\n(?:.*\n){4}", r.stderr, re.M)[:1])); continue
-            t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=env, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
+            t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=now, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
+            # A function that the changed translator refuses is not tested. That happens to one program in a hundred without any change.
+            q = re.search(r"(\d+) programs with a function the translator refuses", r.stdout); refused = int(q[1]) if q else 0; tried = f"  {{{refused} of {most} programs refused}}"
+            if not m and not r.returncode and refused * 40 > int(most): print(f"REFUSES {name}{tried}", flush=True); alive += 1; continue
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
-            elif not r.returncode and name != "(unmodified)" and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]", flush=True)
-            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
-            else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
+            elif not r.returncode and not name.startswith("(unmodified") and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]{tried}", flush=True)
+            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]{tried}", flush=True)
+            else: alive += 1; print(f"SURVIVED {name} after {most} programs{tried}", flush=True)
     print(f"{alive} survived")
 main()

@@ -18,9 +18,9 @@ for n in ${@:-barrier_powl endbr_rsqrt killed_children thread_local late_library
     killed_children) build; got=$(TRANSPLANT_SOURCE=$other timeout 100 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$got" = "done
 exit 0" ] && say $n ok || say $n "$(echo $got)" ;;
     thread_local) build; if same $other 1; then set -- $(traps); [ "${2:-0}" -lt 100 ] && say $n ok || say $n "$2 faults for 2000 instructions"; fi ;;
-    late_library) build; gcc -O2 -shared -fPIC -o libr.so "$S/libr.c" || exit 2; got=$(TRANSPLANT_SOURCE=$other timeout 60 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$got" = "0 of 1000 differ
+    late_library) build; gcc -O2 -shared -fPIC -o libr.so "$S/libr.c" || exit 2; why=ok; for by in "" /lib64/ld-linux-x86-64.so.2; do got=$(TRANSPLANT_SOURCE=$other timeout 60 "$T" run -- $by ./$n 2> err; echo "exit $?"); [ "$got" = "0 of 1000 differ
 0 of 1000 differ
-exit 0" ] && say $n ok || say $n "$(echo $got)" ;;
+exit 0" ] || { why="${by:+started by the dynamic linker: }$(echo $got)"; break; }; done; say $n "$why" ;;
     torn) [ $has512 ] && { echo "skip  $n"; continue; }; build; got=$(timeout 100 "$T" run -- ./$n 2> err); [ "$got" = "whole, both seen" ] && say $n ok || say $n "$got" ;;
     path_with_space) [ $has512 ] && { echo "skip  $n"; continue; }; n=model; build; TRANSPLANT_STATS=1 timeout 60 "my tools/transplant" run -- ./model > /dev/null 2> err; set -- $(traps); [ "${1:-9999}" -lt 300 ] && say path_with_space ok || say path_with_space "${1:-no} traps for 3000 instructions" ;;
     jit_counted | cache_without_model | cache_of_older_snapshot | zombie_child | idle_thread_enters) [ $criu ] || { echo "skip  $n"; continue; }; t=$n; n=asleep; build; gcc -O2 -shared -fPIC -o libr.so "$S/libr.c" || exit 2; export TRANSPLANT_SOURCE=$other; rm -rf s1 s2; case $t in
