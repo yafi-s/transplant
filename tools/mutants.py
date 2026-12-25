@@ -61,7 +61,7 @@ M = [
  ("model: masks not written back", S, "for n in 0..8 { w(K + 8 * n as i64, c.k[n]) }", "", 1),
  ("model: flags not written back", S, " w(S_FLAGS, c.rflags);", "", 1),
  ("model: validity ignored for zmm0-15", S, "if b[V as usize + n] != 0 { c.z[n][32..].copy_from_slice(&b[UP as usize + 32 * n..][..32]) } else { c.z[n][32..].fill(0) }", "c.z[n][32..].copy_from_slice(&b[UP as usize + 32 * n..][..32]);", 1),
- ("model: rax not taken from its slot", S, '"mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]",', '"mov gs:[{REC}], rax",', 1),
+ ("model: rax not taken from its slot", S, '"mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]",', '"mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]; mov rax, gs:[{REC}]",', 1),
  # the second pass, opt.rs
  ("home not stored when leaving", O, "for h in homes.iter().filter(|h| h.written) { out.push(st(h.slot, h.reg as usize)) }", "for h in homes.iter().filter(|h| h.written).skip(1) { out.push(st(h.slot, h.reg as usize)) }", 1),
  ("home not loaded when entering", O, "{ for h in &homes { out.push(ld(h.reg as usize, h.slot)) }", "{ for h in homes.iter().skip(1) { out.push(ld(h.reg as usize, h.slot)) }", 1),
@@ -77,7 +77,7 @@ M = [
  ("destination written between result and copy", O, "if u.w >> d & 1 != 0 || (u.r >> d & 1 != 0 && !begins) {", "if u.r >> d & 1 != 0 && !begins {", 1),
  ("result still wanted after the copy", O, "if wanted(f, &ops[k + 1..], v) { k += 1; continue }\n", "\n", 1),
  ("scratch registers share a number while both are needed", O, "if over == Some(*v) || !wanted(f, &ops[l + 1..], *v) {", "if over == Some(*v) || !wanted(f, &ops[(l + 2).min(ops.len())..], *v) {", 1),
- ("gather: destination and index share a number", O, "if spread { after.push(*k) } else { idle[*k] = true }", "idle[*k] = true", 1),
+ ("gather: destination and index share a number", O, "if spread { after.push(*k) } else { idle[*k] = true }", "if false { after.push(*k) } else { idle[*k] = true }", 1),
  ("fewer registers saved than used", O, "let mut free: Vec<usize> = temps[..most].to_vec();", "let mut free: Vec<usize> = temps[..most.saturating_sub(1)].to_vec();", 1),
  ("registers with homes not saved", O, "free.extend(homes.iter().map(|h| h.reg as usize));", "free.extend(homes.iter().skip(1).map(|h| h.reg as usize));", 1),
  ("borrowed register saved in the wrong place", O, "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * *r as i64, *r)) } }", "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * (*r as i64 ^ 1), *r)) } }", 1),
@@ -94,6 +94,15 @@ M = [
  ("constants taken for memory that never faults, and everything else too", O, "if i.segment_prefix() == Register::GS { return false } !(", "return false; #[allow(unreachable_code)] !(", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),
 ]
+# These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
+HARMLESS = {
+ "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
+ "destination written between result and copy": "no lowering writes the destination twice",
+ "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
+ "registers in use not saved after a software instruction": "their own values are still in the area from before it",
+ "inside noted as outside": "nothing behind LOAD in the same piece accesses the program's memory",
+ "model: MXCSR not restored": "differs in the sticky exception flags only, which are not modelled",
+}
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
@@ -109,6 +118,7 @@ def main():
             t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=env, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
+            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
             else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
     print(f"{alive} survived")
 main()
