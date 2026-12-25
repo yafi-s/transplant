@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Write tests/MUTANTS.md from the logs of one or more runs of the workflow `mutants`.
-usage: mutants_table.py COMMIT RUN=DIRECTORY...     (a directory holds the logs of the jobs of a run; where two runs tried the same bug, the later one counts)"""
+usage: mutants_table.py RUN@COMMIT=DIRECTORY...     (a directory holds the logs of the jobs of a run; where two runs tried the same bug, the later one counts)"""
 import glob, re, sys
 src = open("tools/mutants.py", encoding="utf-8").read(); g = {}; exec(src.split("def main")[0], g)
-sha, runs = sys.argv[1], [a.split("=", 1) for a in sys.argv[2:]]; found = {}; control = {}
+runs = [a.split("=", 1) for a in sys.argv[1:]]; at = dict(a.split("@") for a, _ in runs); runs = [(a.split("@")[0], d) for a, d in runs]
+# What is known about those that got through, until a later run has caught them.
+WHY = {"comparison: red zone overwritten": "a gap in the test: it entered generated code only where a call arrives or returns, and there the red zone holds nothing. The supervisor also enters it at the instruction that trapped, in the middle of a function. `within` in seqtest does that now; not run yet",
+       "begin: said to be known where it depends on the way": "shows only where the state is put back, which few of the programs did. It is now run with SEQ_STEP=2; not run yet"}
+found = {}; control = {}
 names = [m[0] for m in g["M"]]
 for run, where in runs:
     for f in glob.glob(where + "/*"):
@@ -20,12 +24,12 @@ rows = [(m[0], m[1].split("/")[-1]) + found.get(m[0], ("not run", "", "")) for m
 caught = [r for r in rows if r[2].isdigit()]; none, rec, open_ = of("equal"), of("record"), [r for r in rows if not r[2].isdigit() and r[2] not in ("equal", "record", "not run")]; todo = of("not run")
 link = lambda r: f"[{r}](https://github.com/yafi-s/transplant/actions/runs/{r})"; first = lambda s: re.sub(r"\s+", " ", ":".join(s.split(":")[:2]) if s.startswith("walk") else s.split(":")[0])
 o = ["# Deliberate bugs", "", "Each line is one bug put into the translator by `tools/mutants.py`, and how many random programs `seqtest` ran until it noticed (at most 100,000).",
-     f"Commit {sha}, {'runs' if len(runs) > 1 else 'run'} {', '.join(link(r) for r, _ in runs)}. The kind says where the difference showed first.", "",
-     f"{len(rows)} bugs: {len(caught)} caught by random programs, {len(rec)} only by a recorded program, {len(none)} without an effect that a program can see, {len(open_)} unexplained" + (f", **{len(todo)} not run yet**." if todo else "."),
+     f"{', '.join(f'Run {link(r)} of commit {at[r]}' for r, _ in runs)}. The kind says where the difference showed first.", "",
+     f"{len(rows)} bugs: {len(caught)} caught by random programs, {len(rec)} only by a recorded program, {len(none)} without an effect that a program can see, {len(open_)} survived" + (f", **{len(todo)} not run yet**." if todo else "."),
      "The translator as it is passed the same programs." if control and set(control.values()) == {"equal"} else "**The translator as it is did not pass, or was not tried.**", "",
      "| Bug | File | Programs | Seen as |", "| --- | --- | ---: | --- |"] + [f"| {n} | {f} | {int(c):,} | {first(s)} |" for n, f, c, s, _ in sorted(caught, key=lambda r: int(r[2]))]
 if none: o += ["", "## Changes that cannot be seen", "", "They alter the text of the translator but nothing a program can observe, as far as reading the code and counting the cases shows.", "", "| Change | File | Why |", "| --- | --- | --- |"] + [f"| {r[0]} | {r[1]} | {g['HARMLESS'][r[0]]} |" for r in none]
 if rec: o += ["", "## Only seen by a recorded program", "", "100,000 random programs did not notice these, but `tests/seq.txt` holds a program that does. Most of those come from runs of a million.", "", "| Bug | File |", "| --- | --- |"] + [f"| {r[0]} | {r[1]} |" for r in rec]
-for title, v in (("Unexplained", open_), ("Not run yet", todo)):
-    if v: o += ["", "## " + title, ""] + [f"- {r[0]} ({r[1]})" + (f": {r[2]}" if v is open_ else "") for r in v]
+for title, v in (("Survived", open_), ("Not run yet", todo)):
+    if v: o += ["", "## " + title, ""] + [f"- {r[0]} ({r[1]})" + (f": {WHY.get(r[0], r[2])}" if v is open_ else "") for r in v]
 open("tests/MUTANTS.md", "w", encoding="utf-8", newline="\n").write("\n".join(o) + "\n"); print(o[5]); print(o[6]); print([(r[0], r[2]) for r in open_])
