@@ -1,15 +1,29 @@
 {
- "note": "registered run, step vendor",
+ "note": "registered run, step soft",
  "tool": "18f6a0c63a13b1a51c386769293409568a2e7782",
  "reuse_run": "51795011144",
- "window": 15,
- "minutes": 60,
- "methods": "criu,transplant",
+ "window": 30,
+ "minutes": 150,
+ "methods": "transplant+soft",
  "fresh": false,
- "programs": [
-  "torch_tf",
-  "in_handler"
- ],
- "every_machine": true,
- "control_methods": "criu,transplant"
+ "only": [
+  "snap-1/llama/0",
+  "snap-1/llama_avx512/0",
+  "snap-1/np_sort/0",
+  "snap-4/openssl/0",
+  "snap-4/torch_conv/0",
+  "snap-4/torch_tf/0",
+  "snap-6/openssl/0",
+  "snap-6/torch_conv/0",
+  "snap-6/x264/0",
+  "snap-7/x264/0",
+  "snap-7/x265/0",
+  "snap-8/np_blas_mt/0",
+  "snap-8/x265/0",
+  "snap-9/llama/0",
+  "snap-9/np_blas_mt/0",
+  "snap-9/np_sort/0",
+  "snap-10/llama_avx512/0",
+  "snap-11/torch_tf/0"
+ ]
 }
