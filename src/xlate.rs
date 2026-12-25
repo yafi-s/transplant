@@ -107,11 +107,12 @@ pub struct Back { pub end: u64, pub ip: u64, pub vec: Vec<u8>, pub gpr: Vec<u8>,
     pub flags: bool, /// and so is its MXCSR
     pub mx: bool, /// at its beginning, validity bytes that are out of date because they are about to be written again, and what they should say
     pub ones: u32, pub zeros: u32, /// but for some it depends on the way the program has come
-    pub vague: bool }
+    pub vague: bool, /// registers of the program that are borrowed already when it begins
+    pub held: Vec<u8> }
 impl Back {
     /// Complete the state of a thread that stopped inside this stretch. On entry `c` holds the thread's real registers and the upper
     /// halves and masks from `area::unpack`; afterwards it holds the state before the original instruction.
-    /// This is for a thread that a memory access has stopped. For one that stands at the beginning, before anything has been borrowed, see `begin`.
+    /// This is for a thread that a memory access has stopped. For one that stands at the beginning, before it has borrowed anything, see `begin`.
     pub fn recover(&self, c: &mut Cpu, b: &[u8; USED]) {
         for h in self.homes.iter() { let v: [u8; 32] = c.z[h.reg as usize][..32].try_into().unwrap(); let (n, k) = h.place(); if k == 0 || b[V as usize + n] != 0 { c.z[n][32 * k..][..32].copy_from_slice(&v) } }
         for v in self.free.iter().chain(&self.vec) { c.z[*v as usize][..32].copy_from_slice(&b[SPILL as usize + 32 * *v as usize..][..32]) }
@@ -122,7 +123,7 @@ impl Back {
     }
     /// How to complete the state of a thread that has not begun with this instruction yet; the validity bytes come first. `None` if that cannot be known.
     pub fn begin(&self, v: &mut [u8; 32]) -> Option<Back> {
-        if self.clean || self.vague { return None } for (n, x) in v.iter_mut().enumerate() { if self.ones >> n & 1 != 0 { *x = 1 } if self.zeros >> n & 1 != 0 { *x = 0 } } Some(Back { vec: vec![], gpr: vec![], flags: false, mx: false, ..self.clone() })
+        if self.clean || self.vague { return None } for (n, x) in v.iter_mut().enumerate() { if self.ones >> n & 1 != 0 { *x = 1 } if self.zeros >> n & 1 != 0 { *x = 0 } } Some(Back { vec: self.held.clone(), gpr: vec![], flags: false, mx: false, ..self.clone() })
     }
     /// The opposite, for a thread that is about to continue here: `c` is the program's state, already written to the area by `area::pack`.
     /// Puts into the registers what the code expects to find in them.
@@ -356,7 +357,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     // A label's number is what the assembler gave the instruction it stands on as its address.
     let namer = std::cell::RefCell::new(CodeAssembler::new(64)?); let find = |l: &CodeLabel| { let mut a = namer.borrow_mut(); a.jmp(*l).unwrap(); labels[&a.instructions().last().unwrap().near_branch_target()] }; for (ip, l) in &marks { out.map.insert(*ip, find(l)); } out.entry = find(&start); out.returns = landing.iter().map(|(a, l)| (*a, find(l))).collect(); if loose { out.copies = copies.iter().map(|(l, a, n)| (*a, *n, find(l))).collect(); out.sites = sites.iter().map(|(l, a)| (find(l), *a)).collect(); out.stale = vec![find(&changed)]; } out.free = o.free; out.homes = std::sync::Arc::new(o.homes); let freev: Vec<u8> = out.free.iter().map(|r| *r as u8).collect(); let none = std::sync::Arc::new(vec![]);
     for (k, g) in o.segments.iter().enumerate() { let j = g.ins; let from = place(g.first); let to = o.segments.get(k + 1).map_or(end, |x| place(x.first)); if from == to { continue } let next = match leave.get(&j) { Some(l) => find(l), None => marks.get(j + 1).map_or(end, |m| find(&m.1)) }; let b = &borrowed[j];
-        out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false, ones: stale[j].0, zeros: stale[j].1, vague: stale[j].2 } }); }
+        out.back.insert(from, if g.clean { Back { end: to, ip: ins[j].ip(), next, exact: exact[j], clean: true, homes: none.clone(), ..Default::default() } } else { Back { end: to, ip: ins[j].ip(), held: g.held.clone(), vec: g.vec.clone(), gpr: b.0.clone(), flags: b.1, mx: b.2, free: freev.clone(), next, exact: exact[j], homes: out.homes.clone(), clean: false, ones: stale[j].0, zeros: stale[j].1, vague: stale[j].2 } }); }
     if show() { let mut f = iced_x86::GasFormatter::new(); let mut t = String::new(); use iced_x86::Formatter; let mut j = 0; let mut seg = 0; eprintln!("--- {entry:#x} -> {at:#x}: free {:?} homes {:?} start {:#x}", out.free, out.homes, out.entry);
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
     out.code = r.code_buffer; Ok((Some(out), met))

@@ -7,6 +7,7 @@ pub mod interp;
 pub mod opt;
 pub mod soft;
 pub mod state;
+pub mod redispatch;
 pub mod trace;
 pub mod xlate;
 
