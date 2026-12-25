@@ -311,7 +311,8 @@ impl Run<'_> {
             }
             if self.t.steps[self.cur].c.rip != ip { return Verdict::Bad("test", format!("lost step at {ip:x}")) } if ip == END { return if matches!(self.t.stop, Stop::End) { Verdict::Good } else { Verdict::Bad("control", "ended without the expected fault".into()) } }
             let (n, k) = p.at(ip).unwrap(); let f = &p.f[n]; let x = &f.ins[k]; let last = self.cur + 1 == self.t.steps.len(); let mut to = None; let was = c.clone();
-            if let Some(a) = xlate::covering(&self.jumps, ip).first() { return Verdict::Bad("covered", format!("the program arrives at {ip:x} (step {}), which the jump at {a:x} overwrites", self.cur)) }
+            if let Some(a) = self.jumps.keys().find(|a| **a < ip && ip < **a + 5) { // not with `covering`, which is itself under test
+                return Verdict::Bad("covered", format!("the program arrives at {ip:x} (step {}), which the jump at {a:x} overwrites", self.cur)) }
             if let Some((why, a)) = self.jumps.get(&ip).copied() { to = Some(a); self.hit(match why { Why::Entry => "enter function", Why::Return => "enter where a call returns", Why::Side => "enter through side entry" }) }
             else if needs_avx512(x.i.code()) {
                 let u = self.u[n].as_ref();

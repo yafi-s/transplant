@@ -128,6 +128,7 @@ M = [
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
+ "(unmodified)": "this is the translator as it is",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
@@ -143,7 +144,8 @@ HARMLESS = {
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
-    for at, (name, file, old, new, count, *more) in enumerate(M):
+    # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
         if part not in name or at % n != k: continue
         shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
