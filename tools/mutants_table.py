@@ -5,7 +5,7 @@ import glob, re, sys
 src = open("tools/mutants.py", encoding="utf-8").read(); g = {}; exec(src.split("def main")[0], g)
 runs = [a.split("=", 1) for a in sys.argv[1:]]; at = dict(a.split("@") for a, _ in runs); runs = [(a.split("@")[0], d) for a, d in runs]
 # What is known about those that got through, until a later run has caught them.
-WHY = {"comparison: red zone overwritten": "a gap in the test: random programs never stored anything at rsp-8, where it writes, and generated code was entered in the middle of a function only by a jump to a cold part. `tests/seq.txt` holds two programs now that see it; not run again yet",
+WHY = {"comparison: red zone overwritten": "a gap in the test: the red-zone stores of random programs never reached rsp-8, where it writes. Since 3e50e43 they do, and a trial by hand noticed the bug at program 55; `tests/seq.txt` holds two programs that see it. To be repeated with the others",
        "begin: said to be known where it depends on the way": "shows only where the state is put back, which few of the programs did. It is now run with SEQ_STEP=2; not run yet"}
 found = {}; control = {}
 names = [m[0] for m in g["M"]]
