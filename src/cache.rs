@@ -1,0 +1,54 @@
+//! Translations kept next to a snapshot. A snapshot is woken many times, and every time its code lies at the same addresses, so what one wake
+//! has translated the next one can use at once. Each function is only used if its original code is still byte for byte what was translated.
+use crate::opt::Home;
+use crate::xlate::Back;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// One translated function.
+#[derive(Clone, Default)]
+pub struct Unit { /// the original code: stretches of it, and a hash over all
+    pub from: Vec<(u64, u64)>, pub hash: u64, /// where the translation is, and its bytes
+    pub at: u64, pub code: Vec<u8>, pub map: Vec<(u64, u64)>, pub back: BTreeMap<u64, Back>, /// original address, upper halves needed there, validity bytes needed there
+    pub side: Vec<(u64, u32, u32)>, pub free: Vec<usize>, pub homes: Arc<Vec<Home>>, /// jumps written into the original code: from, to
+    pub jumps: Vec<(u64, u64)> }
+/// Everything known about one process.
+#[derive(Clone, Default)]
+pub struct Kept { /// code regions: address, bytes in use, constants at the start
+    pub regions: Vec<(u64, u64, Vec<u8>)>, pub units: Vec<Unit>, /// code that belongs to jumps into the middle of functions: address, bytes
+    pub extra: Vec<(u64, Vec<u8>)>, pub stops: Vec<(u64, u8)>, pub searched: bool }
+
+trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; }
+macro_rules! num { ($($t:ty),*) => { $(impl Io for $t { fn put(&self, o: &mut Vec<u8>) { o.extend_from_slice(&self.to_le_bytes()) } fn get(b: &mut &[u8]) -> Option<Self> { let (x, r) = b.split_at_checked(std::mem::size_of::<$t>())?; *b = r; Some(<$t>::from_le_bytes(x.try_into().ok()?)) } })* } }
+num!(u8, u32, u64, i64, usize);
+impl Io for bool { fn put(&self, o: &mut Vec<u8>) { o.push(*self as u8) } fn get(b: &mut &[u8]) -> Option<Self> { Some(u8::get(b)? != 0) } }
+impl<T: Io> Io for Vec<T> { fn put(&self, o: &mut Vec<u8>) { self.len().put(o); for x in self { x.put(o) } } fn get(b: &mut &[u8]) -> Option<Self> { let n = usize::get(b)?; if n > b.len() { return None } (0..n).map(|_| T::get(b)).collect() } }
+impl<A: Io, B: Io> Io for (A, B) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?)) } }
+impl<A: Io, B: Io, C: Io> Io for (A, B, C) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o); self.2.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?, C::get(b)?)) } }
+macro_rules! rec { ($t:ident { $($f:ident),* } $($rest:tt)*) => { impl Io for $t { fn put(&self, o: &mut Vec<u8>) { $(self.$f.put(o);)* } fn get(b: &mut &[u8]) -> Option<Self> { $(let $f = Io::get(b)?;)* Some($t { $($f,)* $($rest)* }) } } } }
+rec!(Home { reg, slot, written });
+rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx } homes: Default::default());
+rec!(Kept { regions, units, extra, stops, searched });
+impl Io for Unit {
+    fn put(&self, o: &mut Vec<u8>) { self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o) }
+    fn get(b: &mut &[u8]) -> Option<Self> {
+        let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; let back: Vec<(u64, Back)> = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?;
+        // the homes are those of the whole function, except where everything is outside
+        u.back = back.into_iter().map(|(a, mut x)| { if !x.clean { x.homes = u.homes.clone() } (a, x) }).collect(); Some(u)
+    }
+}
+
+pub fn hash(h: u64, b: &[u8]) -> u64 { b.iter().fold(h, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3)) }
+pub const START: u64 = 0xcbf29ce484222325;
+/// Only the same build, reproducing the same CPU, may use a file.
+fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *K.get_or_init(|| hash(hash(START, &std::fs::read("/proc/self/exe").unwrap_or_default()), &[crate::approx::source(), crate::native() as u8])) }
+
+pub fn save(path: &std::path::Path, k: &[(u32, &Kept)]) -> std::io::Result<()> {
+    let mut o = b"transplant cache\n".to_vec(); key().put(&mut o); k.len().put(&mut o); for (p, x) in k { p.put(&mut o); x.put(&mut o) } let h = hash(START, &o); h.put(&mut o);
+    let t = path.with_extension(format!("tmp{}", std::process::id())); std::fs::write(&t, &o)?; std::fs::rename(&t, path)
+}
+/// By process number. Nothing if there is no file, or it is damaged or from another build.
+pub fn load(path: &std::path::Path) -> BTreeMap<i32, Kept> {
+    (|| { let f = std::fs::read(path).ok()?; let (body, sum) = f.split_at_checked(f.len().checked_sub(8)?)?; if hash(START, body) != u64::from_le_bytes(sum.try_into().ok()?) { return None } let mut b = body.strip_prefix(b"transplant cache\n")?; if u64::get(&mut b)? != key() { return None }
+        let n = usize::get(&mut b)?; (0..n).map(|_| Some((u32::get(&mut b)? as i32, Kept::get(&mut b)?))).collect::<Option<BTreeMap<_, _>>>() })().unwrap_or_default()
+}

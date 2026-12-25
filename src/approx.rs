@@ -3,6 +3,8 @@
 //! These instructions return an approximation, and the manuals only bound its error. AMD and Intel use different tables, so a program that is
 //! moved between them silently goes on with other numbers, even if both CPUs have every feature it uses. The tables here were measured over
 //! every input (`eval/vendor/approx.c`); with them a woken program keeps the approximations of the CPU it was frozen on.
+//! The x87 functions (`fsin`, `fpatan` ...) differ too, by one unit in the last place of 64 bits; there is no table for those, so the first use
+//! of each is reported instead.
 //! (`vrcp14ps` and `vrsqrt14ps` do not have this problem: both vendors return the same.)
 use crate::interp::R;
 use crate::state::{Cpu, Fault, Mem};
@@ -20,9 +22,11 @@ pub fn expect(vendor: u8) { SOURCE.store(if vendor == here() { 0 } else { vendor
 pub fn here() -> u8 { match &std::arch::x86_64::__cpuid(0).ebx.to_le_bytes() { b"Genu" => INTEL, b"Auth" => AMD, _ => 0 } }
 pub fn is(c: Code) -> bool { matches!(c.mnemonic(), Mnemonic::Rcpps | Mnemonic::Rcpss | Mnemonic::Rsqrtps | Mnemonic::Rsqrtss | Mnemonic::Vrcpps | Mnemonic::Vrcpss | Mnemonic::Vrsqrtps | Mnemonic::Vrsqrtss) }
 
+/// Functions of the old floating-point unit whose last bit depends on the vendor (measured, `eval/vendor`).
+pub fn inexact(c: Code) -> bool { matches!(c.mnemonic(), Mnemonic::Fsin | Mnemonic::Fcos | Mnemonic::Fsincos | Mnemonic::Fptan | Mnemonic::Fpatan | Mnemonic::F2xm1 | Mnemonic::Fyl2x | Mnemonic::Fyl2xp1) }
 /// Offsets in machine code where one of these instructions may stand; whether it does depends on where instructions begin.
 pub fn find(b: &[u8]) -> Vec<usize> {
-    let mut v = vec![]; for p in 1..b.len() { if b[p] & 0xfe != 0x52 { continue } let at = |n: usize| if p >= n { b[p - n] } else { 0 };
+    let mut v = vec![]; for p in 1..b.len() { if b[p - 1] == 0xd9 && matches!(b[p], 0xf0..=0xf3 | 0xf9 | 0xfb | 0xfe | 0xff) { v.push(p - 1); continue } if b[p] & 0xfe != 0x52 { continue } let at = |n: usize| if p >= n { b[p - n] } else { 0 };
         if at(1) == 0x0f { v.push(p - 1) } else if at(2) == 0xc5 { v.push(p - 2) } else if at(3) == 0xc4 && at(2) & 31 == 1 { v.push(p - 3) } } v
 }
 

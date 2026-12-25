@@ -12,6 +12,9 @@
 //! leaves translated code the test sees it, compares the complete state with the reference at that instruction, and goes on as
 //! `trace.rs` would. The supervisor's handling of traps and faults is replayed here line for line.
 //!
+//! The state includes the exception flags in MXCSR. An instruction that faults on memory leaves them as they were: page faults are precise,
+//! so nothing of the abandoned attempt may show, neither when the fault is delivered nor after the instruction has been repeated.
+//!
 //! Two things untranslated code can do are invisible to the translator by design: a VEX write that leaves the lower half as it was,
 //! and an SSE write that changes it under a non-zero upper half. The reference skips such instructions (on both sides) and counts them.
 use iced_x86::*;
@@ -164,12 +167,12 @@ enum Stop { End, Fault }
 struct Trace { steps: Vec<Step>, rams: Vec<Box<Ram>>, stop: Stop, skipped: u32 }
 
 fn initial(p: &Program) -> (Cpu, Box<Ram>, [u8; area::USED], [Option<[u8; 32]>; 16]) {
-    let mut r = Rng::new(p.init, 7); let mut c = Cpu::default(); let mut m = Box::new([0u8; 2 * PAGE as usize]); for v in m.chunks_mut(64) { v.copy_from_slice(&r.vector()) }
+    let mut r = Rng::new(p.init, 7); let mut raised = 0; let mut c = Cpu::default(); let mut m = Box::new([0u8; 2 * PAGE as usize]); for v in m.chunks_mut(64) { v.copy_from_slice(&r.vector()) }
     for (n, v) in m[256..512].chunks_mut(8).enumerate() { if n < 16 { for w in v.chunks_mut(4) { w.copy_from_slice(&(r.below(65) as i32 - 32).to_le_bytes()) } } else { v.copy_from_slice(&(r.below(65) as i64 - 32).to_le_bytes()) } }
     for z in c.z.iter_mut() { *z = r.vector(); match r.below(10) { 0..=2 => z[32..].fill(0), 3 => z.fill(0), 4 => z[16..].fill(0), _ => {} } } for k in c.k.iter_mut() { *k = match r.below(6) { 0 => !0, 1 => 0, 2 => r.next() >> r.below(64), _ => r.next() } }
-    if p.tails { let mut r = Rng::new(p.init, 8); for k in c.k.iter_mut() { if r.one_in(3) { *k = (1 << r.below(17)) - 1 } } }
+    if p.tails { let mut r = Rng::new(p.init, 8); raised = if r.one_in(2) { 0 } else { r.next() as u32 & 0x3f }; for k in c.k.iter_mut() { if r.one_in(3) { *k = (1 << r.below(17)) - 1 } } } // exception flags only accumulate
     for g in c.gpr.iter_mut() { *g = if r.one_in(3) { r.below(100) } else { r.next() } } c.gpr[14] = 1 + r.below(3); c.gpr[15] = 1 + r.below(3); c.gpr[4] = STACK + 2048 - 8 * r.below(8); c.gpr[6] = DATA + 2048; c.gpr[7] = DATA; let top = 4096 + (c.gpr[4] - STACK) as usize; m[top..top + 8].copy_from_slice(&END.to_le_bytes());
-    c.rflags = 0x202 | r.next() & 0x8d5; c.mxcsr = 0x1f80 | if r.one_in(8) { r.pick(&[0x2000, 0x4000, 0x6000, 0x40, 0x8000, 0x8040]) } else { 0 }; c.rip = p.start;
+    c.rflags = 0x202 | r.next() & 0x8d5; c.mxcsr = 0x1f80 | if r.one_in(8) { r.pick(&[0x2000, 0x4000, 0x6000, 0x40, 0x8000, 0x8040]) } else { 0 } | raised; c.rip = p.start;
     // The area: any legal way of saying the same. V = 0 with a stale slot; V = 1 with a lower half that no longer matches; or plain.
     let mut b = area::pack(&c.z, &c.k); let mut pend = [None; 16]; let (up, low, hi, v) = (area::UP as usize, area::LOW as usize, area::HI as usize, area::V as usize);
     for n in 0..32 { if c.z[n][32..] != [0; 32] { continue } let junk = r.vector(); let slot = if n < 16 { up + n * 32 } else { hi + (n - 16) * 64 + 32 };
@@ -266,7 +269,7 @@ impl Run<'_> {
         let w = &self.t.steps[s].c; let h = |b: &[u8]| b.chunks(8).rev().map(|c| format!("{:016x}", u64::from_le_bytes(c.try_into().unwrap()))).collect::<Vec<_>>().join("_");
         for n in 0..32 { if c.z[n] != w.z[n] { let half = if c.z[n][..32] != w.z[n][..32] { 0 } else { 32 }; return Some(format!("zmm{n} {} half is {} instead of {}", if half == 0 { "lower" } else { "upper" }, h(&c.z[n][half..half + 32]), h(&w.z[n][half..half + 32]))) } }
         for n in 0..8 { if c.k[n] != w.k[n] { return Some(format!("k{n} is {:x} instead of {:x}", c.k[n], w.k[n])) } } for n in 0..16 { if c.gpr[n] != w.gpr[n] { return Some(format!("{:?} is {:x} instead of {:x}", Register::RAX + n as u32, c.gpr[n], w.gpr[n])) } }
-        if (c.rflags ^ w.rflags) & 0xcd5 != 0 { return Some(format!("flags are {:x} instead of {:x}", c.rflags & 0xcd5, w.rflags & 0xcd5)) } if (c.mxcsr ^ w.mxcsr) & !0x3f != 0 { return Some(format!("mxcsr is {:x} instead of {:x}", c.mxcsr, w.mxcsr)) } if !ram_too { return None }
+        if (c.rflags ^ w.rflags) & 0xcd5 != 0 { return Some(format!("flags are {:x} instead of {:x}", c.rflags & 0xcd5, w.rflags & 0xcd5)) } if c.mxcsr != w.mxcsr { return Some(format!("mxcsr is {:x} instead of {:x}", c.mxcsr, w.mxcsr)) } if !ram_too { return None }
         let (m, r) = (ram(), &self.t.rams[self.t.steps[s].ram]); if let Some(a) = (0..4096).find(|a| m[*a] != r[*a]) { return Some(format!("memory at data+{a:#x} is {:02x} instead of {:02x}", m[a], r[a])) }
         // Below the red zone, and where nothing was ever stored, anything goes. A return address into translated code stands for the original one.
         let from = 4096 + (w.gpr[4] - 128 - STACK) as usize; let q = |b: &Ram, a: usize| u64::from_le_bytes(b[a..a + 8].try_into().unwrap());
@@ -494,7 +497,8 @@ fn make(seed: u64, index: u64, m: &Menu) -> Draft {
             else if !x { let b = 1 + k.r.below(5) as i64; let w = k.r.pick(&[[0, 4, 2, 2, 0], [1, 4, 1, 1, 0], [0, 1, 5, 0, 0]]); k.block(b, 2, &[], w) }
             else if hot { let w = k.r.pick(&[[12, 1, 1, 2, 2], [9, 3, 2, 2, 3], [14, 0, 0, 1, 0], [8, 1, 1, 1, 5]]); let mut o = k.block(k.r.clone().below(4) as i64, 2, &calls, w); let b = 8 + 2 * k.r.below(14) as i64; o.extend(k.counted(b, 0, &calls, w)); if k.r.one_in(3) { o.extend(k.counted(b / 2, 0, &calls, w)) } let b = k.r.below(4) as i64; o.extend(k.block(b, 2, &calls, w)); o }
             else { let b = 5 + k.r.below(if k.r.clone().one_in(3) { 50 } else { 16 }) as i64; let w = k.r.pick(&[[9, 3, 2, 4, 3], [12, 1, 0, 1, 2], [5, 5, 5, 3, 3], [6, 2, 2, 6, 5], [10, 3, 1, 0, 0]]); k.block(b, 0, &calls, w) };
-        let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None)); let len = ops.len() as u64; let hole = if x && !p && k.r.one_in(4) && len > 6 { let a = 1 + k.r.below(len - 3); (ops[a as usize].id, ops[(a + 1 + k.r.below(4)).min(len - 1) as usize].id) } else { (0, 0) };
+        let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None)); let len = ops.len() as u64; let hole = if x && !p && k.r.one_in(3) && len > 6 { // often right behind a call or an instruction that may fault
+                let v: Vec<u64> = (1..len - 2).filter(|a| { let i = &ops[*a as usize - 1].i; matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall) || needs_avx512(i.code()) && i.op_kinds().any(|k| k == OpKind::Memory) }).collect(); let a = if !v.is_empty() && k.r.below(3) != 0 { k.r.pick(&v) } else { 1 + k.r.below(len - 3) }; (ops[a as usize].id, ops[(a + 1 + k.r.below(4)).min(len - 1) as usize].id) } else { (0, 0) };
         let entry = if x && !p && k.r.one_in(3) { ops[k.r.below(len) as usize].id } else { ops[0].id }; d.f.push((ops, x, p, hole, entry));
     }
     if k.r.one_in(3) { let v: Vec<u32> = d.f[1].0.iter().filter(|o| needs_avx512(o.i.code())).map(|o| o.id).collect(); if !v.is_empty() { d.start = Some(k.r.pick(&v)) } } d

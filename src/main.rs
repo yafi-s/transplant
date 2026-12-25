@@ -29,9 +29,9 @@ fn wake(a: &[String], verbose: bool) -> std::io::Result<i32> {
     let mut t = Tracer::new(tree[0].pid); t.verbose = verbose; let mut n = 0;
     for p in &tree { for &tid in &p.threads { let mut sh = Shadow::new(); if let Some((c, bv)) = criu::vector_state(&dir, tid)? { for i in 0..32 { sh.z[i] = c.z[i] } sh.k = c.k; n += (bv & 0xe0 != 0) as u32; } Tracer::seize(tid)?; t.add(tid, p.pid, sh); } }
     eprintln!("transplant: woke {} process(es), {} thread(s) with AVX-512 state in use", tree.len(), n);
-    let v = wanted().unwrap_or_else(|| criu::vendor(&dir)); if v != 0 { approx::expect(v) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
+    let v = wanted().unwrap_or_else(|| criu::vendor(&dir)); if v != 0 { approx::expect(v) } if std::env::var("TRANSPLANT_CACHE").as_deref() != Ok("off") { t.recall(dir.join("transplant.cache")) } if approx::source() != 0 { for p in &tree { t.faithful(p.pid)? } }
     for p in &tree { unsafe { libc::kill(p.pid, libc::SIGCONT) }; }
-    t.run()?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
+    let r = t.run(); t.save(); r?; report(&t, verbose); Ok(t.exit.unwrap_or(0))
 }
 fn inspect(a: &[String]) -> std::io::Result<i32> {
     let dir = PathBuf::from(&a[0]); let nz = |v: &[u8]| v.iter().any(|x| *x != 0);

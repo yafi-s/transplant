@@ -135,7 +135,7 @@ fn main() {
     for code in Code::values() {
         if !needs_avx512(code) || !format!("{code:?}").to_lowercase().contains(&filt) { continue; }
         let feats: Vec<String> = code.cpuid_features().iter().map(|f| format!("{f:?}")).collect();
-        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let (mut slow, mut rewound, mut declined) = (0u64, 0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
+        let mut r = Rng((0x9E37_79B9_7F4A_7C15 ^ (code as u64) << 20 ^ seed.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1); let (mut ran, mut bad, mut unsup, mut noenc) = (0u64, 0u64, 0u64, 0u64); let mut first = String::new(); let mut illegal = false; let mut flagbad = 0u64; let (mut slow, mut rewound, mut declined) = (0u64, 0u64, 0u64); let mut dig = 0xcbf29ce484222325u64;
         for _ in 0..n {
             let Some(mut ins) = build(code, &mut r) else { noenc += 1; break }; let mem = ins.op_kinds().any(|k| k == OpKind::Memory); if faults && !mem { continue }
             let vsib = ins.memory_index().is_vector_register();
@@ -156,6 +156,7 @@ fn main() {
             c.gs_base = GS_BASE; if gs { off = off.wrapping_add(GS_BASE) }
             c.gpr[6] = addr.wrapping_sub(off); if ins.memory_base() == Register::ESI { c.gpr[6] = c.gpr[6] & 0xffff_ffff | r.next() << 32 }
             c.rflags = 0x202 | (r.next() & 0x8d5); c.mxcsr = 0x1f80 | if r.below(4) == 0 { (r.below(4) as u32) << 13 } else { 0 } | [0, 0, 0, 0x40, 0x8000, 0x8040][r.below(6) as usize];
+            c.mxcsr |= if r.below(2) == 0 { 0 } else { r.next() as u32 & 0x3f }; // exception flags only accumulate
             let start = c.clone(); let mut soft = c.clone(); if mem { set(&mem0) }
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interp::step(&mut soft, &ins, &mut win)));
             let softmem = if mem { let v = get(); set(&mem0); v } else { mem0 }; let mut soft_fault = false;
@@ -180,12 +181,14 @@ fn main() {
                 }
             } }
             let hwmem = if mem { get() } else { mem0 };
-            ran += 1; c.rip = 0; soft.rip = 0; let sticky = 0x3f; c.mxcsr &= !sticky; soft.mxcsr &= !sticky; c.gpr[4] = 0; soft.gpr[4] = 0; c.rflags &= 0x8d5; soft.rflags &= 0x8d5;
+            ran += 1; c.rip = 0; soft.rip = 0; c.gpr[4] = 0; soft.gpr[4] = 0; c.rflags &= 0x8d5; soft.rflags &= 0x8d5;
+            // Exception flags that differ while everything else agrees are counted on their own.
+            let keep = (c.mxcsr, soft.mxcsr); if (keep.0 ^ keep.1) & !0x3f == 0 && keep.0 != keep.1 { soft.mxcsr = keep.0; if c == soft && hwmem == softmem { flagbad += 1; soft.mxcsr = keep.1; if flagbad == 1 && bad == 0 { first = diff(&ins, &start, &c, &soft, false) } continue } soft.mxcsr = keep.1 }
             if c != soft || hwmem != softmem { bad += 1; if first.is_empty() || bad == 1 { first = diff(&ins, &start, &c, &soft, hwmem != softmem) } }
         }
-        let st = if jit.is_some() && slow > 0 && ran == 0 && bad == 0 { "software" } else if jit.is_some() && bad > 0 { "WRONG" } else if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if ran == 0 { "no-memory-form" } else if bad > 0 { "WRONG" } else if native || jit.is_some() { "ok" } else { "runs" }; let _ = rewound;
+        let st = if jit.is_some() && slow > 0 && ran == 0 && bad == 0 { "software" } else if jit.is_some() && bad > 0 { "WRONG" } else if illegal { "cpu-lacks-it" } else if noenc > 0 && ran == 0 && unsup == 0 { "not-built" } else if unsup > 0 { "unsupported" } else if ran == 0 { "no-memory-form" } else if bad > 0 { "WRONG" } else if flagbad > 0 { "FLAGS" } else if native || jit.is_some() { "ok" } else { "runs" }; let _ = rewound;
         *tot.entry(st).or_default() += 1;
-        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"software\":{slow},\"rewound\":{rewound},\"declined\":{declined},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
+        println!("{{\"form\":\"{code:?}\",\"features\":\"{}\",\"status\":\"{st}\",\"ran\":{ran},\"unencodable\":{noenc},\"bad\":{bad},\"flagbad\":{flagbad},\"software\":{slow},\"rewound\":{rewound},\"declined\":{declined},\"digest\":\"{dig:x}\",\"first\":{:?}}}", feats.join("+"), first);
     }
     eprintln!("native={native} seed={seed} {tot:?}");
 }
