@@ -25,6 +25,7 @@ global_asm!(
     "mov gs:[{G}+0],rax; mov gs:[{G}+8],rcx; mov gs:[{G}+16],rdx; mov gs:[{G}+24],rbx; mov gs:[{G}+32],rsp; mov gs:[{G}+40],rbp; mov gs:[{G}+48],rsi; mov gs:[{G}+56],rdi",
     "mov gs:[{G}+64],r8; mov gs:[{G}+72],r9; mov gs:[{G}+80],r10; mov gs:[{G}+88],r11; mov gs:[{G}+96],r12; mov gs:[{G}+104],r13; mov gs:[{G}+112],r14; mov gs:[{G}+120],r15",
     "mov rsp, gs:[{ME}]; lea rsp, [rsp + {TOP}]; pushfq; pop rax; mov gs:[{FL}], rax; cld; vstmxcsr dword ptr gs:[{MX}]",
+    "test byte ptr gs:[{OK}], 1; jz 9f; .byte 0xf3, 0x48, 0x0f, 0xae, 0xc0; mov gs:[{FS}], rax; 9:", // rdfsbase rax
     ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu ymmword ptr gs:[{Y} + 32*\\i], ymm\\i", ".endr",
     "mov rdi, gs:[{ME}]; call {body}",
     ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu ymm\\i, ymmword ptr gs:[{Y} + 32*\\i]", ".endr",
@@ -32,7 +33,7 @@ global_asm!(
     "mov rcx,gs:[{G}+8]; mov rdx,gs:[{G}+16]; mov rbx,gs:[{G}+24]; mov rbp,gs:[{G}+40]; mov rsi,gs:[{G}+48]; mov rdi,gs:[{G}+56]",
     "mov r8,gs:[{G}+64]; mov r9,gs:[{G}+72]; mov r10,gs:[{G}+80]; mov r11,gs:[{G}+88]; mov r12,gs:[{G}+96]; mov r13,gs:[{G}+104]; mov r14,gs:[{G}+112]; mov r15,gs:[{G}+120]",
     "mov rax,gs:[{G}+0]; mov rsp,gs:[{G}+32]; jmp qword ptr gs:[{RET}]", ".globl transplant_soft_stop", "transplant_soft_stop: int3",
-    REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, MX = const S_MXCSR, Y = const S_YMM, RET = const S_RET, body = sym transplant_soft,
+    REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, MX = const S_MXCSR, Y = const S_YMM, FS = const S_FS, OK = const S_FSOK, RET = const S_RET, body = sym transplant_soft,
 );
 // The same for a CPU with AVX-512, where only instructions like `rcpps` are left to the model. It is compiled for AVX2 and so touches nothing
 // but zmm0-15.
@@ -42,6 +43,7 @@ global_asm!(
     "mov gs:[{G}+0],rax; mov gs:[{G}+8],rcx; mov gs:[{G}+16],rdx; mov gs:[{G}+24],rbx; mov gs:[{G}+32],rsp; mov gs:[{G}+40],rbp; mov gs:[{G}+48],rsi; mov gs:[{G}+56],rdi",
     "mov gs:[{G}+64],r8; mov gs:[{G}+72],r9; mov gs:[{G}+80],r10; mov gs:[{G}+88],r11; mov gs:[{G}+96],r12; mov gs:[{G}+104],r13; mov gs:[{G}+112],r14; mov gs:[{G}+120],r15",
     "mov rsp, gs:[{ME}]; lea rsp, [rsp + {TOP}]; pushfq; pop rax; mov gs:[{FL}], rax; cld",
+    "test byte ptr gs:[{OK}], 1; jz 9f; .byte 0xf3, 0x48, 0x0f, 0xae, 0xc0; mov gs:[{FS}], rax; 9:",
     ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu64 zmmword ptr gs:[{Z} + 64*\\i], zmm\\i", ".endr",
     "mov rdi, gs:[{ME}]; call {body}",
     ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "vmovdqu64 zmm\\i, zmmword ptr gs:[{Z} + 64*\\i]", ".endr",
@@ -49,10 +51,10 @@ global_asm!(
     "mov rcx,gs:[{G}+8]; mov rdx,gs:[{G}+16]; mov rbx,gs:[{G}+24]; mov rbp,gs:[{G}+40]; mov rsi,gs:[{G}+48]; mov rdi,gs:[{G}+56]",
     "mov r8,gs:[{G}+64]; mov r9,gs:[{G}+72]; mov r10,gs:[{G}+80]; mov r11,gs:[{G}+88]; mov r12,gs:[{G}+96]; mov r13,gs:[{G}+104]; mov r14,gs:[{G}+112]; mov r15,gs:[{G}+120]",
     "mov rax,gs:[{G}+0]; mov rsp,gs:[{G}+32]; jmp qword ptr gs:[{RET}]",
-    REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, Z = const S_ZMM, RET = const S_RET, body = sym transplant_soft_native,
+    REC = const S_REC, RAX = const S_RAX, G = const S_GPR, ME = const S_SELF, TOP = const SIZE as i64 - 64, FL = const S_FLAGS, Z = const S_ZMM, FS = const S_FS, OK = const S_FSOK, RET = const S_RET, body = sym transplant_soft_native,
 );
 /// The state the native entry saved.
-pub fn saved_native(b: &[u8], c: &mut Cpu) { let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap()); for n in 0..16 { c.z[n].copy_from_slice(&b[S_ZMM as usize + 64 * n..][..64]); c.gpr[n] = q(S_GPR + 8 * n as i64) } c.rflags = q(S_FLAGS) }
+pub fn saved_native(b: &[u8], c: &mut Cpu) { let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap()); for n in 0..16 { c.z[n].copy_from_slice(&b[S_ZMM as usize + 64 * n..][..64]); c.gpr[n] = q(S_GPR + 8 * n as i64) } c.rflags = q(S_FLAGS); c.fs_base = if q(S_FSOK) & 1 != 0 { q(S_FS) } else { 0 } }
 pub const NATIVE_STATE: usize = S_ZMM as usize + 1024;
 unsafe extern "C" fn transplant_soft_native(a: *mut u8) {
     let b = std::slice::from_raw_parts_mut(a, NATIVE_STATE); let rec = ((a.add(S_REC as usize) as *const u64).read() as *const Record).read_unaligned(); let mut c = Cpu::default(); saved_native(b, &mut c); c.rip = rec.ins.ip();
@@ -66,8 +68,10 @@ pub fn saved(b: &[u8], c: &mut Cpu) {
     let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap());
     for n in 0..16 { c.z[n][..32].copy_from_slice(&b[S_YMM as usize + 32 * n..][..32]); if b[V as usize + n] != 0 { c.z[n][32..].copy_from_slice(&b[UP as usize + 32 * n..][..32]) } else { c.z[n][32..].fill(0) } }
     for n in 16..32 { c.z[n].copy_from_slice(&b[HI as usize + 64 * (n - 16)..][..64]); if b[V as usize + n] == 0 { c.z[n][32..].fill(0) } }
-    for n in 0..8 { c.k[n] = q(K + 8 * n as i64) } for n in 0..16 { c.gpr[n] = q(S_GPR + 8 * n as i64) } c.rflags = q(S_FLAGS); c.mxcsr = q(S_MXCSR) as u32;
+    for n in 0..8 { c.k[n] = q(K + 8 * n as i64) } for n in 0..16 { c.gpr[n] = q(S_GPR + 8 * n as i64) } c.rflags = q(S_FLAGS); c.mxcsr = q(S_MXCSR) as u32; c.fs_base = if q(S_FSOK) & 1 != 0 { q(S_FS) } else { 0 };
 }
+/// May programs read their fs base themselves? Since Linux 5.9, on CPUs that can.
+pub fn fs_known() -> bool { static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *K.get_or_init(|| unsafe { libc::getauxval(26) } & 2 != 0) }
 unsafe extern "C" fn transplant_soft(a: *mut u8) {
     let b = std::slice::from_raw_parts_mut(a, STATE); let rec = ((a.add(S_REC as usize) as *const u64).read() as *const Record).read_unaligned(); let mut c = Cpu::default(); saved(b, &mut c); c.rip = rec.ins.ip();
     if !matches!(interp::step_shaped(&mut c, &rec.ins, &mut Local, rec.shape), Ok(true)) { std::arch::asm!("ud2", options(noreturn)) }
@@ -76,10 +80,11 @@ unsafe extern "C" fn transplant_soft(a: *mut u8) {
     let mut w = |o: i64, v: u64| b[o as usize..][..8].copy_from_slice(&v.to_le_bytes()); for n in 0..8 { w(K + 8 * n as i64, c.k[n]) } for n in 0..16 { w(S_GPR + 8 * n as i64, c.gpr[n]) } w(S_FLAGS, c.rflags); b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());
 }
 
-/// Can the model run this instruction from inside the program? Not if it does not know it, or if it addresses thread-local storage.
+/// Can the model run this instruction from inside the program? Not if it does not know it, or if it addresses thread-local storage and there is
+/// no way to find out where that is.
 pub fn covers(i: &Instruction) -> bool {
     struct Zeros; impl Mem for Zeros { fn read(&mut self, _: u64, b: &mut [u8]) -> Result<(), Fault> { b.fill(0); Ok(()) } fn write(&mut self, _: u64, _: &[u8]) -> Result<(), Fault> { Ok(()) } }
-    i.segment_prefix() == iced_x86::Register::None && matches!(interp::step(&mut Cpu::default(), i, &mut Zeros), Ok(true))
+    (i.segment_prefix() == iced_x86::Register::None || i.segment_prefix() == iced_x86::Register::FS && fs_known()) && matches!(interp::step(&mut Cpu::default(), i, &mut Zeros), Ok(true))
 }
 
 /// This executable as it must look in memory at a chosen address.

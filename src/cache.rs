@@ -19,7 +19,8 @@ pub struct Unit { /// the original code: stretches of it, and a hash over all
 pub struct Kept { /// code regions: address, bytes in use, constants at the start
     pub regions: Vec<(u64, u64, Vec<u8>)>, pub units: Vec<Unit>, /// code that belongs to jumps into the middle of functions: address, bytes
     pub extra: Vec<(u64, Vec<u8>)>, /// pages for `Tracer::pun`, with the bytes in use
-    pub islands: Vec<(u64, u64)>, pub stops: Vec<(u64, u8)>, pub searched: bool, /// functions on some thread's stack that have no AVX-512 in them
+    pub islands: Vec<(u64, u64)>, pub stops: Vec<(u64, u8)>, /// what was mapped when all code was searched for breakpoints (`trace::layout`); 0: it was not
+    pub searched: u64, /// functions on some thread's stack that have no AVX-512 in them
     pub plain: Vec<(u64, u64)> }
 
 trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; }
@@ -31,7 +32,7 @@ impl<A: Io, B: Io> Io for (A, B) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o
 impl<A: Io, B: Io, C: Io> Io for (A, B, C) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o); self.2.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?, C::get(b)?)) } }
 macro_rules! rec { ($t:ident { $($f:ident),* } $($rest:tt)*) => { impl Io for $t { fn put(&self, o: &mut Vec<u8>) { $(self.$f.put(o);)* } fn get(b: &mut &[u8]) -> Option<Self> { $(let $f = Io::get(b)?;)* Some($t { $($f,)* $($rest)* }) } } } }
 rec!(Home { reg, slot, written });
-rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx } homes: Default::default());
+rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx, ones, zeros, vague } homes: Default::default());
 rec!(Kept { regions, units, extra, islands, stops, searched, plain });
 impl Io for Unit {
     // Both versions of a function (`xlate::Quick`) have homes of their own, and none where everything is outside: each list once, and which belongs where.
@@ -51,16 +52,26 @@ pub fn hash(h: u64, b: &[u8]) -> u64 {
     let mut l = [0u8; 8]; l[..rest.len()].copy_from_slice(rest); mix(mix(h, u64::from_le_bytes(l)), b.len() as u64)
 }
 pub const START: u64 = 0xcbf29ce484222325;
-/// Only the same build, reproducing the same CPU, may use a file.
-fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *K.get_or_init(|| hash(hash(START, &std::fs::read("/proc/self/exe").unwrap_or_default()), &[crate::approx::source(), crate::native() as u8])) }
+/// Can the model run inside the program? Translations made for it are useless otherwise, and worse.
+pub static MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Only the same build, reproducing the same CPU on the same kind of CPU, may use a file. So each has its own.
+pub fn file(dir: &std::path::Path) -> std::path::PathBuf { dir.join(format!("transplant-{:016x}.cache", key())) }
+fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(); *K.get_or_init(|| hash(hash(START, &std::fs::read("/proc/self/exe").unwrap_or_default()), &[crate::approx::source(), crate::native() as u8, MODEL.load(std::sync::atomic::Ordering::Relaxed) as u8])) }
 
 pub fn save(path: &std::path::Path, k: &[(u32, &Kept)]) -> std::io::Result<()> {
     let mut o = b"transplant cache\n".to_vec(); key().put(&mut o); k.len().put(&mut o); for (p, x) in k { p.put(&mut o); x.put(&mut o) } let h = hash(START, &o); h.put(&mut o);
-    let t = path.with_extension(format!("tmp{}", std::process::id())); std::fs::write(&t, &o)?; std::fs::rename(&t, path)
+    let t = path.with_extension(format!("tmp{}", std::process::id())); { use std::io::Write; use std::os::unix::fs::OpenOptionsExt; let _ = std::fs::remove_file(&t); std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&t)?.write_all(&o)? } std::fs::rename(&t, path)?;
+    // Other builds and other CPUs leave files as well. Eight are enough.
+    let Some(d) = path.parent() else { return Ok(()) }; let mut v: Vec<_> = std::fs::read_dir(d)?.flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); n.starts_with("transplant-") && n.ends_with(".cache") && n.len() == 33 }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect(); v.sort(); for (_, p) in v.iter().take(v.len().saturating_sub(8)) { let _ = std::fs::remove_file(p); } Ok(())
+}
+/// The bytes of a file that only root or the user could have written: they are going to be executed.
+fn trusted(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read; use std::os::unix::fs::{MetadataExt, OpenOptionsExt}; let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?; let m = f.metadata().ok()?;
+    if !m.is_file() || m.uid() != 0 && m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 { eprintln!("transplant: {} is not used: others could have written it", path.display()); return None } let mut v = vec![]; f.read_to_end(&mut v).ok()?; Some(v)
 }
 /// By process number. Nothing if there is no file, or it is damaged or from another build.
 pub fn load(path: &std::path::Path) -> BTreeMap<i32, Kept> {
-    (|| { let f = std::fs::read(path).ok()?; let (body, sum) = f.split_at_checked(f.len().checked_sub(8)?)?; if hash(START, body) != u64::from_le_bytes(sum.try_into().ok()?) { return None } let mut b = body.strip_prefix(b"transplant cache\n")?; if u64::get(&mut b)? != key() { return None }
+    (|| { let f = trusted(path)?; let (body, sum) = f.split_at_checked(f.len().checked_sub(8)?)?; if hash(START, body) != u64::from_le_bytes(sum.try_into().ok()?) { return None } let mut b = body.strip_prefix(b"transplant cache\n")?; if u64::get(&mut b)? != key() { return None }
         let n = usize::get(&mut b)?; (0..n).map(|_| Some((u32::get(&mut b)? as i32, Kept::get(&mut b)?))).collect::<Option<BTreeMap<_, _>>>() })().unwrap_or_default()
 }
 
