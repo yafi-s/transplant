@@ -46,7 +46,8 @@ impl Home { /// Which original register, and which half of it.
 pub struct Segment { /// index of its first instruction in the output
     pub first: usize, /// which original instruction
     pub ins: usize, /// all state is outside: nothing to undo
-    pub clean: bool, pub vec: Vec<u8> }
+    pub clean: bool, /// registers of the program that are borrowed somewhere in it, and those of them that were borrowed before it began
+    pub vec: Vec<u8>, pub held: Vec<u8> }
 
 pub struct Output { pub code: Vec<Instruction>, pub free: Vec<usize>, pub homes: Vec<Home>, pub segments: Vec<Segment> }
 
@@ -226,34 +227,45 @@ fn assign(ops: &mut [Op], f: &mut InstructionInfoFactory, regs: &[usize], used: 
     }
 }
 
+/// Code of one piece with real registers: what it borrows, what goes back at its end, and what was borrowed already.
+struct Piece { ops: Vec<Instruction>, new: Vec<usize>, back: Vec<usize>, held: Vec<usize> }
 fn finish(work: Vec<Work>, homes: Vec<Home>, temps: &[usize], starts: &[(usize, usize)], f: &mut InstructionInfoFactory, data: Vec<Instruction>) -> Result<Output, iced_x86::IcedError> {
     // First the registers, then the marks: which registers have to be saved is known only when all are assigned.
-    let mut most = 0; let mut pieces: Vec<(Vec<Instruction>, Vec<usize>)> = vec![];
-    for w in work {
-        if w.plain { pieces.push((w.ops.into_iter().map(|o| o.i).collect(), vec![])); continue }
+    let mut most = 0; let mut pieces: Vec<Piece> = vec![]; let last = work.len() - 1;
+    // A register that one instruction has borrowed can stay borrowed for the next ones, as long as the program goes straight on and does not need it. Where every
+    // instruction borrows one, saving and returning it each time is most of the work, and each waits for the one before.
+    let aims: std::collections::HashSet<u64> = work.iter().flat_map(|w| &w.ops).map(|o| o.i.near_branch_target()).filter(|t| *t != 0).collect(); let mut touch = vec![!0u16; work.len()]; let mut shut = vec![true; work.len()]; let mut met = vec![true; work.len()];
+    if !crate::native() { for (p, w) in work.iter().enumerate().take(last).skip(1) {
+        let own: std::collections::HashSet<u64> = w.ops.iter().map(|o| o.i.ip()).filter(|a| *a != 0).collect(); let n = w.ops.len(); met[p] = w.ops.first().is_none_or(|o| o.i.ip() == 0 || aims.contains(&o.i.ip()));
+        shut[p] = n == 0 || w.ops.iter().enumerate().any(|(k, o)| foreign(&o.i) || match o.i.flow_control() { FlowControl::Next => false, FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => k + 1 == n || !own.contains(&o.i.near_branch_target()), _ => true });
+        touch[p] = if w.plain { w.ops.iter().fold(0, |a, o| { let u = uses(f, &o.i); a | u.r | u.w }) } else { w.real } as u16 } }
+    // How far ahead a register is wanted by the program, and whether anything before that would like to borrow one.
+    let borrows = |w: &Work| !w.plain && w.asks > temps.len(); let wants: Vec<bool> = work.iter().map(borrows).collect(); let ahead = |p: usize, r: usize| -> (usize, bool) { let mut any = false; for q in p + 1..(p + 40).min(last) { if met[q] || shut[q] || touch[q] >> r & 1 != 0 { return (q - p, any) } any |= wants[q] } (40, any) }; let mut held: Vec<usize> = vec![];
+    for (p, w) in work.into_iter().enumerate() {
+        if w.plain { let was = held.clone(); held.retain(|r| ahead(p, *r).1); let back = was.iter().filter(|r| !held.contains(r)).copied().collect(); pieces.push(Piece { ops: w.ops.into_iter().map(|o| o.i).collect(), new: vec![], back, held: was }); continue }
         let (mut ops, need, real) = (w.ops, w.asks, w.real); let mut regs: Vec<usize> = temps.to_vec();
-        let mut vec = vec![]; for r in (0..16usize).rev() { if regs.len() >= need { break } if real >> r & 1 == 0 && !temps.contains(&r) && !homes.iter().any(|h| h.reg as usize == r) { regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
+        let was = held.clone(); let mut vec = vec![]; if regs.len() < need { regs.extend(&held); let mut can: Vec<usize> = (0..16usize).rev().filter(|r| real >> r & 1 == 0 && !regs.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).collect(); can.sort_by_key(|r| std::cmp::Reverse(ahead(p, *r).0)); for r in can { if regs.len() >= need { break } regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
         let mut used = 0; if w.straight { assign(&mut ops, f, &regs, &mut used, false) } else {
             let vs: Vec<usize> = (VIRTUAL..64).filter(|v| real >> v & 1 != 0).collect(); used = vs.len();
             // Settling upper halves compares registers that may be ours by now; their own values are in the area.
             for i in ops.iter_mut().map(|o| &mut o.i) { if i.code() == Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256 && i.op2_kind() == OpKind::Register && regs[..used].contains(&i.op2_register().number()) { let o = SPILL + 32 * i.op2_register().number() as i64; let ip = i.ip(); *i = Instruction::with3(i.code(), i.op0_register(), i.op1_register(), gs(o))?; i.set_ip(ip) } for (k, v) in vs.iter().enumerate() { swap(i, *v, regs[k], |_| true) } } }
-        most = most.max(used.min(temps.len())); pieces.push((ops.into_iter().map(|o| o.i).collect(), vec));
+        most = most.max(used.min(temps.len())); held.extend(&vec); let all = held.clone(); held.retain(|r| ahead(p, *r).1); let back = all.iter().filter(|r| !held.contains(r)).copied().collect(); pieces.push(Piece { ops: ops.into_iter().map(|o| o.i).collect(), new: vec, back, held: was });
     }
-    let mut free: Vec<usize> = temps[..most].to_vec(); free.extend(homes.iter().map(|h| h.reg as usize)); let mut out: Vec<Instruction> = vec![]; let mut segments: Vec<Segment> = vec![]; let last = pieces.len() - 1;
-    for (p, (ops, vec)) in pieces.into_iter().enumerate() {
-        let real = p > 0 && p < last; let ins = if real { starts[p - 1].1 } else { 0 }; let v8: Vec<u8> = vec.iter().map(|r| *r as u8).collect(); let mut clean = false;
-        if real { segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone() }) }
+    let mut free: Vec<usize> = temps[..most].to_vec(); free.extend(homes.iter().map(|h| h.reg as usize)); let mut out: Vec<Instruction> = vec![]; let mut segments: Vec<Segment> = vec![];
+    for (p, Piece { ops, new: vec, back, held }) in pieces.into_iter().enumerate() {
+        let real = p > 0 && p < last; let ins = if real { starts[p - 1].1 } else { 0 }; let h8: Vec<u8> = held.iter().map(|r| *r as u8).collect(); let v8: Vec<u8> = held.iter().chain(&vec).map(|r| *r as u8).collect(); let mut clean = false;
+        if real { segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone(), held: h8 }) }
         for (k, i) in ops.iter().enumerate() {
             if k == 1 && !vec.is_empty() { for r in &vec { out.push(spill(*r)) } }
             let Some(m) = is_mark(i) else { out.push(*i); continue }; assert_eq!(i.ip(), 0, "label on a mark");
-            let turn = |out: &Vec<Instruction>, segments: &mut Vec<Segment>, c: bool| if real { segments.push(Segment { first: out.len(), ins, clean: c, vec: if c { vec![] } else { v8.clone() } }) };
+            let turn = |out: &Vec<Instruction>, segments: &mut Vec<Segment>, c: bool| if real { segments.push(Segment { first: out.len(), ins, clean: c, vec: if c { vec![] } else { v8.clone() }, held: vec![] }) };
             if matches!(m, mark::SAVE | mark::BACK) { for r in free.iter().chain(if m == mark::BACK { &vec[..] } else { &[] }) { out.push(spill(*r)) } }
             if m == mark::CLEARED { if let Some(r) = free.first() { let x = Register::XMM0 + *r as u32; out.push(Instruction::with3(Code::VEX_Vpxor_xmm_xmm_xmmm128, x, x, x)?); for r in &free { out.push(Instruction::with2(Code::VEX_Vmovdqu_xmmm128_xmm, gs(SPILL + 32 * *r as i64 + 16), x)?) } } }
             if matches!(m, mark::LOAD | mark::BACK | mark::CLEARED) { for h in &homes { out.push(ld(h.reg as usize, h.slot)) } if clean { turn(&out, &mut segments, false); clean = false } } // only now: whoever continues at the saving above has everything outside
             if matches!(m, mark::LEAVE | mark::OUT | mark::CLEARING) { for h in homes.iter().filter(|h| h.written) { out.push(st(h.slot, h.reg as usize)) } }
             if matches!(m, mark::LEAVE | mark::OUT) { for r in free.iter().chain(if m == mark::OUT { &vec[..] } else { &[] }) { out.push(fill(*r)) } turn(&out, &mut segments, true); clean = true }
         }
-        if !vec.is_empty() { for r in &vec { out.push(fill(*r)) } }
+        for r in &back { out.push(fill(*r)) }
     }
     out.extend(data); Ok(Output { code: out, free, homes, segments })
 }

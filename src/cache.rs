@@ -32,7 +32,7 @@ impl<A: Io, B: Io> Io for (A, B) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o
 impl<A: Io, B: Io, C: Io> Io for (A, B, C) { fn put(&self, o: &mut Vec<u8>) { self.0.put(o); self.1.put(o); self.2.put(o) } fn get(b: &mut &[u8]) -> Option<Self> { Some((A::get(b)?, B::get(b)?, C::get(b)?)) } }
 macro_rules! rec { ($t:ident { $($f:ident),* } $($rest:tt)*) => { impl Io for $t { fn put(&self, o: &mut Vec<u8>) { $(self.$f.put(o);)* } fn get(b: &mut &[u8]) -> Option<Self> { $(let $f = Io::get(b)?;)* Some($t { $($f,)* $($rest)* }) } } } }
 rec!(Home { reg, slot, written });
-rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx, ones, zeros, vague } homes: Default::default());
+rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx, ones, zeros, vague, held } homes: Default::default());
 rec!(Kept { regions, units, extra, islands, stops, searched, plain });
 impl Io for Unit {
     // Both versions of a function (`xlate::Quick`) have homes of their own, and none where everything is outside: each list once, and which belongs where.
