@@ -94,8 +94,8 @@ PyTorch training a transformer needs 4.1 s from scratch, 0.6 s for its first wak
 **Language model.** SmolLM2-360M in llama.cpp, frozen in mid-sentence on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
 ([run](https://github.com/yafi-s/transplant/actions/runs/51824521210)).
 
-**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take 1.02 times as long as the same loops compiled for AVX2 (0.53 to 1.70); 1.16 times if the AVX2 build unrolls its loops,
-which compilers do not do by default ([`bench`](bench), measured with 18f6a0c).
+**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.51 to 1.96 for single loops); 1.14 times if the AVX2 build
+unrolls its loops, which compilers do not do by default ([`bench`](bench), [run](https://github.com/yafi-s/transplant/actions/runs/51837697999)).
 
 **What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each run. Thirty correct seconds
 are thirty correct seconds. Earlier versions did fail, with wrong results as well; [`eval/RESULTS.md`](eval/RESULTS.md) lists those runs too.
@@ -109,7 +109,7 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   without a difference in the last complete run ([51831370173](https://github.com/yafi-s/transplant/actions/runs/51831370173), the tool as in de3feb8). In one of six the
   test stops before every single instruction, six million times in all, rebuilds the program's state as for a signal handler, and compares that too. In another sixth it changes the
   program's code while it runs; all 35,693 changes were noticed.
-- 157 deliberate bugs in the translator (`tools/mutants.py`): 141 were caught, the other 16 have no visible effect, each for a reason that is written down
+- 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
 - What random programs cannot see has 75 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
   translation, threads that end, code that changes, libraries that replace each other. 70 of them were seen to fail on a version before their fix.
