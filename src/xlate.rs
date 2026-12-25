@@ -252,6 +252,11 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
     out.code = r.code_buffer; Ok((out, met))
 }
+/// Build the tables that translating needs. Takes several milliseconds the first time.
+pub fn warm() {
+    let mut b = [0u8; 128]; let mut n = 0; for i in [&[0x62u8, 0xf1, 0x74, 0x48, 0x58, 0xc2][..], &[0x62, 0xf2, 0x7d, 0x48, 0x30, 0x0f], &[0xc3]] { b[n..n + i.len()].copy_from_slice(i); n += i.len() } // vaddps, vpmovzxbw, ret
+    let ins: Vec<Instruction> = iced_x86::Decoder::with_ip(64, &b[..n], 0x10000, 0).into_iter().collect(); let _ = translate(&ins, 0x10000, 0x21000, &mut Pool::new(0x20000), |_| false);
+}
 /// Print every translation?
 fn show() -> bool { static S: OnceLock<bool> = OnceLock::new(); *S.get_or_init(|| std::env::var_os("TRANSPLANT_SHOW").is_some()) }
 

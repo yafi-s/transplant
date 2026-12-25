@@ -134,6 +134,7 @@ impl Tracer {
     }
     /// Give every thread of the process an area, so that patched code can run in any of them.
     fn equip(&mut self, tid: i32, pid: i32) -> Result<()> {
+        if !self.th.values().any(|x| x.pid == pid && x.area.is_none() && x.started) { return Ok(()) }
         let held = self.stop_others(tid); let all: Vec<i32> = self.th.iter().filter(|(_, x)| x.pid == pid && x.area.is_none() && x.started).map(|(t, _)| *t).collect();
         for t in all { let a = match self.new_area_for(tid)? { a => a }; let was = self.th[&t].sh.clone(); let k = self.th.get_mut(&t).unwrap(); k.area = Some(a); k.sh = was; self.push(t)?; if t != tid { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { r.gs_base = a; pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize)?; } } }
         for t in held { let _ = pt(libc::PTRACE_CONT, t, 0, 0); } Ok(())
