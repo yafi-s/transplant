@@ -1,0 +1,11 @@
+name: native
+# On runners with AVX-512: keep the other vendor's approximations while everything else runs as it is.
+on: { workflow_dispatch: {}, push: { branches: [main], paths: ['src/approx.rs', 'src/soft.rs', 'src/trace.rs', 'tests/c/approx*.c', '.github/workflows/native.yml'] } }
+jobs:
+  n:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/native.sh

@@ -38,11 +38,12 @@ pub fn step(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem) -> R { step_shaped(c,
 #[derive(Clone, Copy, Debug)]
 pub struct Shape { /// vector length in bytes, 16 for scalar forms
     pub vl: u8, pub scalar: bool, /// elements in memory are doubles
-    pub double: bool }
-impl Shape { pub fn of(i: &Instruction) -> Shape { let o = i.code().op_code(); let scalar = o.is_lig(); Shape { vl: if scalar { 16 } else { 16 << o.l() }, scalar, double: matches!(o.memory_size().element_type(), iced_x86::MemorySize::Float64) } } }
+    pub double: bool, /// `rcpps` and the like: whose approximation is wanted, see `approx`
+    pub approx: u8 }
+impl Shape { pub fn of(i: &Instruction) -> Shape { if crate::approx::is(i.code()) { return Shape { vl: 16, scalar: false, double: false, approx: crate::approx::source() } } let o = i.code().op_code(); let scalar = o.is_lig(); Shape { vl: if scalar { 16 } else { 16 << o.l() }, scalar, double: matches!(o.memory_size().element_type(), iced_x86::MemorySize::Float64), approx: 0 } } }
 
 pub fn step_shaped(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem, shape: Shape) -> R {
-    let vl = shape.vl as usize;
+    if shape.approx != 0 { return crate::approx::step(c, i, m, shape.approx) } let vl = shape.vl as usize;
     let mask = if i.op_mask() == Register::None { !0 } else { c.k[i.op_mask().number()] };
     let mut mxcsr = (c.mxcsr & 0xe040) | 0x1f80;
     match i.rounding_control() {
@@ -56,20 +57,22 @@ pub fn step_shaped(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem, shape: Shape) 
     Ok(done)
 }
 
+/// Effective address of the memory operand, including segment bases.
+pub fn address(c: &Cpu, i: &Instruction) -> u64 {
+    let g = |r: Register| -> u64 { if r == Register::None { 0 } else if r.is_gpr64() { c.gpr[r.number()] } else if r.is_gpr32() { c.gpr[r.number()] & 0xffff_ffff } else { 0 } };
+    let a = if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else {
+        let index = if i.memory_index().is_vector_register() { 0 } else { g(i.memory_index()).wrapping_mul(i.memory_index_scale() as u64) };
+        let mut a = g(i.memory_base()).wrapping_add(index).wrapping_add(i.memory_displacement64());
+        if i.memory_base().is_gpr32() || i.memory_index().is_gpr32() { a &= 0xffff_ffff }
+        a
+    };
+    a.wrapping_add(match i.memory_segment() { Register::FS => c.fs_base, Register::GS => c.gs_base, _ => 0 })
+}
+
 impl Ctx<'_> {
     pub fn evex(&self) -> bool { self.i.encoding() == EncodingKind::EVEX }
     /// Effective address of the memory operand, including segment bases.
-    pub fn addr(&self) -> u64 {
-        let i = self.i;
-        let g = |r: Register| -> u64 { if r == Register::None { 0 } else if r.is_gpr64() { self.c.gpr[r.number()] } else if r.is_gpr32() { self.c.gpr[r.number()] & 0xffff_ffff } else { 0 } };
-        let a = if i.is_ip_rel_memory_operand() { i.ip_rel_memory_address() } else {
-            let index = if i.memory_index().is_vector_register() { 0 } else { g(i.memory_index()).wrapping_mul(i.memory_index_scale() as u64) };
-            let mut a = g(i.memory_base()).wrapping_add(index).wrapping_add(i.memory_displacement64());
-            if i.memory_base().is_gpr32() || i.memory_index().is_gpr32() { a &= 0xffff_ffff }
-            a
-        };
-        a.wrapping_add(match i.memory_segment() { Register::FS => self.c.fs_base, Register::GS => self.c.gs_base, _ => 0 })
-    }
+    pub fn addr(&self) -> u64 { address(self.c, self.i) }
     /// Read operand `n` as a vector of `len` bytes made of `es`-byte elements. Handles registers, plain memory and embedded broadcast.
     /// Memory elements whose mask bit is clear in `live` are not accessed and read as zero (AVX-512 fault suppression).
     pub fn src(&mut self, n: u32, len: usize, es: usize, live: u64) -> Result<[u8; 64], Fault> {
