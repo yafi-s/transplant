@@ -12,7 +12,8 @@ pub struct Unit { /// the original code: stretches of it, and a hash over all
     pub at: u64, pub code: Vec<u8>, pub map: Vec<(u64, u64)>, pub back: BTreeMap<u64, Back>, /// original address, upper halves needed there, validity bytes needed there, room for a jump
     pub side: Vec<(u64, (u32, u32, bool))>, pub free: Vec<usize>, pub homes: Arc<Vec<Home>>, /// jumps written into the original code: from, to, bytes that were changed
     pub jumps: Vec<(u64, u64, u8)>, /// generated at run time: may be replaced by other code
-    pub loose: bool }
+    pub loose: bool, /// see `xlate::Translation`
+    pub copies: Vec<(u64, u64, u64)>, pub sites: Vec<(u64, u64)>, pub stale: Vec<u64> }
 /// Everything known about one process.
 #[derive(Clone, Default)]
 pub struct Kept { /// code regions: address, bytes in use, constants at the start
@@ -32,9 +33,9 @@ rec!(Home { reg, slot, written });
 rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx } homes: Default::default());
 rec!(Kept { regions, units, extra, islands, stops, searched });
 impl Io for Unit {
-    fn put(&self, o: &mut Vec<u8>) { self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o) }
+    fn put(&self, o: &mut Vec<u8>) { self.from.put(o); self.hash.put(o); self.at.put(o); self.code.put(o); self.map.put(o); self.back.iter().map(|(a, b)| (*a, b.clone())).collect::<Vec<_>>().put(o); self.side.put(o); self.free.put(o); self.homes.to_vec().put(o); self.jumps.put(o); self.loose.put(o); self.copies.put(o); self.sites.put(o); self.stale.put(o) }
     fn get(b: &mut &[u8]) -> Option<Self> {
-        let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; let back: Vec<(u64, Back)> = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?; u.loose = Io::get(b)?;
+        let mut u = Unit { from: Io::get(b)?, hash: Io::get(b)?, at: Io::get(b)?, code: Io::get(b)?, map: Io::get(b)?, ..Default::default() }; let back: Vec<(u64, Back)> = Io::get(b)?; u.side = Io::get(b)?; u.free = Io::get(b)?; u.homes = Arc::new(Io::get(b)?); u.jumps = Io::get(b)?; u.loose = Io::get(b)?; u.copies = Io::get(b)?; u.sites = Io::get(b)?; u.stale = Io::get(b)?;
         // the homes are those of the whole function, except where everything is outside
         u.back = back.into_iter().map(|(a, mut x)| { if !x.clean { x.homes = u.homes.clone() } (a, x) }).collect(); Some(u)
     }

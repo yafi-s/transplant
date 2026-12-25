@@ -2,7 +2,7 @@
 """Does seqtest have teeth? Put one deliberate bug at a time into a copy of the translator and count the random programs until it is caught.
 usage: mutants.py REPO WORKDIR [NAME-PART] [MAX-PROGRAMS] [SHARD/SHARDS]      (WORKDIR gets a copy of the sources and its own target directory)"""
 import os, re, shutil, subprocess, sys, time
-X, S, O = "src/xlate.rs", "src/soft.rs", "src/opt.rs"
+X, S, O, A = "src/xlate.rs", "src/soft.rs", "src/opt.rs", "src/xlate/approx.rs"
 M = [
  # name, file, text, replacement, occurrences
  ("pack: validity byte only for non-zero upper halves (2f869dd)", X, "b[V as usize..][..32].fill(1); for n in 0..8 {", "for n in 0..32 { b[V as usize + n] = (z[n][32..] != [0; 32]) as u8 } for n in 0..8 {", 1),
@@ -125,9 +125,22 @@ M = [
  ("widening: first half computed before the second is loaded", X, "if i.op1_kind() == OpKind::Memory && halves == 2 && raises(m) {", "if false {", 1),
  ("model: flags raised in the program are lost", S, "b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());", "", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),
+ # the approximations of another vendor
+ ("approx: this CPU's own instruction is left in place", X, "if !foreign(i.code()) { let z", "if !crate::needs_avx512(i.code()) { let z", 1),
+ ("approx: table of the other kind", A, "crate::approx::table(root)", "crate::approx::table(!root)", 1),
+ ("approx: tiny results computed", A, "0x7e7f_ffff", "0x7f7f_ffff", 1),
+ ("approx: infinities and NaNs computed", A, "if root { 0x7f7f_ffff }", "if root { 0x7fff_ffff }", 1),
+ ("approx: zeros and denormals computed", A, "self.i3(or, bad, bad, all)?;", "", 1),
+ ("approx: parity of the exponent wrong way round", A, "self.i3(add, idx, src, m)?; 24 }", "let _ = m; self.i(Instruction::with2(pick(VEX_Vmovdqa_xmm_xmmm128, VEX_Vmovdqa_ymm_ymmm256), idx, src))?; 24 }", 1),
+ ("approx: sign of a reciprocal lost", A, "self.i3(or, val, val, src)? }", "}", 1),
+ ("approx: old scalar form clears the rest", A, "self.i(Instruction::with3(Code::Insertps_xmm_xmmm32_imm8, x(d), gs(BUF), 0u32))? }", "self.a.add_instruction(m)? }", 1),
+ ("approx: scalar takes the rest from the destination", A, "dx, x(i.op1_register().number()), vx)", "dx, dx, vx)", 1),
+ ("approx: scalar loads sixteen bytes", A, "(true, Some(m)) => Instruction::with2(VEX_Vbroadcastss_xmm_m32, src, m)", "(true, Some(m)) => Instruction::with2(VEX_Vmovdqu_xmm_xmmm128, src, m)", 1),
+ ("approx: borrowed registers not returned for the model", A, "self.asked = true; self.unborrow()?;", "self.asked = true;", 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
 HARMLESS = {
+ "(unmodified)": "this is the translator as it is",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
@@ -136,15 +149,17 @@ HARMLESS = {
  "copy removed although the copy is written in place": "the next test in the same loop refuses that too",
  "home written while a lowering is outside": "between OUT and BACK no slot is touched",
  "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
+ "room: places calls return to": "whatever covers such a place covers the end of the call before it, which is refused already",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
  "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
 }
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
-    for at, (name, file, old, new, count, *more) in enumerate(M):
+    # The first one changes nothing. If that is "caught", so is everything after it, for the wrong reason.
+    for at, (name, file, old, new, count, *more) in enumerate([("(unmodified)", X, "use area::*;\n", "use area::*;\n", 1)] + M):
         if part not in name or at % n != k: continue
-        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
+        shutil.copytree(repo, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "target")); [os.utime(src + "/" + q) for q in (X, S, O, A)]; p = src + "/" + file; t = open(p).read(); subs = [(old, new)] + list(more)
         for a, b in subs:
             if t.count(a) != count: print(f"STALE  {name}: text occurs {t.count(a)} times"); break
             t = t.replace(a, b)

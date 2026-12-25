@@ -27,6 +27,16 @@ impl Functions {
     pub fn len(&self) -> usize { self.sorted.len() }
     pub fn is_empty(&self) -> bool { self.sorted.is_empty() }
 
+    /// Places inside functions that direct jumps in other functions lead to: the way back from a cold part that the compiler has put elsewhere, or
+    /// hand-written code with several beginnings. `b` is the code at `at`. Found by looking at every byte, so some of them may not be real.
+    pub fn crossings(&self, b: &[u8], at: u64) -> Vec<u64> {
+        let f: Vec<(u64, u64)> = self.sorted.iter().map(|(a, b)| (*a, *b)).collect(); if f.is_empty() || b.len() < 8 { return vec![] } let end = at + b.len() as u64; let n = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(1 + b.len() / (1 << 20)); let step = b.len() / n + 1; let f = &f;
+        let look = |lo: usize, hi: usize| { let mut v = vec![]; for i in lo..hi.min(b.len() - 6) {
+            let n = match b[i] { 0xe9 => 5, 0x0f if b[i + 1] & 0xf0 == 0x80 => 6, _ => continue }; let from = at + i as u64; let to = (from + n as u64).wrapping_add_signed(i32::from_le_bytes(b[i + n - 4..i + n].try_into().unwrap()) as i64); if to < at || to >= end { continue }
+            let k = f.partition_point(|x| x.0 <= to); if k == 0 { continue } let (a, z) = f[k - 1]; if to != a && to < z && !(a <= from && from < z) { v.push(to) } } v };
+        let mut v: Vec<u64> = std::thread::scope(|s| (0..n).map(|k| s.spawn(move || look(k * step, (k + 1) * step))).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()); v.sort(); v.dedup(); v
+    }
+
     /// Bounds from the unwind table in memory, and from the symbol tables of the file: hand-written code often has only those.
     pub fn of(m: &mut dyn Mem, base: u64, file: &str) -> Functions {
         let mut f = Functions::load(m, base).unwrap_or_default(); if let Some(v) = Functions::symbols(m, base, file) { for (a, b) in v { let free = f.sorted.range(..b).next_back().is_none_or(|x| *x.1 <= a); if free { f.sorted.insert(a, b); } } } f
