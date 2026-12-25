@@ -182,6 +182,22 @@ the other runs, and they are reported whatever comes out.
 - **Not repeated:** freezing, `transplant+trap`, `transplant+soft`, moves between machines with AVX-512, Dr.avx, Intel SDE.
 - **The steps:** two halves of the wakes. `full.py --third` writes their requests.
 
+## Fourth registered run
+
+Written before it started, and after the results of the first three were known. After the third run a review of the supervisor found eight more faults, each shown with a program (commit b15c835 lists them). Correcting them changed how the
+supervisor reaches a program's memory, what it does when a wait is interrupted, and what a wake keeps for the next one. So the results of the third run do not hold for the corrected version, which is the one we publish. The
+question is whether it does as well. Its results are not added to those of the other runs, and they are reported whatever comes out.
+
+- **The tool:** commit `@TOOL@`, on `dev/start`. Named on 2026-12-25, before the run started. Every step uses it, and it does not change.
+- **Its tests:** @TESTS@
+- **What the faults mean for the earlier runs.** All eight are in e36101c. The five that we tried with de3feb8, the version of the second run, are there too. Two could make a later wake continue with a wrong upper half: if it loads another library than the
+  first wake at the same address, and if a child process has the number that another program had in an earlier wake. The programs of this evaluation do neither. We do not expect the other results to change.
+- **Snapshots, wakes, machines and the definition of success** are those of the third run, `criu`, `transplant`, a fresh start, `transplant+cached`, and `transplant+third` for one snapshot in three. The older version in the same jobs is now e36101c.
+- **Moves between two CPUs that both have AVX-512** (`torch_tf`, `in_handler`) are repeated as in the second run, because the way signals are delivered has changed.
+- **Main numbers:** passes of first and second wakes, every failure, speed against a fresh start, and the time to the first line beside the older version. Differences of a few percent in that time mean nothing (see the rehearsal above).
+- **What would count as worse:** any snapshot that passed in the third run and does not here. We will say so and look for the reason, also if a repetition passes.
+- **The steps:** two halves of the wakes and the moves. `full.py --fourth` writes their requests.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.
