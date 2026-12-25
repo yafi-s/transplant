@@ -23,7 +23,8 @@ pub struct Kept { /// code regions: address, bytes in use, constants at the star
     pub searched: u64, /// functions on some thread's stack that have no AVX-512 in them
     pub plain: Vec<(u64, u64)>, /// functions of the C library and the versions that take their place, with the files and the CPU this holds for (`Tracer::redispatch`)
     pub exchanged: (u64, Vec<(u64, u64)>), /// bounds of functions that only a list of the whole file could tell
-    pub known: Vec<(u64, u64)> }
+    pub known: Vec<(u64, u64)>, /// what was mapped when the last two were noted (`trace::layout`)
+    pub place: u64 }
 
 trait Io: Sized { fn put(&self, o: &mut Vec<u8>); fn get(b: &mut &[u8]) -> Option<Self>; fn put_all(v: &[Self], o: &mut Vec<u8>) { for x in v { x.put(o) } } fn get_all(n: usize, b: &mut &[u8]) -> Option<Vec<Self>> { let mut v = Vec::with_capacity(n); for _ in 0..n { v.push(Self::get(b)?) } Some(v) } }
 impl Io for u8 { fn put(&self, o: &mut Vec<u8>) { o.push(*self) } fn get(b: &mut &[u8]) -> Option<Self> { let (x, r) = b.split_first()?; *b = r; Some(*x) } fn put_all(v: &[Self], o: &mut Vec<u8>) { o.extend_from_slice(v) } fn get_all(n: usize, b: &mut &[u8]) -> Option<Vec<Self>> { let (x, r) = b.split_at_checked(n)?; *b = r; Some(x.to_vec()) } }
@@ -39,13 +40,13 @@ rec!(Home { reg, slot, written });
 rec!(Back { end, ip, vec, gpr, free, clean, next, exact, flags, mx, ones, zeros, vague, held } homes: Default::default());
 impl Io for Kept {
     // PyTorch leaves ten megabytes, nearly all of them in the units. With their lengths known several CPUs can read them at once.
-    fn put(&self, o: &mut Vec<u8>) { self.regions.put(o); self.units.len().put(o); for u in &self.units { let at = o.len(); 0usize.put(o); u.put(o); let n = o.len() - at - 8; o[at..at + 8].copy_from_slice(&n.to_le_bytes()) } self.extra.put(o); self.islands.put(o); self.stops.put(o); self.searched.put(o); self.plain.put(o); self.exchanged.put(o); self.known.put(o) }
+    fn put(&self, o: &mut Vec<u8>) { self.regions.put(o); self.units.len().put(o); for u in &self.units { let at = o.len(); 0usize.put(o); u.put(o); let n = o.len() - at - 8; o[at..at + 8].copy_from_slice(&n.to_le_bytes()) } self.extra.put(o); self.islands.put(o); self.stops.put(o); self.searched.put(o); self.plain.put(o); self.exchanged.put(o); self.known.put(o); self.place.put(o) }
     fn get(b: &mut &[u8]) -> Option<Self> {
         let regions = Io::get(b)?; let n = usize::get(b)?; if n > b.len() { return None } let mut parts = vec![]; for _ in 0..n { let l = usize::get(b)?; let (x, r) = b.split_at_checked(l)?; *b = r; parts.push(x) }
         let one = |x: &[u8]| { let mut x = x; Unit::get(&mut x).filter(|_| x.is_empty()) }; let cpus = if parts.iter().map(|p| p.len()).sum::<usize>() < 1 << 18 { 1 } else { std::thread::available_parallelism().map_or(2, |n| n.get()).min(8) };
         let units: Option<Vec<Unit>> = if cpus == 1 { parts.into_iter().map(one).collect() } else {
             let next = std::sync::atomic::AtomicUsize::new(0); let mut got: Vec<(usize, Option<Unit>)> = std::thread::scope(|s| (0..cpus).map(|_| s.spawn(|| { let mut v = vec![]; loop { let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(p) = parts.get(k) else { return v }; v.push((k, one(p))) } })).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()); got.sort_by_key(|x| x.0); got.into_iter().map(|x| x.1).collect() };
-        Some(Kept { regions, units: units?, extra: Io::get(b)?, islands: Io::get(b)?, stops: Io::get(b)?, searched: Io::get(b)?, plain: Io::get(b)?, exchanged: Io::get(b)?, known: Io::get(b)? })
+        Some(Kept { regions, units: units?, extra: Io::get(b)?, islands: Io::get(b)?, stops: Io::get(b)?, searched: Io::get(b)?, plain: Io::get(b)?, exchanged: Io::get(b)?, known: Io::get(b)?, place: Io::get(b)? })
     }
 }
 impl Io for Unit {
@@ -102,7 +103,13 @@ mod tests {
     #[test]
     fn each_version_keeps_its_own_homes() {
         let home = |reg: u8| Arc::new(vec![Home { reg, slot: 32 * reg as i64, written: reg == 3 }]); let mut u = Unit { homes: home(3), ..Default::default() };
-        for (a, homes, clean) in [(1, home(3), false), (2, Arc::default(), true), (3, home(5), false), (4, home(3), false)] { u.back.insert(a, Back { homes, clean, ..Default::default() }); }
-        let mut o = vec![]; u.put(&mut o); let v = Unit::get(&mut &o[..]).unwrap(); assert_eq!(v.homes, u.homes); for (a, b) in &u.back { assert_eq!(v.back[a].homes, b.homes, "{a}") }
+        for (a, homes, clean) in [(1, home(3), false), (2, Arc::default(), true), (3, home(5), false), (4, home(3), false)] { u.back.push((a, Back { homes, clean, ..Default::default() })); }
+        let mut o = vec![]; u.put(&mut o); let v = Unit::get(&mut &o[..]).unwrap(); assert_eq!(v.homes, u.homes); for ((a, b), (_, c)) in u.back.iter().zip(&v.back) { assert_eq!(c.homes, b.homes, "{a}") } assert_eq!(u.back.len(), v.back.len());
+    }
+    #[test]
+    fn all_that_is_kept_comes_back() {
+        let unit = |n: usize| Unit { at: n as u64, code: vec![n as u8; 40_000 + n], map: vec![(1, 2); n], ..Default::default() }; let k = Kept { units: (0..40).map(unit).collect(), plain: vec![(3, 4)], exchanged: (5, vec![(6, 7)]), known: vec![(8, 9)], place: 10, searched: 11, ..Default::default() };
+        let mut o = vec![]; k.put(&mut o); let mut b = &o[..]; let v = Kept::get(&mut b).unwrap(); assert!(b.is_empty()); assert_eq!((v.plain, v.exchanged, v.known, v.place, v.searched), (k.plain, k.exchanged, k.known, 10, 11));
+        for (n, u) in v.units.iter().enumerate() { assert_eq!((u.at, &u.code, u.map.len()), (n as u64, &vec![n as u8; 40_000 + n], n)) } assert_eq!(v.units.len(), 40); assert!(Kept::get(&mut &o[..o.len() - 1]).is_none());
     }
 }
