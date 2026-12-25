@@ -8,6 +8,8 @@ use crate::state::*;
 use iced_x86::{EncodingKind, Instruction, OpKind, Register, RoundingControl};
 
 mod fp;
+/// The lines `vrcp14` and `vrsqrt14` are made of, which the translation reads from a table of its own.
+pub(crate) use fp::{RCP14, RSQRT14};
 mod int;
 
 /// One instruction with its operands resolved.
