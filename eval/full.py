@@ -9,7 +9,7 @@
 import json, os, re, sys
 H = os.path.dirname(os.path.abspath(__file__)); step, tool = sys.argv[1:3]; run = sys.argv[3] if len(sys.argv) > 3 else None
 assert re.fullmatch("[0-9a-f]{40}", tool), "give the full commit of the tool, so that every step uses the same"; assert step == "1" or run, "which run froze the programs?"
-main = dict(window=30, minutes=150, methods="criu,transplant,transplant+cached,transplant+trap,transplant+soft"); both = dict(window=30, minutes=150, methods="criu,transplant")
+main = dict(window=30, minutes=150, methods="criu,transplant,transplant+cached,transplant+trap,transplant+soft"); both = dict(window=30, minutes=150, methods="criu,transplant", fresh=False)
 q = {"1": dict(main, snapshots=3, machines_per_program=2, part=[1, 2]), "2": dict(main, part=[2, 2]), "dravx": dict(both, methods="criu,transplant,dravx", os="ubuntu-22.04"), "sde": both,
      "vendor": dict(both, window=15, minutes=60, programs=["torch_tf", "in_handler"], every_machine=True, control_methods="criu,transplant")}[step]
 q = dict(note=f"registered run, step {step}", tool=tool, **({"reuse_run": run} if run else {}), **q); p = f"{H}/requests/sde.json" if step == "sde" else f"{H}/request.json"

@@ -195,3 +195,7 @@ Their results are in [`RESULTS.md`](RESULTS.md).
   are therefore reported by direction.
 - `torch_tf`, `in_handler` and, as a diagnostic, `torch_ops` get a run of their own between machines with AVX-512: snapshots with `cpuinfo.img`, transplant without any hint, plain CRIU beside it.
   `torch_ops` is not counted.
+- While the registered run was going on: our script had lost the function that writes down what a program without output is doing (deleted by mistake in 8618a75). A wake that printed fewer than three lines was
+  therefore recorded as "harness error" instead of "stalled". In the first half this hit 9 controls with `transplant+soft` and no other wake. The function is back from the Dr.avx step on; the second half still
+  ran without it. A harness error counts as a failure. The controls hit by it are repeated in a run of their own, reported next to the first ones.
+- The steps for Dr.avx, Intel SDE and moves between machines with AVX-512 make no fresh starts, to save time: speeds against a fresh start come only from the two halves.

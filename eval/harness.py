@@ -163,6 +163,21 @@ def attach(method, pids, log, how="stopped"):
             try: os.kill(p, signal.SIGCONT)
             except OSError: pass
     return ps, r
+def states(sid, tool):
+    """What every thread of a hung tree is doing, seen twice, half a second apart. `syscall` ends with stack pointer and instruction pointer."""
+    def at(ip, pid):
+        for l in read(f"/proc/{pid}/maps").decode(errors="replace").splitlines():
+            a, b = (int(x, 16) for x in l.split()[0].split("-"))
+            if a <= ip < b: return f"{l.split()[5] if len(l.split()) > 5 else 'anonymous'} {l.split()[1]}+{ip - a + int(l.split()[2], 16):#x}"
+    def look():
+        o = []
+        for pid in members(sid) + ([tool.pid] if tool else []):
+            for t in sorted(os.listdir(f"/proc/{pid}/task"), key=int):
+                b = f"/proc/{pid}/task/{t}"; q = read(b + "/syscall").decode().split(); st = read(b + "/status").decode(); v = lambda k: re.search(k + r":\s*(.*)", st); ip = int(q[-1], 16) if len(q) > 2 else None; x = (read(b + "/stat").decode().rsplit(")", 1)[1].split() or [""] * 20)
+                o.append(dict(pid=pid, tid=int(t), name=read(b + "/comm").decode().strip(), state=v("State")[1], tracer=v("TracerPid")[1], wchan=read(b + "/wchan").decode(), syscall=" ".join(q), ip=hex(ip) if ip else None, at=at(ip, pid) if ip else None, pending=v("SigPnd")[1], blocked=v("SigBlk")[1], cpu_ticks=int(x[11]) + int(x[12])))
+        return o
+    try: a = look(); time.sleep(0.5); return [a, look()]
+    except Exception as e: return repr(e)
 def tail(s, n=1200): return s[-n:].decode(errors="replace")
 QUIET = "(output of Intel SDE is not published)"
 def wake1(p, m, s, truth, method):
@@ -237,7 +252,7 @@ def wake(snaps, o, methods, names):
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
                 for method in [x for x in group if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
-                    except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
+                    except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"], result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)
                     if method in ("sde", "dravx") and m["snap"] == 0: scratch(o, p, truth, src, m["src"], method)
                     if method == "transplant" and "criu" in group and os.environ.get("EVAL_FRESH") != "0": fresh(o, p, truth, src, m["src"], pair=m["snap"])   # alternating: wake, fresh start, wake, ...

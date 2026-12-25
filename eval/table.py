@@ -11,6 +11,8 @@ for d in DIRS:
     if not os.path.exists(d + "host.json"): continue
     h = json.load(open(d + "host.json")); hosts[d] = h
     for n, l in (("wake", rows), ("fresh", fresh), ("skipped", skipped), ("selftest", selft)): l += [dict(r, host=h["cpu"], a512=h["avx512"], res=rid(d)) for r in lines(f"{d}{n}.jsonl")]
+at = {(r["artifact"], r["prog"], r["snap"]): r["where"] for r in rows if "where" in r}
+for r in rows: r.setdefault("where", at.get((r["artifact"], r["prog"], r["snap"]), {}))   # a fault of our script left it out; the snapshot is the same for every method
 def wilson(k, n):
     if not n: return "-"
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
@@ -21,7 +23,7 @@ def tool():
     """The commit the tool was built from, and the last commit of main with the same src/, if git can tell."""
     import subprocess
     git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip(); o = []
-    for c in sorted({open(f).read().strip() for d in DIRS for f in glob.glob(f"{d}commit")}):
+    for c in sorted({open(f).read().strip() for d in DIRS for f in glob.glob(f"{d}commit") if d in hosts and any(m.startswith("transplant") for m in hosts[d]["methods"])}):
         t = git("rev-parse", f"{c}:src"); m = next((x for x in git("log", "--first-parent", "--format=%h", "-400", git("merge-base", c, "origin/main") or c).split() if git("rev-parse", f"{x}:src") == t), None) if t else None; o.append(f"{c[:7]}" + (f", src/ as in main at {m}" if m else ""))
     return "; ".join(o) or "unknown"
 print(f"Tool: {tool()}. Woken on: {', '.join(sorted({r['host'] for r in T})) or 'no machine without AVX-512'}. A snapshot is one freezing; a wake is one attempt to restore it. One snapshot can be woken several times.\n")
