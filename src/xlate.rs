@@ -728,7 +728,7 @@ impl Gen<'_> {
     /// may be writing them: whole dwords go through vpmaskmovd, the rest one byte at a time.
     fn store_bytes(&mut self, i: &Instruction, vl: usize, es: usize, t: &[Register]) -> Result<bool, IcedError> {
         use Code::*; let Some(mm) = mem(i, 0) else { return Ok(false) }; let halves = if vl == 64 { 2 } else { 1 }; let k = i.op_mask().number(); let src = i.op1_register().number(); let m = self.gpr(i)?; let g = self.gpr(i)?; let a = self.gpr(i)?; let b = self.gpr(i)?; let ge = g.full_register32();
-        self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; let at = |r: Register, off: i64| MemoryOperand::with_base_displ(r, off); let ones = self.pool.at([0xff; 32]);
+        self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; let seg = i.segment_prefix(); let at = move |r: Register, off: i64| in_segment(seg, MemoryOperand::with_base_displ(r, off)); let ones = self.pool.at([0xff; 32]);
         for h in 0..halves { // t0 = byte mask, t1 = dwords that are written completely, t2 = data
             self.mask(k, es, h, t[0])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? }
             self.i3(VEX_Vpcmpeqd_ymm_ymm_ymmm256, t[1], t[0], rip(ones))?; let d: Src = if src < 16 && h == 0 { y(src).into() } else { gs(half(src, h)).into() }; self.ld(t[2], d)?; self.st(gs(BUF + 32 * h as i64), t[2])?; self.i(Instruction::with3(VEX_Vpmaskmovd_m256_ymm_ymm, at(a, 32 * h as i64), t[1], t[2]))?;
@@ -736,7 +736,7 @@ impl Gen<'_> {
         // the bytes that are left, by position
         for h in 0..halves { self.ld(t[1], gs(BUF + 64 + 32 * h as i64))?; self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, m.full_register32(), t[1]))?; let mut top = self.a.create_label(); let mut end = self.a.create_label();
             self.i(Instruction::with2(Test_rm32_r32, m.full_register32(), m.full_register32()))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r32_rm32, ge, m.full_register32()))?;
-            let bl = low8(b); self.i(Instruction::with2(Movzx_r32_rm8, b.full_register32(), MemoryOperand::new(g, Register::None, 1, BUF + 32 * h as i64, 8, false, Register::GS)))?; self.i(Instruction::with2(Mov_rm8_r8, MemoryOperand::new(a, g, 1, 32 * h as i64, 1, false, Register::None), bl))?;
+            let bl = low8(b); self.i(Instruction::with2(Movzx_r32_rm8, b.full_register32(), MemoryOperand::new(g, Register::None, 1, BUF + 32 * h as i64, 8, false, Register::GS)))?; self.i(Instruction::with2(Mov_rm8_r8, MemoryOperand::new(a, g, 1, 32 * h as i64, 1, false, seg), bl))?;
             self.i(Instruction::with2(VEX_Blsr_r32_rm32, m.full_register32(), m.full_register32()))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; }
         self.restore_flags()?; Ok(true)
     }
@@ -780,7 +780,7 @@ impl Gen<'_> {
         // v = index of the lowest set bit; c counts the elements done
         self.i(Instruction::with2(Tzcnt_r32_rm32, r32(v), r32(g)))?;
         if expand { self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 128), v))?; self.i(load(v, b(c, BUF)))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 136), v))?; self.i(Instruction::with2(Mov_rm64_r64, gs(BUF + 144), a))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 128)))?; self.i(Instruction::with2(Mov_r64_rm64, v, gs(BUF + 136)))?; self.i(store(b(a, BUF + 64), v))?; self.i(Instruction::with2(Mov_r64_rm64, a, gs(BUF + 144)))? }
-        else { self.i(load(v, b(v, BUF)))?; if tomem { self.i(store(MemoryOperand::with_base_index_scale(a, c, s), v))? } else { self.i(store(b(c, BUF + 64), v))? } }
+        else { self.i(load(v, b(v, BUF)))?; if tomem { self.i(store(in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a, c, s)), v))? } else { self.i(store(b(c, BUF + 64), v))? } }
         self.i(Instruction::with1(Inc_rm32, r32(c)))?; self.i(Instruction::with2(VEX_Blsr_r32_rm32, r32(g), r32(g)))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         if !tomem { let d = i.op0_register().number();
             if !expand && i.zeroing_masking() { /* elements past the count are already zero */ }
@@ -916,6 +916,9 @@ impl Gen<'_> {
 
 fn low8(r: Register) -> Register { match r { Register::RAX => Register::AL, Register::RCX => Register::CL, Register::RDX => Register::DL, Register::RBX => Register::BL, Register::RSI => Register::SIL, Register::RDI => Register::DIL, _ => Register::R8L + (r.number() as u32 - 8) } }
 fn half(r: usize, h: usize) -> i64 { if r < 16 { UP + 32 * r as i64 } else { HI + 64 * (r as i64 - 16) + 32 * h as i64 } }
+
+/// `lea` computes an address without the base of a segment. What is accessed through such a register needs the prefix again.
+fn in_segment(seg: Register, mut m: MemoryOperand) -> MemoryOperand { m.segment_prefix = seg; m }
 
 #[derive(Clone, Copy)]
 enum Src { R(Register), M(MemoryOperand) }

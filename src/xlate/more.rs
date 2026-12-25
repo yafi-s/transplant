@@ -124,8 +124,8 @@ impl Gen<'_> {
         use Code::*; let [m, j, a, v] = g; let (m32, j32) = (m.full_register32(), j.full_register32()); let Some(mm) = mem(i, 0) else { unreachable!() };
         self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; self.i(Instruction::with2(Mov_r32_rm32, m32, kslot(i)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, m32, (1u32 << n) - 1))? }
         let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm32_r32, m32, m32))?; self.a.je(end)?;
-        for (scan, last) in [(Bsr_r32_rm32, es - 1), (Bsf_r32_rm32, 0)] { self.i(Instruction::with2(scan, j32, m32))?; let mut p = Instruction::with2(Or_rm8_imm8, MemoryOperand::new(a, j, es as u32, last as i64, 1, false, Register::None), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
-        self.a.set_label(&mut top)?; self.i(Instruction::with2(Bsf_r32_rm32, j32, m32))?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF, 8, false, Register::GS); let to = MemoryOperand::with_base_index_scale(a, j, es as u32);
+        for (scan, last) in [(Bsr_r32_rm32, es - 1), (Bsf_r32_rm32, 0)] { self.i(Instruction::with2(scan, j32, m32))?; let mut p = Instruction::with2(Or_rm8_imm8, MemoryOperand::new(a, j, es as u32, last as i64, 1, false, i.segment_prefix()), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+        self.a.set_label(&mut top)?; self.i(Instruction::with2(Bsf_r32_rm32, j32, m32))?; let from = MemoryOperand::new(Register::None, j, es as u32, BUF, 8, false, Register::GS); let to = in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a, j, es as u32));
         if es == 1 { self.i(Instruction::with2(Movzx_r32_rm8, v.full_register32(), from))?; self.i(Instruction::with2(Mov_rm8_r8, to, low8(v)))? } else { self.i(Instruction::with2(Movzx_r32_rm16, v.full_register32(), from))?; self.i(Instruction::with2(Mov_rm16_r16, to, Register::AX + v.number() as u32))? }
         self.i(Instruction::with2(VEX_Blsr_r32_rm32, m32, m32))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; self.restore_flags()
     }
@@ -688,7 +688,7 @@ impl Gen<'_> {
             // as many elements as are selected, from consecutive addresses, all read before anything is written
             select(self)?; self.i(Instruction::with2(Popcnt_r64_rm64, m, m))?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
             let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?;
-            move_element(self, element(BUF, c), MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32))?; self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with1(Dec_rm64, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+            move_element(self, element(BUF, c), in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32)))?; self.i(Instruction::with1(Inc_rm64, c))?; self.i(Instruction::with1(Dec_rm64, m))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         }
         select(self)?; self.i(Instruction::with2(Xor_r32_rm32, c.full_register32(), c.full_register32()))?;
         { let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, m, m))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r64_rm64, j, m))?;
@@ -698,9 +698,9 @@ impl Gen<'_> {
             // c elements to consecutive addresses: the first and last byte are probed before anything is written
             let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.i(Instruction::with2(Test_rm64_r64, c, c))?; self.a.je(end)?;
             self.i(Instruction::with2(Lea_r64_m, j, MemoryOperand::with_base_index_scale(a.unwrap(), c, es as u32)))?;
-            for probe in [MemoryOperand::with_base_displ(j, -1), MemoryOperand::with_base(a.unwrap())] { let mut p = Instruction::with2(Or_rm8_imm8, probe, 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+            for probe in [MemoryOperand::with_base_displ(j, -1), MemoryOperand::with_base(a.unwrap())].map(|m| in_segment(i.segment_prefix(), m)) { let mut p = Instruction::with2(Or_rm8_imm8, probe, 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
             self.i(Instruction::with2(Xor_r32_rm32, j.full_register32(), j.full_register32()))?; self.a.set_label(&mut top)?;
-            move_element(self, MemoryOperand::with_base_index_scale(a.unwrap(), j, es as u32), element(BUF + 64, j))?; self.i(Instruction::with1(Inc_rm64, j))?; self.i(Instruction::with2(Cmp_r64_rm64, j, c))?; self.a.jb(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
+            move_element(self, in_segment(i.segment_prefix(), MemoryOperand::with_base_index_scale(a.unwrap(), j, es as u32)), element(BUF + 64, j))?; self.i(Instruction::with1(Inc_rm64, j))?; self.i(Instruction::with2(Cmp_r64_rm64, j, c))?; self.a.jb(top)?; self.a.set_label(&mut end)?; self.a.nop()?;
         }
         self.restore_flags()?;
         if !tomem { let d = i.op0_register().number(); for h in 0..halves { self.ld(t[h], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.low128(t[h])? } if d < 16 && h == 0 { self.ld(y(d), t[h])? } else { self.st(gs(half(d, h)), t[h])? } } }
