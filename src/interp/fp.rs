@@ -3,6 +3,9 @@
 //! Results must match hardware bit for bit, including NaN payloads and denormals. Instructions with a VEX twin are run by the
 //! host itself through inline assembly (which keeps operand order), under the MXCSR value in `Ctx::mxcsr`. The rest is integer
 //! arithmetic on the encodings, element by element, so it does not depend on the host.
+//!
+//! Exception flags: only active elements may raise them, so the host is given harmless values for the others; integer arithmetic returns
+//! its flags next to the result. `Ctx::flags` collects them, and `step_shaped` drops them for instructions that suppress exceptions.
 use super::*;
 use iced_x86::{Mnemonic::*};
 use std::arch::asm;
@@ -10,12 +13,18 @@ use std::arch::asm;
 /// Run one VEX instruction on both 256-bit halves under MXCSR `$mx`. In the template `{d}` starts as the old destination and
 /// also takes the result, `{p}` and `{q}` hold the sources. `$si` and `$so` are the bytes consumed and produced per half.
 macro_rules! host { ($mx:expr, $op:expr, $d:expr, $p:expr, $q:expr, $si:literal, $so:literal) => {{
-    let (d, p, q, new, mut old) = (&$d, &$p, &$q, $mx, 0u32); let mut o = [0u8; 96];
-    for h in 0..2 { unsafe { asm!("stmxcsr [{o}]", "ldmxcsr [{n}]", "vmovups {d}, [{a}]", "vmovups {p}, [{b}]", "vmovups {q}, [{c}]", $op, "vmovups [{t}], {d}", "ldmxcsr [{o}]",
+    let (d, p, q, new, mut old, mut raised, mut all) = (&$d, &$p, &$q, $mx, 0u32, 0u32, 0u32); let mut o = [0u8; 96];
+    for h in 0..2 { unsafe { asm!("stmxcsr [{o}]", "ldmxcsr [{n}]", "vmovups {d}, [{a}]", "vmovups {p}, [{b}]", "vmovups {q}, [{c}]", $op, "stmxcsr [{f}]", "vmovups [{t}], {d}", "ldmxcsr [{o}]", f = in(reg) &mut raised,
         n = in(reg) &new, o = in(reg) &mut old, a = in(reg) d.as_ptr().add(h * $si), b = in(reg) p.as_ptr().add(h * $si), c = in(reg) q.as_ptr().add(h * $si), t = in(reg) o.as_mut_ptr().add(h * $so),
-        d = out(ymm_reg) _, p = out(ymm_reg) _, q = out(ymm_reg) _, options(nostack)) } }
-    let mut r = [0u8; 64]; r.copy_from_slice(&o[..64]); r
+        d = out(ymm_reg) _, p = out(ymm_reg) _, q = out(ymm_reg) _, options(nostack)) } all |= raised & 63; }
+    let mut r = [0u8; 64]; r.copy_from_slice(&o[..64]); (r, all)
 }}}
+
+// Exception flags, as in MXCSR.
+const IE: u32 = 1; const DE: u32 = 2; const ZE: u32 = 4; const OE: u32 = 8; const UE: u32 = 16; const PE: u32 = 32;
+/// A value and the exceptions raised in computing it.
+type V = (u64, u32);
+fn when(c: bool, f: u32) -> u32 { if c { f } else { 0 } }
 
 /// A binary floating-point format: number of fraction bits and exponent bits. Values are handled as their encodings in a `u64`.
 #[derive(Clone, Copy)]
@@ -29,6 +38,8 @@ fn shr(v: u64, d: i64, neg: bool, rc: u32) -> u64 {
     let (d, v) = (d.min(100), v as u128); let (q, rem, half) = ((v >> d) as u64, v & ((1 << d) - 1), 1u128 << (d - 1));
     q + match rc { 0 => rem > half || rem == half && q & 1 == 1, 1 => neg && rem != 0, 2 => !neg && rem != 0, _ => false } as u64
 }
+/// Does `shr` have to round?
+fn lossy(v: u64, d: i64) -> bool { d > 0 && (d > 63 && v != 0 || d <= 63 && v & ((1 << d) - 1) != 0) }
 fn rc(mx: u32) -> u32 { mx >> 13 & 3 }
 
 impl F {
@@ -47,6 +58,11 @@ impl F {
     fn zero(self, x: u64) -> bool { x & !self.sign() == 0 }
     /// Denormals become signed zeros when MXCSR.DAZ is set.
     fn daz(self, x: u64, mx: u32) -> u64 { if mx & 0x40 != 0 && x & self.inf() == 0 { x & self.sign() } else { x } }
+    fn denormal(self, x: u64) -> bool { x & self.inf() == 0 && !self.zero(x) }
+    /// Flags for looking at `x`: signalling NaN, or a denormal that is not taken for zero.
+    fn look(self, x: u64, mx: u32) -> u32 { when(self.snan(x), IE) | when(self.denormal(self.daz(x, mx)), DE) }
+    /// The same for two operands: a NaN hides that the other one is denormal.
+    fn look2(self, a: u64, b: u64, mx: u32) -> u32 { let f = self.look(a, mx) | self.look(b, mx); if self.nan(a) || self.nan(b) { f & !DE } else { f } }
     /// Exponent and significand of a finite non-zero number: `sig / 2^63 * 2^exp` with bit 63 of `sig` set.
     fn unpack(self, x: u64) -> (i64, u64) {
         let (e, f) = ((x & self.inf()) >> self.m, x & ((1 << self.m) - 1));
@@ -54,22 +70,22 @@ impl F {
         let lz = f.leading_zeros(); (1 - self.bias() - self.m as i64 + 63 - lz as i64, f << lz)
     }
     /// The inverse of `unpack`, rounded and range-checked as MXCSR says. Tininess is detected after rounding.
-    fn pack(self, neg: bool, exp: i64, sig: u64, mx: u32) -> u64 {
+    fn pack(self, neg: bool, exp: i64, sig: u64, mx: u32) -> V {
         let (s, rc, drop) = (if neg { self.sign() } else { 0 }, rc(mx), 63 - self.m as i64); let r = shr(sig, drop, neg, rc); let top = exp + (r >> (self.m + 1)) as i64;
-        if top > self.bias() { return s | self.inf() - (rc == 3 || rc == 1 && !neg || rc == 2 && neg) as u64 }
-        if top < 1 - self.bias() { return s | if mx & 0x8000 != 0 { 0 } else { shr(sig, drop + 1 - self.bias() - exp, neg, rc) } }
-        s | (((exp + self.bias() - 1) << self.m) as u64).wrapping_add(r)
+        if top > self.bias() { return (s | self.inf() - (rc == 3 || rc == 1 && !neg || rc == 2 && neg) as u64, OE | PE) }
+        if top < 1 - self.bias() { if mx & 0x8000 != 0 { return (s, UE | PE) } let d = drop + 1 - self.bias() - exp; return (s | shr(sig, d, neg, rc), when(lossy(sig, d), UE | PE)) }
+        (s | (((exp + self.bias() - 1) << self.m) as u64).wrapping_add(r), when(lossy(sig, drop), PE))
     }
-    fn from_int(self, v: u64, signed: bool, mx: u32) -> u64 {
-        let neg = signed && (v as i64) < 0; let a = if neg { v.wrapping_neg() } else { v }; if a == 0 { return 0 }
+    fn from_int(self, v: u64, signed: bool, mx: u32) -> V {
+        let neg = signed && (v as i64) < 0; let a = if neg { v.wrapping_neg() } else { v }; if a == 0 { return (0, 0) }
         let lz = a.leading_zeros(); self.pack(neg, 63 - lz as i64, a << lz, mx)
     }
     /// Convert to a `w`-bit integer; NaN and out-of-range values give the integer indefinite.
-    fn to_int(self, x: u64, w: u32, signed: bool, rc: u32, mx: u32) -> u64 {
-        let (x, max) = (self.daz(x, mx), ones(w as usize)); let bad = if signed { 1 << (w - 1) } else { max };
-        if self.zero(x) { return 0 } if x & self.inf() == self.inf() { return bad }
-        let (exp, sig) = self.unpack(x); if exp > 63 { return bad } let neg = self.neg(x); let q = shr(sig, 63 - exp, neg, rc);
-        match (signed, neg) { (true, true) if q <= bad => q.wrapping_neg() & max, (true, false) if q < bad => q, (false, false) if q <= max => q, (false, true) if q == 0 => 0, _ => bad }
+    fn to_int(self, x: u64, w: u32, signed: bool, rc: u32, mx: u32) -> V {
+        let (x, max) = (self.daz(x, mx), ones(w as usize)); let bad = (if signed { 1 << (w - 1) } else { max }, IE);
+        if self.zero(x) { return (0, 0) } if x & self.inf() == self.inf() { return bad }
+        let (exp, sig) = self.unpack(x); if exp > 63 { return bad } let neg = self.neg(x); let q = shr(sig, 63 - exp, neg, rc); let f = when(lossy(sig, 63 - exp), PE);
+        match (signed, neg) { (true, true) if q <= bad.0 => (q.wrapping_neg() & max, f), (true, false) if q < bad.0 => (q, f), (false, false) if q <= max => (q, f), (false, true) if q == 0 => (0, f), _ => bad }
     }
     /// How `a` compares with `b`: 1 less, 2 equal, 4 greater, 8 unordered.
     fn rel(self, a: u64, b: u64, mx: u32) -> u8 {
@@ -77,44 +93,44 @@ impl F {
         let key = |x: u64| { let x = self.daz(x, mx); let a = (x & !self.sign()) as i64; if self.neg(x) { -a } else { a } };
         match key(a).cmp(&key(b)) { std::cmp::Ordering::Less => 1, std::cmp::Ordering::Equal => 2, _ => 4 }
     }
-    /// Round to a multiple of `2^-M`, where the immediate holds M and the rounding mode.
-    fn rndscale(self, x: u64, imm: u8, mx: u32) -> u64 {
-        if self.nan(x) { return x | self.quiet() }
-        let x = self.daz(x, mx); if self.is_inf(x) || self.zero(x) { return x }
-        let ((exp, sig), m, neg) = (self.unpack(x), (imm >> 4) as i64, self.neg(x)); if exp + m >= self.m as i64 { return x }
-        let q = shr(sig, 63 - exp - m, neg, imm_rc(imm, mx)); if q == 0 { return x & self.sign() }
-        let lz = q.leading_zeros(); self.pack(neg, 63 - lz as i64 - m, q << lz, mx)
+    /// Round to a multiple of `2^-M`, where the immediate holds M and the rounding mode, and says whether being inexact counts.
+    fn rndscale(self, x: u64, imm: u8, mx: u32) -> V {
+        if self.nan(x) { return (x | self.quiet(), when(self.snan(x), IE)) }
+        let x = self.daz(x, mx); if self.is_inf(x) || self.zero(x) { return (x, 0) }
+        let ((exp, sig), m, neg) = (self.unpack(x), (imm >> 4) as i64, self.neg(x)); if exp + m >= self.m as i64 { return (x, 0) }
+        let f = when(imm & 8 == 0 && lossy(sig, 63 - exp - m), PE); let q = shr(sig, 63 - exp - m, neg, imm_rc(imm, mx)); if q == 0 { return (x & self.sign(), f) }
+        let lz = q.leading_zeros(); (self.pack(neg, 63 - lz as i64 - m, q << lz, mx).0, f)
     }
-    fn scalef(self, a: u64, b: u64, mx: u32) -> u64 {
-        let (a, b, q) = (self.daz(a, mx), self.daz(b, mx), self.quiet()); let s = a & self.sign();
-        if self.nan(a) { return if self.nan(b) || self.snan(a) || !self.is_inf(b) { a | q } else if self.neg(b) { 0 } else { self.inf() } }
-        if self.nan(b) { return b | q }
-        if self.is_inf(b) { return match (self.neg(b), self.is_inf(a), self.zero(a)) { (true, true, _) | (false, _, true) => self.indef(), (true, ..) => s, _ => s | self.inf() } }
-        if self.is_inf(a) || self.zero(a) { return a }
-        let by = if self.zero(b) { 0 } else if self.unpack(b).0 > 15 { if self.neg(b) { -40000 } else { 40000 } } else { self.to_int(b, 64, true, 1, 0) as i64 };
-        let (e, sig) = self.unpack(a); self.pack(s != 0, e + by, sig, mx)
+    fn scalef(self, a: u64, b: u64, mx: u32) -> V {
+        let f = self.look2(a, b, mx); let (a, b, q) = (self.daz(a, mx), self.daz(b, mx), self.quiet()); let s = a & self.sign();
+        if self.nan(a) { return (if self.nan(b) || self.snan(a) || !self.is_inf(b) { a | q } else if self.neg(b) { 0 } else { self.inf() }, f) }
+        if self.nan(b) { return (b | q, f) }
+        if self.is_inf(b) { return match (self.neg(b), self.is_inf(a), self.zero(a)) { (true, true, _) | (false, _, true) => (self.indef(), IE), (true, ..) => (s, f), _ => (s | self.inf(), f) } }
+        if self.is_inf(a) || self.zero(a) { return (a, f) }
+        let by = if self.zero(b) { 0 } else if self.unpack(b).0 > 15 { if self.neg(b) { -40000 } else { 40000 } } else { self.to_int(b, 64, true, 1, 0).0 as i64 };
+        let (e, sig) = self.unpack(a); let r = self.pack(s != 0, e + by, sig, mx); (r.0, r.1 | f)
     }
-    fn getexp(self, x: u64, mx: u32) -> u64 {
-        let x = self.daz(x, mx);
-        if self.nan(x) { x | self.quiet() } else if self.is_inf(x) { self.inf() } else if self.zero(x) { self.sign() | self.inf() } else { self.from_int(self.unpack(x).0 as u64, true, 0) }
+    fn getexp(self, x: u64, mx: u32) -> V {
+        let f = self.look(x, mx); let x = self.daz(x, mx);
+        (if self.nan(x) { x | self.quiet() } else if self.is_inf(x) { self.inf() } else if self.zero(x) { self.sign() | self.inf() } else { self.from_int(self.unpack(x).0 as u64, true, 0).0 }, f)
     }
-    fn getmant(self, x: u64, imm: u8, mx: u32) -> u64 {
-        if self.nan(x) { return x | self.quiet() }
-        let x = self.daz(x, mx); let s = if imm & 4 != 0 { 0 } else { x & self.sign() }; if self.zero(x) { return s | self.one() }
-        if self.neg(x) && imm & 8 != 0 { return self.indef() } if self.is_inf(x) { return s | self.one() }
+    fn getmant(self, x: u64, imm: u8, mx: u32) -> V {
+        let f = self.look(x, mx); if self.nan(x) { return (x | self.quiet(), f) }
+        let x = self.daz(x, mx); let s = if imm & 4 != 0 { 0 } else { x & self.sign() }; if self.zero(x) { return (s | self.one(), f) }
+        if self.neg(x) && imm & 8 != 0 { return (self.indef(), IE) } if self.is_inf(x) { return (s | self.one(), f) }
         let (exp, sig) = self.unpack(x); let half = match imm & 3 { 0 => false, 1 => exp & 1 != 0, 2 => true, _ => sig >> 62 & 1 != 0 };
-        s | self.one() - ((half as u64) << self.m) | sig << 1 >> (64 - self.m)
+        (s | self.one() - ((half as u64) << self.m) | sig << 1 >> (64 - self.m), f)
     }
     /// vrange: immediate bits 1:0 choose min, max, min or max by magnitude; bits 3:2 choose the sign.
-    fn range(self, a: u64, b: u64, imm: u8, mx: u32) -> u64 {
-        let (q, m) = (self.quiet(), !self.sign());
-        if self.snan(a) { return a | q } if self.snan(b) { return b | q }
+    fn range(self, a: u64, b: u64, imm: u8, mx: u32) -> V {
+        let (q, m) = (self.quiet(), !self.sign()); let f = self.look2(a, b, mx);
+        if self.snan(a) { return (a | q, f) } if self.snan(b) { return (b | q, f) }
         let (a, b) = (self.daz(a, mx), self.daz(b, mx));
         let v = if self.nan(b) { a } else if self.nan(a) { b } else {
             let key = |x: u64| { let k = (x & m) as i64; if self.neg(x) { -k - 1 } else { k } }; let abs = |x: u64| ((x & m) as i64, key(x));
             let less = if imm & 2 != 0 { abs(a) < abs(b) } else { key(a) < key(b) }; if less == (imm & 1 == 0) { a } else { b }
         };
-        match imm >> 2 & 3 { 0 => v & m | a & self.sign(), 1 => v, 2 => v & m, _ => v | self.sign() }
+        (match imm >> 2 & 3 { 0 => v & m | a & self.sign(), 1 => v, 2 => v & m, _ => v | self.sign() }, f)
     }
     fn class(self, x: u64, imm: u8, mx: u32) -> bool {
         let (x, neg) = (self.daz(x, mx), self.neg(x)); let (zero, fin, den) = (self.zero(x), x & self.inf() != self.inf(), x & self.inf() == 0);
@@ -125,23 +141,25 @@ impl F {
     fn rcp14(self, x: u64, mx: u32) -> u64 {
         if self.nan(x) { return x | self.quiet() }
         let x = self.daz(x, mx); let s = x & self.sign(); if self.is_inf(x) { return s } if self.zero(x) { return s | self.inf() }
-        let (exp, sig) = self.unpack(x); let (e, r) = if sig == 1 << 63 { (-exp, sig) } else { (-exp - 1, approx(&RCP14, sig << 1 >> 48)) }; self.pack(s != 0, e, r, mx & !0x6000)
+        let (exp, sig) = self.unpack(x); let (e, r) = if sig == 1 << 63 { (-exp, sig) } else { (-exp - 1, approx(&RCP14, sig << 1 >> 48)) }; self.pack(s != 0, e, r, mx & !0x6000).0
     }
     fn rsqrt14(self, x: u64, mx: u32) -> u64 {
         if self.nan(x) { return x | self.quiet() }
         let x = self.daz(x, mx); if self.zero(x) { return x | self.inf() } if self.neg(x) { return self.indef() } if self.is_inf(x) { return 0 }
         let (exp, sig) = self.unpack(x); let half = -(exp >> 1); let odd = exp as u64 & 1;
-        if sig == 1 << 63 && odd == 0 { self.pack(false, half, sig, 0) } else { self.pack(false, half - 1, approx(&RSQRT14, odd << 15 | sig << 1 >> 49), 0) }
+        if sig == 1 << 63 && odd == 0 { self.pack(false, half, sig, 0).0 } else { self.pack(false, half - 1, approx(&RSQRT14, odd << 15 | sig << 1 >> 49), 0).0 }
     }
     /// vfixupimm: classify `x`, look up the 4-bit response in `table`, and return the value it names.
-    fn fixup(self, d: u64, x: u64, table: u64, mx: u32) -> u64 {
+    /// The immediate names the classes that count as invalid or as a division by zero.
+    fn fixup(self, d: u64, x: u64, table: u64, imm: u8, mx: u32) -> V {
         let x = self.daz(x, mx); let (s, one) = (self.sign(), self.one());
         let token = if self.snan(x) { 1 } else if self.nan(x) { 0 } else if self.zero(x) { 2 } else if x == one { 3 } else { match (self.is_inf(x), self.neg(x)) { (true, true) => 4, (true, false) => 5, (false, true) => 6, _ => 7 } };
-        let max = self.inf() - 1; let is64 = self.m == 52;
-        match table >> (token * 4) & 15 {
+        let max = self.inf() - 1; let is64 = self.m == 52; let b = |n: u32| imm >> n & 1 != 0;
+        let f = match token { 1 => when(b(4), IE), 2 => when(b(0), ZE) | when(b(1), IE), 3 => when(b(2), ZE) | when(b(3), IE), 4 => when(b(5), IE), 5 => when(b(7), IE), 6 => when(b(6), IE), _ => 0 };
+        (match table >> (token * 4) & 15 {
             0 => d, 1 => x, 2 => x | self.inf() | self.quiet(), 3 => self.indef(), 4 => s | self.inf(), 5 => self.inf(), 6 => x & s | self.inf(), 7 => s, 8 => 0, 9 => s | one, 10 => one, 11 => one - (1 << self.m),
             12 => if is64 { 0x4056_8000_0000_0000 } else { 0x42b4_0000 }, 13 => if is64 { 0x3ff9_21fb_5444_2d18 } else { 0x3fc9_0fdb }, 14 => max, _ => s | max,
-        }
+        }, f)
     }
 }
 /// Significand of vrcp14 and vrsqrt14: the top 6 bits of the 16-bit argument choose a line `(a - b * low 10 bits) / 512`.
@@ -176,6 +194,11 @@ fn get(v: &[u8; 64], es: usize, j: usize) -> u64 { let mut b = [0; 8]; b[..es].c
 /// Build a vector of `n` elements of `es` bytes.
 fn gen(n: usize, es: usize, f: impl Fn(usize) -> u64) -> [u8; 64] { let mut o = [0; 64]; for j in 0..n { o[j * es..][..es].copy_from_slice(&f(j).to_le_bytes()[..es]) } o }
 
+/// The same for elements with flags; those of active elements are added to `x.flags`.
+fn each(x: &mut Ctx, n: usize, es: usize, f: impl Fn(usize) -> V) -> [u8; 64] { let mut o = [0; 64]; for j in 0..n { if x.mask >> j & 1 == 0 { continue } let v = f(j); o[j * es..][..es].copy_from_slice(&v.0.to_le_bytes()[..es]); x.flags |= v.1 } o }
+/// `v` with `fill` in place of every element that takes no part.
+fn quiet(v: [u8; 64], es: usize, n: usize, mask: u64, fill: u64) -> [u8; 64] { gen(64 / es, es, |j| if j < n && mask >> j & 1 != 0 { get(&v, es, j) } else { fill }) }
+
 /// Single to bfloat16: nearest even, denormal inputs count as zero, MXCSR is not consulted.
 fn bf16(x: u32) -> u64 { (match x >> 23 & 255 { 0 => x >> 16 & 0x8000, 255 => x >> 16 | if x & 0x7f_ffff != 0 { 0x40 } else { 0 }, _ => (x + 0x7fff + (x >> 16 & 1)) >> 16 }) as u64 }
 
@@ -187,7 +210,7 @@ fn put(x: &mut Ctx, r: &[u8; 64], es: usize, scalar: bool, upper: u32) -> R {
     x.c.z[x.i.op0_register().number()] = v; Ok(true)
 }
 
-type Twin = fn(u32, &[u8; 64], &[u8; 64], &[u8; 64]) -> [u8; 64];
+type Twin = fn(u32, &[u8; 64], &[u8; 64], &[u8; 64]) -> ([u8; 64], u32);
 /// Element-wise instructions with a VEX twin. The function takes MXCSR, the old destination and two sources (a lone source is the
 /// second); the number is the register operand that supplies the upper part of a scalar result.
 fn arith(m: iced_x86::Mnemonic) -> Option<(Twin, u32)> {
@@ -227,42 +250,44 @@ pub fn step(x: &mut Ctx) -> R {
             let signed = matches!(m, Vcvtps2dq | Vcvttps2dq | Vcvtpd2dq | Vcvttpd2dq | Vcvtps2qq | Vcvttps2qq | Vcvtpd2qq | Vcvttpd2qq | Vcvtss2si | Vcvttss2si | Vcvtsd2si | Vcvttsd2si);
             let trunc = matches!(m, Vcvttps2dq | Vcvttps2udq | Vcvttpd2dq | Vcvttpd2udq | Vcvttps2qq | Vcvttps2uqq | Vcvttpd2qq | Vcvttpd2uqq | Vcvttss2si | Vcvttss2usi | Vcvttsd2si | Vcvttsd2usi); let mode = if trunc { 3 } else { rc(mx) };
             let (es, to) = (f.es(), x.i.op0_register());
-            if to.is_gpr() { let v = x.src(1, es, es, all)?; x.c.gpr[to.number()] = f.to_int(get(&v, es, 0), to.size() as u32 * 8, signed, mode, mx); return Ok(true) }
+            if to.is_gpr() { let v = x.src(1, es, es, all)?; let r = f.to_int(get(&v, es, 0), to.size() as u32 * 8, signed, mode, mx); x.c.gpr[to.number()] = r.0; x.flags |= r.1; return Ok(true) }
             let ws = if matches!(m, Vcvtps2qq | Vcvttps2qq | Vcvtps2uqq | Vcvttps2uqq | Vcvtpd2qq | Vcvttpd2qq | Vcvtpd2uqq | Vcvttpd2uqq) { 8 } else { 4 }; let n = vl / es.max(ws);
-            let v = x.src(1, n * es, es, x.mask)?; x.put(&gen(n, ws, |j| f.to_int(get(&v, es, j), ws as u32 * 8, signed, mode, mx)), n * ws, ws)
+            let v = x.src(1, n * es, es, x.mask)?; let r = each(x, n, ws, |j| f.to_int(get(&v, es, j), ws as u32 * 8, signed, mode, mx)); x.put(&r, n * ws, ws)
         }
         Vcvtdq2ps | Vcvtudq2ps | Vcvtqq2ps | Vcvtuqq2ps | Vcvtdq2pd | Vcvtudq2pd | Vcvtqq2pd | Vcvtuqq2pd => {
             let f = if matches!(m, Vcvtdq2ps | Vcvtudq2ps | Vcvtqq2ps | Vcvtuqq2ps) { S } else { D }; let ws = if matches!(m, Vcvtdq2ps | Vcvtudq2ps | Vcvtdq2pd | Vcvtudq2pd) { 4 } else { 8 };
             let signed = matches!(m, Vcvtdq2ps | Vcvtqq2ps | Vcvtdq2pd | Vcvtqq2pd); let n = vl / ws.max(f.es());
-            let v = x.src(1, n * ws, ws, x.mask)?; x.put(&gen(n, f.es(), |j| f.from_int(int(get(&v, ws, j), ws, signed), signed, mx)), n * f.es(), f.es())
+            let v = x.src(1, n * ws, ws, x.mask)?; let r = each(x, n, f.es(), |j| f.from_int(int(get(&v, ws, j), ws, signed), signed, mx)); x.put(&r, n * f.es(), f.es())
         }
         Vcvtsi2ss | Vcvtusi2ss | Vcvtsi2sd | Vcvtusi2sd => {
             let f = if matches!(m, Vcvtsi2ss | Vcvtusi2ss) { S } else { D }; let signed = matches!(m, Vcvtsi2ss | Vcvtsi2sd);
             let (v, ws) = if x.i.op2_kind() == OpKind::Register { let r = x.i.op2_register(); (x.c.gpr[r.number()], r.size()) } else { let ws = x.i.memory_size().size(); (get(&x.src(2, ws, ws, all)?, ws, 0), ws) };
-            put(x, &gen(1, 8, |_| f.from_int(int(v, ws, signed), signed, mx)), f.es(), true, 1)
+            let r = each(x, 1, 8, |_| f.from_int(int(v, ws, signed), signed, mx)); put(x, &r, f.es(), true, 1)
         }
         // float to float
-        Vcvtps2pd => { let v = x.src(1, vl / 2, 4, x.mask)?; x.put(&host!(mx, "vcvtps2pd {d}, {p:x}", v, v, v, 16, 32), vl, 8) }
-        Vcvtss2sd => { let v = x.src(2, 4, 4, x.mask)?; put(x, &host!(mx, "vcvtps2pd {d}, {p:x}", v, v, v, 16, 32), 8, true, 1) }
-        Vcvtpd2ps => { let v = x.src(1, vl, 8, x.mask)?; x.put(&host!(mx, "vcvtpd2ps {d:x}, {p}", v, v, v, 32, 16), vl / 2, 4) }
-        Vcvtsd2ss => { let v = x.src(2, 8, 8, x.mask)?; put(x, &host!(mx, "vcvtpd2ps {d:x}, {p}", v, v, v, 32, 16), 4, true, 1) }
-        Vcvtph2ps => { let v = x.src(1, vl / 2, 2, x.mask)?; x.put(&host!(mx, "vcvtph2ps {d}, {p:x}", v, v, v, 16, 32), vl, 4) }
-        Vcvtps2ph => { let v = x.src(1, vl, 4, all)?; let mx = mx & !0x6000 | imm_rc(imm, mx) << 13; x.put(&host!(mx, "vcvtps2ph {d:x}, {p}, 4", v, v, v, 32, 16), vl / 2, 2) }
+        Vcvtps2pd => { let v = quiet(x.src(1, vl / 2, 4, x.mask)?, 4, vl / 8, x.mask, 0); let r = host!(mx, "vcvtps2pd {d}, {p:x}", v, v, v, 16, 32); x.flags |= r.1; x.put(&r.0, vl, 8) }
+        Vcvtss2sd => { let v = quiet(x.src(2, 4, 4, x.mask)?, 4, 1, x.mask, 0); let r = host!(mx, "vcvtps2pd {d}, {p:x}", v, v, v, 16, 32); x.flags |= r.1; put(x, &r.0, 8, true, 1) }
+        Vcvtpd2ps => { let v = quiet(x.src(1, vl, 8, x.mask)?, 8, vl / 8, x.mask, 0); let r = host!(mx, "vcvtpd2ps {d:x}, {p}", v, v, v, 32, 16); x.flags |= r.1; x.put(&r.0, vl / 2, 4) }
+        Vcvtsd2ss => { let v = quiet(x.src(2, 8, 8, x.mask)?, 8, 1, x.mask, 0); let r = host!(mx, "vcvtpd2ps {d:x}, {p}", v, v, v, 32, 16); x.flags |= r.1; put(x, &r.0, 4, true, 1) }
+        Vcvtph2ps => { let v = quiet(x.src(1, vl / 2, 2, x.mask)?, 2, vl / 4, x.mask, 0); let r = host!(mx, "vcvtph2ps {d}, {p:x}", v, v, v, 16, 32); x.flags |= r.1; x.put(&r.0, vl, 4) }
+        Vcvtps2ph => { let v = quiet(x.src(1, vl, 4, all)?, 4, vl / 4, x.mask, 0); let mx = mx & !0x6000 | imm_rc(imm, mx) << 13; let r = host!(mx, "vcvtps2ph {d:x}, {p}, 4", v, v, v, 32, 16); x.flags |= r.1; x.put(&r.0, vl / 2, 2) }
         Vcvtneps2bf16 => { let v = u32s(&x.src(1, vl, 4, x.mask)?); x.put(&gen(vl / 4, 2, |j| bf16(v[j])), vl / 2, 2) }
         Vcvtne2ps2bf16 => { let (a, b) = (u32s(&x.src(1, vl, 4, all)?), u32s(&x.src(2, vl, 4, all)?)); let n = vl / 4; x.put(&gen(vl / 2, 2, |j| bf16(if j < n { b[j] } else { a[j - n] })), vl, 2) }
         Vdpbf16ps => {
             // Two fused steps, odd pair first; denormals are zeros and rounding is to nearest whatever MXCSR says.
             let (d, a, b) = (x.old_dst(), u32s(&x.src(1, vl, 4, all)?), u32s(&x.src(2, vl, 4, x.mask)?)); let hi = |v: [u32; 16]| of32(v.map(|x| x & 0xffff_0000)); let lo = |v: [u32; 16]| of32(v.map(|x| x << 16));
-            let t = host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", d, hi(a), hi(b), 32, 32); x.put(&host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", t, lo(a), lo(b), 32, 32), vl, 4)
+            let t = host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", d, hi(a), hi(b), 32, 32).0; x.put(&host!(0x9fc0u32, "vfmadd231ps {d}, {p}, {q}", t, lo(a), lo(b), 32, 32).0, vl, 4)
         }
         Vcmpps | Vcmppd | Vcmpss | Vcmpsd => {
             // Relations (less, equal, greater, unordered) for which predicate 0..15 is true; 16..31 differ only in signalling.
             const TRUE_FOR: [u8; 16] = [2, 1, 3, 8, 13, 14, 12, 7, 10, 9, 11, 0, 5, 6, 4, 15];
-            let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); let want = TRUE_FOR[imm as usize & 15];
+            let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); let want = TRUE_FOR[imm as usize & 15]; let loud = matches!(imm & 3, 1 | 2) != (imm & 16 != 0);
+            for j in (0..n).filter(|j| x.mask >> j & 1 != 0) { let (a, b) = (get(&a, es, j), get(&b, es, j)); x.flags |= f.look2(a, b, mx) | when(loud && (f.nan(a) || f.nan(b)), IE) }
             x.putk((0..n).fold(0, |k, j| k | ((f.rel(get(&a, es, j), get(&b, es, j), mx) & want != 0) as u64) << j), n)
         }
         Vcomiss | Vcomisd | Vucomiss | Vucomisd => {
             let (a, b) = (x.src(0, 16, es, all)?, x.src(1, es, es, all)?);
+            let (p, q) = (get(&a, es, 0), get(&b, es, 0)); x.flags |= f.look2(p, q, mx) | when(matches!(m, Vcomiss | Vcomisd) && (f.nan(p) || f.nan(q)), IE);
             x.c.rflags = x.c.rflags & !0x8d5 | match f.rel(get(&a, es, 0), get(&b, es, 0), mx) { 8 => 0x45, 4 => 0, 1 => 1, _ => 0x40 }; Ok(true)
         }
         Vfpclassps | Vfpclasspd | Vfpclassss | Vfpclasssd => { let v = x.src(1, len, es, x.mask)?; x.putk((0..n).fold(0, |k, j| k | (f.class(get(&v, es, j), imm, mx) as u64) << j), n) }
@@ -270,24 +295,25 @@ pub fn step(x: &mut Ctx) -> R {
             let (a, b) = (x.src(1, vl, es, all)?, x.src(2, vl, es, x.mask)?); let (k, z) = (x.mask, x.i.zeroing_masking()); x.mask = all;
             x.put(&gen(n, es, |j| if k >> j & 1 != 0 { get(&b, es, j) } else if z { 0 } else { get(&a, es, j) }), vl, es)
         }
-        Vrndscaleps | Vrndscalepd | Vrndscaless | Vrndscalesd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.rndscale(get(&v, es, j), imm, mx)), es, scalar, 1) }
+        Vrndscaleps | Vrndscalepd | Vrndscaless | Vrndscalesd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.rndscale(get(&v, es, j), imm, mx)); put(x, &r, es, scalar, 1) }
         Vreduceps | Vreducepd | Vreducess | Vreducesd => {
-            let v = x.src(last, len, es, x.mask)?; let mx2 = mx & !0x6000 | imm_rc(imm, mx) << 13; let whole = gen(n, es, |j| f.rndscale(get(&v, es, j), imm, mx));
-            let r = if es == 4 { host!(mx2, "vsubps {d}, {p}, {q}", v, v, whole, 32, 32) } else { host!(mx2, "vsubpd {d}, {p}, {q}", v, v, whole, 32, 32) };
-            put(x, &gen(n, es, |j| if f.is_inf(get(&v, es, j)) { 0 } else { get(&r, es, j) }), es, scalar, 1)
+            let v = quiet(x.src(last, len, es, x.mask)?, es, n, x.mask, 0); let mx2 = mx & !0x6000 | imm_rc(imm, mx) << 13; let whole = gen(n, es, |j| f.rndscale(get(&v, es, j), imm, mx).0);
+            let r = if es == 4 { host!(mx2, "vsubps {d}, {p}, {q}", v, v, whole, 32, 32) } else { host!(mx2, "vsubpd {d}, {p}, {q}", v, v, whole, 32, 32) }.0;
+            let r = each(x, n, es, |j| { let e = get(&v, es, j); (if f.is_inf(e) { 0 } else { get(&r, es, j) }, f.rndscale(e, imm, mx).1) }); put(x, &r, es, scalar, 1)
         }
-        Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.getexp(get(&v, es, j), mx)), es, scalar, 1) }
-        Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.getmant(get(&v, es, j), imm, mx)), es, scalar, 1) }
+        Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.getexp(get(&v, es, j), mx)); put(x, &r, es, scalar, 1) }
+        Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.getmant(get(&v, es, j), imm, mx)); put(x, &r, es, scalar, 1) }
         Vrcp14ps | Vrcp14pd | Vrcp14ss | Vrcp14sd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.rcp14(get(&v, es, j), mx)), es, scalar, 1) }
         Vrsqrt14ps | Vrsqrt14pd | Vrsqrt14ss | Vrsqrt14sd => { let v = x.src(last, len, es, x.mask)?; put(x, &gen(n, es, |j| f.rsqrt14(get(&v, es, j), mx)), es, scalar, 1) }
-        Vscalefps | Vscalefpd | Vscalefss | Vscalefsd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); put(x, &gen(n, es, |j| f.scalef(get(&a, es, j), get(&b, es, j), mx)), es, scalar, 1) }
-        Vrangeps | Vrangepd | Vrangess | Vrangesd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); put(x, &gen(n, es, |j| f.range(get(&a, es, j), get(&b, es, j), imm, mx)), es, scalar, 1) }
+        Vscalefps | Vscalefpd | Vscalefss | Vscalefsd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); let r = each(x, n, es, |j| f.scalef(get(&a, es, j), get(&b, es, j), mx)); put(x, &r, es, scalar, 1) }
+        Vrangeps | Vrangepd | Vrangess | Vrangesd => { let (a, b) = (x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); let r = each(x, n, es, |j| f.range(get(&a, es, j), get(&b, es, j), imm, mx)); put(x, &r, es, scalar, 1) }
         Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => {
-            let (d, a, t) = (x.old_dst(), x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); put(x, &gen(n, es, |j| f.fixup(get(&d, es, j), get(&a, es, j), get(&t, es, j), mx)), es, scalar, 1)
+            let (d, a, t) = (x.old_dst(), x.src(1, vl, es, all)?, x.src(2, len, es, x.mask)?); let r = each(x, n, es, |j| f.fixup(get(&d, es, j), get(&a, es, j), get(&t, es, j), imm, mx)); put(x, &r, es, scalar, 1)
         }
         _ => {
             let Some((twin, upper)) = arith(m) else { return Ok(false) };
-            let (d, a, b) = (x.old_dst(), if last == 2 { x.src(1, vl, es, all)? } else { [0; 64] }, x.src(last, len, es, x.mask)?); put(x, &twin(mx, &d, &a, &b), es, scalar, upper)
+            let (d, a, b) = (x.old_dst(), if last == 2 { x.src(1, vl, es, all)? } else { [0; 64] }, x.src(last, len, es, x.mask)?);
+            let div = matches!(m, Vdivps | Vdivpd | Vdivss | Vdivsd); let k = x.mask; let r = twin(mx, &quiet(d, es, n, k, 0), &quiet(a, es, n, k, 0), &quiet(b, es, n, k, if div { f.one() } else { 0 })); x.flags |= r.1; put(x, &r.0, es, scalar, upper)
         }
     }
 }

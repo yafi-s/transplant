@@ -49,7 +49,7 @@ unsafe extern "C" fn transplant_soft(a: *mut u8) {
     if !matches!(interp::step_shaped(&mut c, &rec.ins, &mut Local, rec.shape), Ok(true)) { std::arch::asm!("ud2", options(noreturn)) }
     // Slots are exact afterwards; their validity bytes are set for the same reason as in `pack`.
     for n in 0..16 { b[S_YMM as usize + 32 * n..][..32].copy_from_slice(&c.z[n][..32]); b[UP as usize + 32 * n..][..32].copy_from_slice(&c.z[n][32..]) } for n in 16..32 { b[HI as usize + 64 * (n - 16)..][..64].copy_from_slice(&c.z[n]) } b[V as usize..][..32].fill(1);
-    let mut w = |o: i64, v: u64| b[o as usize..][..8].copy_from_slice(&v.to_le_bytes()); for n in 0..8 { w(K + 8 * n as i64, c.k[n]) } for n in 0..16 { w(S_GPR + 8 * n as i64, c.gpr[n]) } w(S_FLAGS, c.rflags);
+    let mut w = |o: i64, v: u64| b[o as usize..][..8].copy_from_slice(&v.to_le_bytes()); for n in 0..8 { w(K + 8 * n as i64, c.k[n]) } for n in 0..16 { w(S_GPR + 8 * n as i64, c.gpr[n]) } w(S_FLAGS, c.rflags); b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());
 }
 
 /// Can the model run this instruction from inside the program? Not if it does not know it, or if it addresses thread-local storage.

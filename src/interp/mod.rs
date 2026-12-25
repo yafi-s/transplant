@@ -1,7 +1,7 @@
 //! Software semantics of AVX-512 instructions (EVEX-encoded instructions and opmask instructions).
 //!
 //! Every form is checked against a real AVX-512 CPU by `hwtest`: same registers, masks, flags and memory, bit for bit.
-//! Sticky MXCSR exception flags are not modelled.
+//! That includes the exception flags in MXCSR, which only accumulate. Exceptions themselves are taken to be masked, as they are by default.
 //!
 //! Layout: this file decodes operands and writes results; `int` and `fp` hold the per-element arithmetic.
 use crate::state::*;
@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     /// Rounding mode in effect (0 nearest, 1 down, 2 up, 3 toward zero) and the flush/denormal bits, as an MXCSR value with all exceptions masked.
     pub mxcsr: u32,
     pub shape: Shape,
+    /// Exception flags raised so far (MXCSR bits 0-5).
+    pub flags: u32,
 }
 
 /// `Ok(true)`: executed. `Ok(false)`: this form is not modelled; nothing was changed.
@@ -47,10 +49,11 @@ pub fn step_shaped(c: &mut Cpu, i: &Instruction, m: &mut dyn Mem, shape: Shape) 
         RoundingControl::None => {}
         rc => mxcsr = (mxcsr & !0x6000) | match rc { RoundingControl::RoundToNearest => 0, RoundingControl::RoundDown => 0x2000, RoundingControl::RoundUp => 0x4000, _ => 0x6000 },
     }
-    let mut x = Ctx { c, i, m, vl, mask, mxcsr, shape };
+    let mut x = Ctx { c, i, m, vl, mask, mxcsr, shape, flags: 0 };
     // Embedded rounding is only encodable on 512-bit and scalar forms; the length bits then hold the rounding mode.
     if int::step(&mut x)? { return Ok(true); }
-    fp::step(&mut x)
+    let done = fp::step(&mut x)?; let raised = x.flags; if done && !i.suppress_all_exceptions() && i.rounding_control() == RoundingControl::None { c.mxcsr |= raised }
+    Ok(done)
 }
 
 impl Ctx<'_> {
