@@ -7,8 +7,9 @@ pub struct Map { pub start: u64, pub end: u64, pub exec: bool, pub off: u64, pub
 
 pub fn maps(pid: i32) -> std::io::Result<Vec<Map>> {
     Ok(std::fs::read_to_string(format!("/proc/{pid}/maps"))?.lines().filter_map(|l| {
-        let mut f = l.split_ascii_whitespace(); let r = f.next()?; let p = f.next()?; let off = u64::from_str_radix(f.next()?, 16).ok()?; let (a, b) = r.split_once('-')?;
-        Some(Map { start: u64::from_str_radix(a, 16).ok()?, end: u64::from_str_radix(b, 16).ok()?, exec: p.contains('x'), off, name: f.nth(2).unwrap_or("").to_string() })
+        // range, permissions, offset, device, inode; the rest is the name, which may contain spaces
+        let mut rest = l; let mut next = || { let t = rest.trim_start(); let n = t.find(' ').unwrap_or(t.len()); let (a, b) = t.split_at(n); rest = b; a }; let (r, p, o, _, _) = (next(), next(), next(), next(), next()); let off = u64::from_str_radix(o, 16).ok()?; let (a, b) = r.split_once('-')?; let name = rest.trim_start().trim_end_matches(" (deleted)").replace("\\012", "\n");
+        Some(Map { start: u64::from_str_radix(a, 16).ok()?, end: u64::from_str_radix(b, 16).ok()?, exec: p.contains('x'), off, name })
     }).collect())
 }
 

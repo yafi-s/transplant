@@ -32,13 +32,24 @@ pub trait Mem {
 
 /// Memory of the current process, for tests and for code that runs inside the target.
 pub struct Local;
+impl Local {
+    /// One access of 1, 2, 4 or 8 bytes, as the program's own `mov` would do it. A copy routine may go byte by byte, and then another thread could see
+    /// half of a number, or we half of its.
+    #[inline(always)]
+    unsafe fn get(p: u64, n: usize) -> u64 { let v: u64; match n { 8 => std::arch::asm!("mov {v}, [{p}]", v = out(reg) v, p = in(reg) p, options(nostack, preserves_flags, readonly)), 4 => std::arch::asm!("mov {v:e}, [{p}]", v = out(reg) v, p = in(reg) p, options(nostack, preserves_flags, readonly)),
+        2 => std::arch::asm!("movzx {v:e}, word ptr [{p}]", v = out(reg) v, p = in(reg) p, options(nostack, preserves_flags, readonly)), _ => std::arch::asm!("movzx {v:e}, byte ptr [{p}]", v = out(reg) v, p = in(reg) p, options(nostack, preserves_flags, readonly)) } v }
+    #[inline(always)]
+    unsafe fn put(p: u64, n: usize, v: u64) { match n { 8 => std::arch::asm!("mov [{p}], {v}", v = in(reg) v, p = in(reg) p, options(nostack, preserves_flags)), 4 => std::arch::asm!("mov [{p}], {v:e}", v = in(reg) v, p = in(reg) p, options(nostack, preserves_flags)),
+        2 => std::arch::asm!("mov [{p}], {v:x}", v = in(reg) v, p = in(reg) p, options(nostack, preserves_flags)), _ => std::arch::asm!("mov byte ptr [{p}], {v}", v = in(reg_byte) v as u8, p = in(reg) p, options(nostack, preserves_flags)) } }
+    /// The next piece of an access of `left` bytes at `p`: all of it if it is as long as a register, else as much as is aligned.
+    #[inline(always)]
+    fn piece(p: u64, left: usize) -> usize { match left { 1 | 2 | 4 | 8 => left, _ => { let a = 1usize << p.trailing_zeros().min(3); if a <= left { a } else { 1 << left.ilog2() } } } }
+}
 impl Mem for Local {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), Fault> {
-        unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), buf.len()) };
-        Ok(())
+        let mut k = 0; while k < buf.len() { let p = addr.wrapping_add(k as u64); let n = Local::piece(p, buf.len() - k); let v = unsafe { Local::get(p, n) }; buf[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]); k += n } Ok(())
     }
     fn write(&mut self, addr: u64, buf: &[u8]) -> Result<(), Fault> {
-        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), addr as *mut u8, buf.len()) };
-        Ok(())
+        let mut k = 0; while k < buf.len() { let p = addr.wrapping_add(k as u64); let n = Local::piece(p, buf.len() - k); let mut v = [0u8; 8]; v[..n].copy_from_slice(&buf[k..k + n]); unsafe { Local::put(p, n, u64::from_le_bytes(v)) }; k += n } Ok(())
     }
 }

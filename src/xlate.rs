@@ -40,6 +40,8 @@ pub mod area {
     pub const S_FN: i64 = 3248; // address of `soft::transplant_soft_entry`
     pub const S_TAB: i64 = 3256; // address of the tables in `approx`
     pub const S_YMM: i64 = 3264;
+    pub const S_FS: i64 = 3776; // the thread's fs base
+    pub const S_FSOK: i64 = 3784; // 1 if this system lets programs read it
     /// The part of an area that holds state; the rest is a stack.
     pub const STATE: usize = 4096;
     /// Full registers, on a CPU that has them.
@@ -399,7 +401,7 @@ impl Gen<'_> {
     /// Make the slots of these registers hold their true upper halves: zero if marked zero, or if untranslated code has changed the lower half.
     /// `saved`: registers whose own value is in the area already, the first of which may be used; else `opt` finds one.
     fn guard(&mut self, set: u32, saved: Option<&[usize]>) -> E {
-        if set == 0 { return Ok(()) } let saved = saved.unwrap_or(&[]); let own = saved.first().copied().or((!self.low.is_empty()).then_some(opt::VIRTUAL)); let t = own.unwrap_or(15);
+        if set == 0 || crate::native() { return Ok(()) } let saved = saved.unwrap_or(&[]); let own = saved.first().copied().or((!self.low.is_empty()).then_some(opt::VIRTUAL)); let t = own.unwrap_or(15);
         self.i(Instruction::with2(Code::Mov_rm64_r64, gs(GPR), Register::RAX))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;
         if own.is_none() { self.st(gs(SPILL + 32 * t as i64), y(t))? }
         for n in 0..32usize { if set >> n & 1 == 0 { continue }

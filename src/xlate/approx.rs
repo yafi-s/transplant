@@ -4,7 +4,7 @@ use super::*;
 
 impl Gen<'_> {
     pub(super) fn approximate(&mut self, i: &Instruction) -> Result<bool, IcedError> {
-        use Code::*; use Mnemonic::*; if !self.soft { return Ok(false) }
+        use Code::*; use Mnemonic::*; if !self.soft || !crate::soft::covers(i) { return Ok(false) }
         let (scalar, root, vex) = match i.mnemonic() { Rcpps => (false, false, false), Rcpss => (true, false, false), Rsqrtps => (false, true, false), Rsqrtss => (true, true, false), Vrcpps => (false, false, true), Vrcpss => (true, false, true), Vrsqrtps => (false, true, true), Vrsqrtss => (true, true, true), _ => return Ok(false) };
         let last = i.op_count() - 1; let inmem = i.op_kind(last) == OpKind::Memory; let place = if inmem { match mem(i, 0) { Some(m) => Some(m), None => return Ok(false) } } else { None }; let wide = i.op0_register().is_ymm(); let d = i.op0_register().number();
         let Some(rcx) = self.gpr_rcx(i)? else { return Ok(false) }; let base = self.gpr(i)?; let t = self.take(i, 5)?; let r = |k: usize| if wide { t[k] } else { x(t[k].number()) }; let (src, bad, val, idx, all) = (r(0), r(1), r(2), r(3), r(4));
