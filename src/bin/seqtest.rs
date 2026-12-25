@@ -276,7 +276,7 @@ impl Run<'_> {
             if !(JIT..self.end).contains(&c.rip) || !matches!(sig, libc::SIGILL | libc::SIGSEGV | libc::SIGBUS) { return bad("control", format!("signal {sig} at {:x}", c.rip)) }
             let Some(b) = self.back.range(..=c.rip).next_back().map(|x| x.1.clone()).filter(|b| c.rip < b.end) else { return bad("control", format!("signal {sig} at {:x}, which belongs to no instruction", c.rip)) }; let Some((n, k)) = p.at(b.ip) else { return bad("test", "no such instruction".into()) }; let i = p.f[n].ins[k].i;
             if sig == libc::SIGILL { // `Tracer::illegal`, inside translated code
-                load(&mut c, false); let Some(mut s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
+                load(&mut c, false); b.recover(&mut c, &area_now()); let Some(mut s) = (self.cur..self.t.steps.len()).find(|s| self.t.steps[*s].c.rip == b.ip) else { return bad("control", format!("software instruction at {:x}, never reached by the reference", b.ip)) };
                 if let Some(d) = self.diff(&c, s, true) { return bad("state at software instruction", format!("before {} (step {s}): {d}", i)) } let mut done = 0;
                 loop {
                     let bytes = unsafe { std::slice::from_raw_parts(c.rip as *const u8, 15) }; let j = Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode(); if j.is_invalid() || !needs_avx512(j.code()) { break }
@@ -285,7 +285,7 @@ impl Run<'_> {
                 if done == 0 { return bad("control", format!("invalid code in the translation of {i}")) } self.hit("software instruction"); push(&c); self.cur = s; at = c.rip; continue
             }
             // `Tracer::fault`
-            load(&mut c, false); let a = area_now(); for v in b.free.iter().chain(&b.vec) { c.z[*v as usize][..32].copy_from_slice(&a[area::SPILL as usize + 32 * *v as usize..][..32]) } for (n, g) in b.gpr.iter().enumerate() { c.gpr[*g as usize] = u64::from_le_bytes(a[area::GPR as usize + 8 + 8 * n..][..8].try_into().unwrap()) }
+            load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };

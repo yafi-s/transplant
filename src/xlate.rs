@@ -8,7 +8,7 @@
 //! nothing happens. The area therefore holds a validity byte per register: `V[n] == 0` means the upper half is zero. Translated code keeps
 //! it exact for every VEX write in the function. For VEX writes in untranslated code, `LOW[n]` remembers the lower half at the moment
 //! control left translated code; if it has changed since, the upper half was cleared.
-use crate::needs_avx512;
+use crate::{needs_avx512, state::Cpu};
 use iced_x86::code_asm::{eax, rsp, CodeAssembler, CodeLabel};
 use iced_x86::{BlockEncoderOptions, Code, FlowControl, IcedError, Instruction, InstructionInfoFactory, MemoryOperand, Mnemonic, OpAccess, OpKind, Register};
 use std::collections::{BTreeMap, HashMap};
@@ -63,7 +63,17 @@ pub struct Translation { pub code: Vec<u8>, /// original address -> translated a
 /// How to undo a partly executed lowering: the original instruction, and the registers it had borrowed when it started.
 #[derive(Clone, Debug, Default)]
 pub struct Back { pub end: u64, pub ip: u64, pub vec: Vec<u8>, pub gpr: Vec<u8>, /// scratch registers saved for the whole function
-    pub free: Vec<u8>, pub next: u64 }
+    pub free: Vec<u8>, pub next: u64, /// registers 0..16 whose upper half this function has settled. For the others the area says what was true when some earlier code left
+    pub exact: u32 }
+impl Back {
+    /// Complete the state of a thread that stopped inside this stretch. On entry `c` holds the thread's real registers and the upper
+    /// halves and masks from `area::unpack`; afterwards it holds the state before the original instruction.
+    pub fn recover(&self, c: &mut Cpu, b: &[u8; USED]) {
+        for v in self.free.iter().chain(&self.vec) { c.z[*v as usize][..32].copy_from_slice(&b[SPILL as usize + 32 * *v as usize..][..32]) }
+        for (n, g) in self.gpr.iter().enumerate() { c.gpr[*g as usize] = u64::from_le_bytes(b[GPR as usize + 8 + 8 * n..][..8].try_into().unwrap()) }
+        for n in (0..16).filter(|n| self.exact >> n & 1 == 0) { if c.z[n][..32] != b[LOW as usize + 32 * n..][..32] { c.z[n][32..].fill(0) } }
+    }
+}
 
 type E = Result<(), IcedError>;
 fn gs(o: i64) -> MemoryOperand { MemoryOperand::new(Register::None, Register::None, 1, o, 8, false, Register::GS) }
@@ -138,35 +148,43 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         while ch { ch = false; for j in 0..n { if j == ei { continue } let (mut a, mut b) = (!0u32, !0u32); if pred[j].is_empty() { (a, b) = (0, 0) }
             for p in &pred[j] { let (mut x1, mut x0) = (k1[*p], k0[*p]); let f = fx[*p]; x1 = (x1 | f.wr) & !f.clr; x0 = (x0 | f.clr) & !f.wr; if matches!(ins[*p].flow_control(), FlowControl::Call | FlowControl::IndirectCall) { (x1, x0) = (0, 0) } a &= x1; b &= x0 }
             if (a, b) != (k1[j], k0[j]) { (k1[j], k0[j]) = (a, b); ch = true } } } }
-    let written = fx.iter().fold(0, |a, f| a | f.wr | f.sse) & 0xffff;
+    // Leaving, LOW must be taken anew for registers this function has changed (`dirty`), and must be left alone for those it has not settled
+    // (`exact`): there it is the only evidence that untranslated code cleared the upper half. A register that is changed on one path and
+    // not settled on another would need both, so those (`both`) are settled at every entry.
+    let mut both = 0u32; let (mut exact, mut dirty); let is_call = |j: usize| matches!(ins[j].flow_control(), FlowControl::Call | FlowControl::IndirectCall); let mut pred = vec![vec![]; n]; for j in 0..n { for s in succ(j).0 { pred[s].push(j) } }
+    loop {
+        (exact, dirty) = (vec![0xffffu32; n], vec![0u32; n]); let mut ch = true;
+        while ch { ch = false; for j in 0..n { let mut a = if j == ei { live[j] | both } else if pred[j].is_empty() { 0 } else { !0 } & 0xffff; let mut d = 0;
+            for p in &pred[j] { let f = fx[*p]; if is_call(*p) { a &= live_out[*p] | both } else { a &= exact[*p] | f.wr | f.clr; d |= dirty[*p] | f.wr | f.clr | f.sse } } let d = d & 0xffff; if (a, d) != (exact[j], dirty[j]) { (exact[j], dirty[j]) = (a, d); ch = true } } }
+        let more = (0..n).fold(0, |m, j| { let f = fx[j]; m | dirty[j] & !exact[j] | if is_call(j) { 0 } else { (dirty[j] | f.wr | f.clr | f.sse) & !(exact[j] | f.wr | f.clr) } }) & 0xffff & !both; if more == 0 { break } both |= more;
+    }
 
     let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]) };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     // Function entry: save scratch registers, bring live upper halves up to date.
-    g.a.set_label(&mut start)?; g.save_free()?; g.guard(live[ei], None)?; { let l = lab[ei]; g.a.jmp(l)? }
+    g.a.set_label(&mut start)?; g.save_free()?; g.guard(live[ei] | both, None)?; { let l = lab[ei]; g.a.jmp(l)? }
     for (j, i) in ins.iter().enumerate() {
-        g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); let f = fx[j]; let next_native = |k: &[u32], j: usize| k[j];
-        let maybe = written & !next_native(&k0, j); // upper halves that may be non-zero here
+        g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = (dirty[j] | f.wr | f.sse) & !f.clr & !k0[j] & 0xffff; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
                 if !needs_avx512(i.code()) { g.a.add_instruction(*i)? } else {
-                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(written)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
+                    let ok = g.lower(i, live_out[j])?; if ok { *borrowed.last_mut().unwrap() = std::mem::take(&mut g.log) } if ok { out.fast += 1 } else { out.slow += 1; *out.slow_forms.entry(format!("{:?}", i.code())).or_default() += 1; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; if ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? } continue }
                 }
                 g.valid(f.wr & !k1[j], 1)?; g.valid(f.clr & !k0[j], 0)?; g.zero_slots(f.clr & live_out[j])?;
             }
-            FlowControl::Call | FlowControl::IndirectCall => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; let lv = live_out[j]; g.guard(lv, Some(()))?; }
+            FlowControl::Call | FlowControl::IndirectCall => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)?; g.save_free()?; let lv = live_out[j] | both; g.guard(lv, Some(()))?; }
             FlowControl::Return => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
             FlowControl::UnconditionalBranch => match idx.get(&i.near_branch_target()) { Some(t) => { let l = lab[*t]; g.a.jmp(l)? } None => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? } },
             FlowControl::ConditionalBranch => { let l = match idx.get(&i.near_branch_target()) { Some(t) => lab[*t], None => { let l = g.a.create_label(); exits.push((l, i.near_branch_target(), maybe)); l } }; g.jcc(i, l)? }
             // A jump table or an indirect tail call: go to the original address. If it is inside this function the next AVX-512 instruction traps and re-enters.
             FlowControl::IndirectBranch => { g.lows(maybe)?; g.restore_free()?; g.a.add_instruction(*i)? }
         }
-        let falls = !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { let after = (written | f.wr) & !f.clr; g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? }
+        let falls = !matches!(i.flow_control(), FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch); if falls && ins.get(j + 1).map(|x| x.ip()) != Some(i.next_ip()) { g.lows(after)?; g.restore_free()?; g.a.jmp(i.next_ip())? }
     }
     g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.lows(m)?; g.restore_free()?; g.a.jmp(t)? }
     let r = g.a.assemble_options(at, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; for (ip, l) in &marks { let a = r.label_ip(l)?; out.map.insert(*ip, a); } out.entry = r.label_ip(&start)?;
-    let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, free: freev.clone(), next: end }); } out.code = r.inner.code_buffer; Ok(out)
+    let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, free: freev.clone(), next: end, exact: exact[j] }); } out.code = r.inner.code_buffer; Ok(out)
 }
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
