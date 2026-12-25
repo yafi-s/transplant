@@ -57,6 +57,9 @@ impl Gen<'_> {
             Vpmadd52luq | Vpmadd52huq => self.madd52(i),
             Vdbpsadbw => self.double_sad(i),
             Vpdpbusds | Vpdpwssds => self.dot_saturating(i),
+            Vgf2p8affineqb | Vgf2p8affineinvqb => self.affine(i),
+            Vgf2p8mulb => self.multiply_bytes(i),
+            Vpshufbitqmb => self.shuffle_bits(i),
             Vrcp14ps | Vrcp14pd | Vrcp14ss | Vrcp14sd | Vrsqrt14ps | Vrsqrt14pd | Vrsqrt14ss | Vrsqrt14sd => self.reciprocal(i),
             Vfpclassps | Vfpclasspd | Vfpclassss | Vfpclasssd => self.classify(i),
             // `lower1` has the ones without a scale
@@ -311,6 +314,11 @@ enum Sat { No, Signed, Unsigned }
 const TWO31: u64 = 0x41e0_0000_0000_0000; const TWO32: u64 = 0x41f0_0000_0000_0000; const TWO52: u64 = 0x4330_0000_0000_0000; const TWO63: u64 = 0x43e0_0000_0000_0000; const TWO64: u64 = 0x43f0_0000_0000_0000;
 const SIGN: u64 = 1 << 63;
 fn twice(v: u32) -> u64 { v as u64 | (v as u64) << 32 }
+/// The inverse of every byte in GF(2^8), and 0 for 0.
+fn inverses() -> [u8; 256] {
+    let times = |a: u8, mut b: u8| { let (mut a, mut p) = (a, 0u8); while b != 0 { if b & 1 != 0 { p ^= a } a = a << 1 ^ if a & 0x80 != 0 { 0x1b } else { 0 }; b >>= 1 } p };
+    let mut o = [0u8; 256]; for a in 1..=255u8 { for b in 1..=255u8 { if times(a, b) == 1 { o[a as usize] = b; break } } } o
+}
 /// Predicates of vcmpps and vcmppd, both quiet.
 const GE: u32 = 29; const LT: u32 = 17;
 
@@ -838,6 +846,77 @@ impl Gen<'_> {
     /// Replace the denormals that `den` marks in `v` by 2^64 times their value, which is normal and exact.
     fn normalize(&mut self, f: Format, v: Register, den: Register, t: Register) -> E {
         let big = self.k64(if f.double { 0x43f0 << 48 } else { twice(0x5f80_0000) }); self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, v, den)?; self.multiply(f, t, t, big)?; self.choose(v, v, t, den)
+    }
+    /// Exchange row and column in each 8x8 bit matrix that a qword of `m` is, by swapping ever larger blocks. `t` is scratch.
+    fn transpose(&mut self, m: Register, t: Register) -> E {
+        use Code::*; for (n, mask) in [(7u32, 0x00AA_00AA_00AA_00AAu64), (14, 0x0000_CCCC_0000_CCCC), (28, 0x0000_0000_F0F0_F0F0)] {
+            let mask = self.k64(mask); self.by(VEX_Vpsrlq_ymm_ymm_imm8, t, m, n)?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t, t, m)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, t, t, mask)?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, m, m, t)?; self.by(VEX_Vpsllq_ymm_ymm_imm8, t, t, n)?; self.i3(VEX_Vpxor_ymm_ymm_ymmm256, m, m, t)? } Ok(())
+    }
+    /// vgf2p8affineqb: bit `j` of a result byte is the parity of the byte and row `7 - j` of the qword's matrix. Turned around, the result
+    /// is the sum of the columns that the byte's bits select. With one matrix for all qwords, two tables of nibbles do; otherwise each bit
+    /// is taken in turn. vgf2p8affineinvqb inverts the byte first.
+    fn affine(&mut self, i: &Instruction) -> R {
+        use Code::*; let inverse = i.mnemonic() == Mnemonic::Vgf2p8affineinvqb; let constant = i.immediate8(); let same = i.is_broadcast() && !inverse;
+        // rows in the order of the result's bits
+        let rows = self.kbytes(c8(|j| (j % 16 / 8 * 8 + 7 - j % 8) as u8)); let added = self.kbytes([constant; 32]); let mut half = 0;
+        self.each(i, 1, &[1, 2], if inverse { 8 } else { 5 }, |g, s, out, t| {
+            let (x_, matrix) = (s[0], s[1]);
+            if same {
+                let (lo, hi, m, c, u) = (t[0], t[1], t[2], t[3], t[4]);
+                if half == 0 {
+                    g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, m, matrix, rows)?; g.transpose(m, c)?; g.ld(lo, added)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, hi, hi, hi)?;
+                    for n in 0..4u8 { let (first, second, picked) = (g.kbytes([n; 32]), g.kbytes([n + 4; 32]), g.kbytes(c8(|j| if j % 16 >> n & 1 != 0 { 0xff } else { 0 })));
+                        for (table, column) in [(lo, first), (hi, second)] { g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, c, m, column)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, c, c, picked)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, table, table, c)? } }
+                }
+                half += 1; let nibble = g.kbytes([0x0f; 32]);
+                g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, x_, nibble)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, out, lo, u)?; g.by(VEX_Vpsrlw_ymm_ymm_imm8, u, x_, 4)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, u, u, nibble)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, u, hi, u)?; return g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, u);
+            }
+            let (m, c, mask, zero, v) = (t[0], t[1], t[2], t[3], t[4]); let mut cur = x_;
+            if inverse {
+                // inverses from 16 rows of 16, one row for every value of the high nibble
+                let (low, high, sum) = (t[5], t[6], t[7]); let nibble = g.kbytes([0x0f; 32]); g.i3(VEX_Vpand_ymm_ymm_ymmm256, low, x_, nibble)?; g.by(VEX_Vpsrlw_ymm_ymm_imm8, high, x_, 4)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, high, high, nibble)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, sum, sum, sum)?;
+                let inverses = inverses();
+                for row in 0..16u8 { let (table, this) = (g.kbytes(c8(|j| inverses[row as usize * 16 + j % 16])), g.kbytes([row; 32])); g.ld(c, table)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, c, c, low)?; g.i3(VEX_Vpcmpeqb_ymm_ymm_ymmm256, mask, high, this)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, c, c, mask)?; g.i3(VEX_Vpor_ymm_ymm_ymmm256, sum, sum, c)? }
+                cur = sum;
+            }
+            g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, m, matrix, rows)?; g.transpose(m, c)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, zero, zero, zero)?; g.ld(out, added)?;
+            for bit in (0..8usize).rev() {
+                let column = g.kbytes(c8(|j| (j % 16 / 8 * 8 + bit) as u8));
+                g.i3(VEX_Vpcmpgtb_ymm_ymm_ymmm256, mask, zero, cur)?; g.i3(VEX_Vpshufb_ymm_ymm_ymmm256, c, m, column)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, mask, mask, c)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, mask)?;
+                if bit > 0 { g.i3(VEX_Vpaddb_ymm_ymm_ymmm256, v, cur, cur)?; cur = v }
+            }
+            Ok(())
+        })
+    }
+    /// vgf2p8mulb: shift and add, from the highest bit of the second factor, reducing by x^8 + x^4 + x^3 + x + 1.
+    fn multiply_bytes(&mut self, i: &Instruction) -> R {
+        use Code::*; let reduce = self.kbytes([0x1b; 32]);
+        self.each(i, 1, &[1, 2], 4, |g, s, out, t| {
+            let (a, b) = (s[0], s[1]); let (zero, mask, v) = (t[0], t[1], t[2]); let mut cur = b;
+            g.i3(VEX_Vpxor_ymm_ymm_ymmm256, zero, zero, zero)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, out)?;
+            for bit in 0..8 {
+                if bit > 0 { g.i3(VEX_Vpcmpgtb_ymm_ymm_ymmm256, mask, zero, out)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, mask, mask, reduce)?; g.i3(VEX_Vpaddb_ymm_ymm_ymmm256, out, out, out)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, mask)? }
+                g.i3(VEX_Vpcmpgtb_ymm_ymm_ymmm256, mask, zero, cur)?; g.i3(VEX_Vpand_ymm_ymm_ymmm256, mask, mask, a)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, out, out, mask)?;
+                if bit < 7 { g.i3(VEX_Vpaddb_ymm_ymm_ymmm256, v, cur, cur)?; cur = v }
+            }
+            Ok(())
+        })
+    }
+    /// vpshufbitqmb: for each byte of the second source, that bit of the first source's qword. The byte holding it comes by `vpshufb`, and
+    /// the bit within it is tested against one from a table.
+    fn shuffle_bits(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let t = self.take(i, 6)?; let g0 = self.gpr(i)?; let g1 = self.gpr(i)?;
+        let (seven, lanes, bits) = (self.kbytes([7; 32]), self.kbytes(c8(|j| (j % 16 / 8 * 8) as u8)), self.kbytes(c8(|j| 1 << (j % 8))));
+        for h in 0..halves {
+            let data = self.load(i, 1, h, t[0])?; let index = self.load(i, 2, h, t[1])?; let (byte, bit, at) = (t[2], t[3], t[4]);
+            self.by(VEX_Vpsrlw_ymm_ymm_imm8, at, index, 3)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, at, at, seven)?; self.i3(VEX_Vpor_ymm_ymm_ymmm256, at, at, lanes)?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, byte, data, at)?;
+            self.i3(VEX_Vpand_ymm_ymm_ymmm256, at, index, seven)?; self.ld(bit, bits)?; self.i3(VEX_Vpshufb_ymm_ymm_ymmm256, bit, bit, at)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, byte, byte, bit)?; self.i3(VEX_Vpcmpeqb_ymm_ymm_ymmm256, byte, byte, bit)?;
+            self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, if h == 0 { g0 } else { g1 }.full_register32(), byte))?
+        }
+        if halves == 2 { self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g1, g1, 32u32))?; self.i(Instruction::with2(Lea_r64_m, g0, MemoryOperand::with_base_index(g0, g1)))? }
+        let w = x(t[5].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_rm64, w, g0))?; if vl < 64 { let only = self.pool.at(c64(|j| if j == 0 { (1 << vl) - 1 } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(only))? }
+        if i.op_mask() != Register::None { self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, kslot(i))? }
+        self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(K + 8 * i.op0_register().number() as i64), w))?; Ok(true)
     }
     /// vrcp14 and vrsqrt14, as the model computes them: the leading bits of the significand choose a line, packed here into one dword per
     /// entry. Only integer operations, apart from two conversions that are exact, so no flag is raised.
