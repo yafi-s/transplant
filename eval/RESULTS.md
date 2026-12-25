@@ -298,8 +298,9 @@ Written by hand.
   explanation, which they reproduced and we have not checked: 99 % of its time is a waiting loop of its own, `dec ecx; jne`, whose four translated bytes now lie across the border of a cache line, so that a round takes two cycles
   instead of one. In the version of the first run they happened to lie within one line.
 - **Where.** All 8 machines without AVX-512 in the two halves were AMD EPYC 7763. The 178 snapshots come from 60 starts of 30 programs. Dr.avx and Intel SDE were not run again; their results belong to the first run.
-- **A fault of this version, found later:** if a thread that is not the first one calls `execve`, the supervisor can wait for ever. The developers report it in 5 % or more of the runs of a test made for that, under load. It did not show in
-  this evaluation, whose programs start other programs only before they are frozen, if at all.
+- **Four faults of this version, found later.** They are races in the supervisor, which the developers saw under heavy load only: (1) a thread that is not the first one calls `execve`, and the supervisor waits for ever, in 5 % or more of the
+  runs of a test made for it; (2) a system call that waits has to be repeated and is stopped twice; (3) an event is dropped because another process has just ended; (4) a timer rings only once. The version of the first run was not
+  examined for them. We saw no hang in 178 first and 178 second wakes here. For (1) that says nothing, because these programs start others only before they are frozen, if at all.
 - **The moves between machines with AVX-512** (run 51824336280) were made on 17 machines instead of 18. The last one spent 39 minutes on its first download, hung in the second and never woke a program; we cancelled it, so GitHub shows the
   run as cancelled. Every machine wakes every snapshot in this step, so no snapshot is missing.
 - **The times to the first new line can be up to 50 ms too long** for wakes, not for fresh starts: our script noticed only every 50 ms that a program was awake, and dated lines printed before that too late. It shows in 2 of 177
