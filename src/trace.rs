@@ -40,7 +40,7 @@ struct Frame { rsp: u64, area: Option<u64>, sh: Shadow }
 #[derive(Clone, Default)]
 struct Space { regions: Vec<Region>, funcs: HashMap<u64, std::sync::Arc<elf::Functions>>, map: HashMap<u64, u64>, back: BTreeMap<u64, xlate::Back>, areas: Vec<u64>, /// where the software model was mapped: start, end, entry point
     blob: Option<(u64, u64, u64)>, syscall: u64, /// places where signal handlers return, now breakpoints, with the byte that was there
-    returns: HashMap<u64, u8>, side: HashMap<u64, (std::sync::Arc<Vec<usize>>, u32, u32, u32)>, failed: std::collections::HashSet<u64> }
+    returns: HashMap<u64, u8>, side: HashMap<u64, (std::sync::Arc<(Vec<usize>, std::sync::Arc<Vec<crate::opt::Home>>)>, u32, u32, u32)>, failed: std::collections::HashSet<u64> }
 #[derive(Clone)]
 struct Region { base: u64, used: u64, pool: std::sync::Arc<std::sync::Mutex<Pool>> }
 const REGION: u64 = 4 << 20;
@@ -76,8 +76,10 @@ impl Tracer {
     fn store(&mut self, tid: i32, r: &mut libc::user_regs_struct, c: &Cpu) -> Result<()> {
         let g = &c.gpr; (r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi) = (g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]); (r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15) = (g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
         r.rip = c.rip; r.eflags = c.rflags; r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, r as *mut _ as usize)?;
+        // Continuing inside translated code, some registers hold what that code keeps there; their own values are in the area.
+        let mut d = c.clone(); if let Some(b) = self.spaces.get(&self.th[&tid].pid).and_then(|s| s.back.range(..=c.rip).next_back()).map(|x| x.1).filter(|b| c.rip < b.end) { b.dress(&mut d) }
         let x = &mut self.xsave; let bv = u64::from_le_bytes(x[512..520].try_into().unwrap()) | 7; x[512..520].copy_from_slice(&bv.to_le_bytes());
-        for n in 0..16 { x[160 + n * 16..][..16].copy_from_slice(&c.z[n][..16]); x[576 + n * 16..][..16].copy_from_slice(&c.z[n][16..32]) }
+        for n in 0..16 { x[160 + n * 16..][..16].copy_from_slice(&d.z[n][..16]); x[576 + n * 16..][..16].copy_from_slice(&d.z[n][16..32]) }
         let mut io = libc::iovec { iov_base: x.as_mut_ptr() as _, iov_len: x.len() }; pt(libc::PTRACE_SETREGSET, tid, NT_X86_XSTATE, &mut io as *mut _ as usize)?;
         let sh = &mut self.th.get_mut(&tid).unwrap().sh; for n in 0..32 { sh.z[n] = c.z[n] } sh.k = c.k; self.push(tid)
     }
@@ -118,9 +120,9 @@ impl Tracer {
     /// An address inside a translated function that keeps being reached from untranslated code (a second entry point, a jump table): after a few
     /// traps, put a jump there. Every EVEX instruction is long enough to hold one.
     fn side(&mut self, tid: i32, pid: i32, at: u64, to: u64) -> Result<()> {
-        let Some(e) = self.spaces.get_mut(&pid).unwrap().side.get_mut(&at) else { return Ok(()) }; e.2 += 1; if e.2 != 4 { return Ok(()) } let (free, live, _, valid) = e.clone(); let mut m = Remote(pid); let mut b = [0u8; 15]; if m.read(at, &mut b).is_err() || Decoder::with_ip(64, &b, at, DecoderOptions::NONE).decode().len() < 5 { return Ok(()) }
+        let Some(e) = self.spaces.get_mut(&pid).unwrap().side.get_mut(&at) else { return Ok(()) }; e.2 += 1; if e.2 != 4 { return Ok(()) } let (unit, live, _, valid) = e.clone(); let mut m = Remote(pid); let mut b = [0u8; 15]; if m.read(at, &mut b).is_err() || Decoder::with_ip(64, &b, at, DecoderOptions::NONE).decode().len() < 5 { return Ok(()) }
         let s = &self.spaces[&pid]; let Some(ri) = s.regions.iter().position(|r| r.base <= to && to < r.base + REGION && r.used + 1024 < REGION) else { return Ok(()) }; let (dst, pool) = (s.regions[ri].base + s.regions[ri].used, s.regions[ri].pool.clone());
-        let mut p = pool.lock().unwrap(); let Ok(c) = xlate::side_entry(&free, live, valid, to, dst, &mut p) else { return Ok(()) }; let bad = |_| Error::from_raw_os_error(libc::ESRCH); m.write(s.regions[ri].base, &p.bytes).map_err(bad)?; m.write(dst, &c).map_err(bad)?; drop(p); self.spaces.get_mut(&pid).unwrap().regions[ri].used += (c.len() as u64 + 63) & !63;
+        let mut p = pool.lock().unwrap(); let Ok(c) = xlate::side_entry(&unit.0, &unit.1, live, valid, to, dst, &mut p) else { return Ok(()) }; let bad = |_| Error::from_raw_os_error(libc::ESRCH); m.write(s.regions[ri].base, &p.bytes).map_err(bad)?; m.write(dst, &c).map_err(bad)?; drop(p); self.spaces.get_mut(&pid).unwrap().regions[ri].used += (c.len() as u64 + 63) & !63;
         self.patch(tid, pid, at, dst).map(|_| ())
     }
     /// Replace five bytes at `at` by a jump, unless another thread is standing inside them.
@@ -152,7 +154,7 @@ impl Tracer {
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
         let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; let has = self.spaces[&pid].blob.is_some(); let mut p = pool.lock().unwrap(); let t = match xlate::translate(&ins, lo, dst, &mut p, |_| has) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } };
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
-        { let s = self.spaces.get_mut(&pid).unwrap(); s.regions[ri].used += (t.code.len() as u64 + 63) & !63; if let Some(d) = std::env::var_os("TRANSPLANT_DUMP") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d) { for (a, b) in &t.back { let _ = writeln!(f, "{a:x} {:x} {:x}", b.end, b.ip); } } } s.map.extend(t.map.iter()); s.back.extend(t.back.into_iter()); let f = std::sync::Arc::new(t.free.clone()); s.side.extend(t.live.iter().map(|(a, l)| (*a, (f.clone(), *l, 0, t.valid.get(a).copied().unwrap_or(0))))); }
+        { let s = self.spaces.get_mut(&pid).unwrap(); s.regions[ri].used += (t.code.len() as u64 + 63) & !63; if let Some(d) = std::env::var_os("TRANSPLANT_DUMP") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d) { for (a, b) in &t.back { let _ = writeln!(f, "{a:x} {:x} {:x}", b.end, b.ip); } } } s.map.extend(t.map.iter()); s.back.extend(t.back.into_iter()); let f = std::sync::Arc::new((t.free.clone(), t.homes.clone())); s.side.extend(t.live.iter().map(|(a, l)| (*a, (f.clone(), *l, 0, t.valid.get(a).copied().unwrap_or(0))))); }
         // Future calls go straight to the translation.
         let clear = known && hi - lo >= 5 && !ins.iter().any(|i| (lo + 1..lo + 5).contains(&i.near_branch_target())); self.equip(tid, pid)?; if clear { let ok = self.patch(tid, pid, lo, t.entry)?; if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
         if !clear && self.verbose { eprintln!("transplant: {lo:#x}+{:#x}: entry not patchable", hi - lo) } Ok(t.map.get(&at).copied())
