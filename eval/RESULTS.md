@@ -177,11 +177,18 @@ stopped by one: `java` (`serialize`) and `llama` (AMX). Which libraries contain 
 ## Other tools
 
 - **Plain CRIU** on the EPYC 7763: no wake has passed in any run.
-- **Dr.avx**: no fair result yet. **Neither number below may be quoted as its success rate.**
+- **Dr.avx**, attached to restored programs. The result to quote will come from the registered run; two rehearsals show what to expect.
+  - Runs [51786725099](records/51786725099/table.md) and [51788521052](records/51788521052/table.md), the same 18 snapshots of three programs (`bash_loop`, `py_idle`, `np_blas`), Ubuntu 22.04: **0 of 18 in both**. Dr.avx attached to
+    17 of 18 programs each time, and all of them ended before printing a line. 15 of the 17 left a report of an internal crash of DynamoRIO, the framework Dr.avx is built on. transplant (3a82c9e) passed 18 of 18 in the first run.
+  - The control: bash, started, frozen and restored on a machine without AVX-512 and attached in exactly the same way, went on printing in 4 of 4 trials (run 51788521052). So neither CRIU nor our way of attaching is enough to
+    explain the crashes; the snapshots from AVX-512 machines are. Which instruction or state DynamoRIO fails on is not known.
+  - The remaining program could not be attached to, in both runs. Its second thread died of an AVX-512 instruction; probably Dr.avx only stops the first thread in time.
+  - Version 10.0.20465 of DynamoRIO in Dr.avx at commit 5ad5201. Its launcher has the option `-attach`; whether its authors meant that for a program that already uses AVX-512 we do not know.
+- Dr.avx, older runs. **Neither of these two numbers may be quoted as its success rate.**
   - Run 51735888117, 0 of 31 wakes: built with a compiler with which it cannot start `/bin/true`, on a system where even the official DynamoRIO cannot attach to a process.
   - Run [51748540480](records/51748540480/table.md), 0 of 72: built on Ubuntu 20.04 with GCC 9.4, as its authors describe, and run on Ubuntu 22.04. Every attempt ended with "unable to attach". Our script was the
     reason, at least in part: it attached to processes stopped with SIGSTOP. On the same machines Dr.avx attaches to a running bash and not to a stopped one. The script now holds the processes in a frozen
-    control group instead; that has not been run yet.
+    control group instead.
   - Started from scratch in the same run, bash printed about 108,000 lines in 12 s under Dr.avx, 271,000 to 276,000 under `transplant run`, and 275,000 to 277,000 without a tool. `regs`, and NumPy with OpenBLAS' AVX-512
     kernels, crash under Dr.avx and run under `transplant run`.
 - **Intel SDE** was used once, in the trial run 51639932555, before its licence had been considered. Those results are not used. It stays off unless a person starts the run by hand with the switch `sde`.

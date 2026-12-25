@@ -137,6 +137,7 @@ None of them counts towards the registered run. "main at" is the commit of `main
 | 51748540480 | 679d187 | Dr.avx on Ubuntu 22.04, the snapshots of the first pilot |
 | 51749962414, 51752251449 | f622d90 | `torch_tf`, `torch_ops`, `in_handler` between vendors |
 | 51766654791, 51767913151 | 3a82c9e (`dev/rc`) | `in_handler`, `regs_vex`, `java`; then the snapshots of 51749962414 again |
+| 51786725099, 51788521052 | 3a82c9e | rehearsals on three programs of the first pilot, mostly for Dr.avx |
 
 Their results are in [`RESULTS.md`](RESULTS.md).
 
@@ -179,6 +180,7 @@ Their results are in [`RESULTS.md`](RESULTS.md).
   because at most 20 jobs run at a time and machines that register late get no work. [`full.py`](full.py) writes the request of every step, all with the same commit of the tool.
 - Dr.avx and Intel SDE run beside repeated wakes with `criu` and `transplant`. These repeats are shown next to the rival and are not added to the main numbers. [`generate.py`](generate.py) enforces that.
 - Dr.avx cannot attach to a process stopped with SIGSTOP, as our script left it (run 51748540480). The restored processes are now held in a frozen control group while it attaches.
+  The self-test includes a control: bash frozen, restored and attached in the same way on a machine without AVX-512, where nothing it needs is missing.
 - `in_handler` is expected to fail under plain CRIU from AMD to Intel, both with AVX-512: in the third pilot 5 of 5 controls did, when frozen inside the handler. Controls of this program
   are therefore reported by direction.
 - `torch_tf`, `in_handler` and, as a diagnostic, `torch_ops` get a run of their own between machines with AVX-512: snapshots with `cpuinfo.img`, transplant without any hint, plain CRIU beside it.
