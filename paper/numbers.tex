@@ -16,10 +16,10 @@
 \newcommand{\ArriveTests}{75}    % tests/arrive.sh (60), vendor.sh (12) and frozen.sh (3), run 51816947499 and 51816427405
 \newcommand{\ArriveFailed}{70}    % seen to fail before a fix: 55, 12 and 3
 \newcommand{\Kernels}{16}                  % bench/kernels.c
-\newcommand{\KernelMean}{1.02}    % workflow bench, run 51794402429, commit 18f6a0c, AMD EPYC 7763, three rounds
-\newcommand{\KernelMin}{0.53}    % same
-\newcommand{\KernelMax}{1.70}    % same
-\newcommand{\KernelUnrolled}{1.16}    % same: against the build with -funroll-loops -fvariable-expansion-in-unroller
+\newcommand{\KernelMean}{1.00}    % workflow bench, run 51837697999, code of de3feb8, four machines without AVX-512, three rounds each: 0.99 to 1.00
+\newcommand{\KernelMin}{0.51}    % same, single loops
+\newcommand{\KernelMax}{1.96}    % same
+\newcommand{\KernelUnrolled}{1.14}    % same: against the build with -funroll-loops -fvariable-expansion-in-unroller, 1.14 to 1.15
 \newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process, eval run 51752251449
 \newcommand{\TorchUnsure}{1{,}293}         % same run
 \newcommand{\SignalCost}{400}    % bench/signals.c, 18f6a0c, Ryzen 7 5800X under WSL 2: 372 to 497, median of nine rounds each

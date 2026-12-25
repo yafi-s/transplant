@@ -94,8 +94,8 @@ PyTorch training a transformer needs 4.1 s from scratch, 0.6 s for its first wak
 **Language model.** SmolLM2-360M in llama.cpp, frozen in mid-sentence on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
 ([run](https://github.com/yafi-s/transplant/actions/runs/51824521210)).
 
-**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take 1.02 times as long as the same loops compiled for AVX2 (0.53 to 1.70); 1.16 times if the AVX2 build unrolls its loops,
-which compilers do not do by default ([`bench`](bench), measured with 18f6a0c).
+**Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.51 to 1.96 for single loops); 1.14 times if the AVX2 build
+unrolls its loops, which compilers do not do by default ([`bench`](bench), [run](https://github.com/yafi-s/transplant/actions/runs/51837697999)).
 
 **What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each run. Thirty correct seconds
 are thirty correct seconds. Earlier versions did fail, with wrong results as well; [`eval/RESULTS.md`](eval/RESULTS.md) lists those runs too.
