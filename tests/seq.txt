@@ -56,3 +56,6 @@ init=f394a77682af start=20001000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00
 init=c092060f7060 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000 f=10,5,1,0:488d05f90f0000ffd0904c8da68d00000062527d4a5b842400000000664d0f3a60c101c4427920c9c4413c57c04a0faf8ccec00200006251bd0a14c10f85c7ffffff62527e4d13c9 f=00,0,0,0:c3
 # a conversion whose store faults: some CPUs have set its flags by then
 init=58846b172b22 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:ba0020002362f37d481d3a04c3
+# a gather that faults part-way leaves what it has written in its target: opt must not let it write the program's register directly
+init=1bd0bda13b28 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=0 f=00,0,0,0:e8fb0f0000 f=11,0,0,0:62e17e486f5ee662f2fd219194df700f0000
+init=d9aca7d751c9 start=20000000 side=0 soft=0 tails=1 mend=0 from=0 zero=1 f=00,0,0,0:e8fb0f0000 f=11,0,0,0:62f27d2d928cc7d80f0000
