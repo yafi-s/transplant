@@ -11,7 +11,7 @@ count, same = get(r'--- (\d+) new bytes'), 'IDENTICAL' in rec
 assert same, 'this wake did not go on like the original'
 assert re.search(r'--- CRIU alone: dead.*invalid opcode', rec), 'the record does not show what CRIU alone did'
 W, H, EM, LH, T = 1000, 452, 8.43, 21, 19.0      # width, height, width of a character, height of a line, seconds
-before = re.sub(r'\s+', ' ', before).strip('\n'); after = re.sub(r'\s+', ' ', after)
+before = re.sub(r'\s+', ' ', re.sub(r'^.*assistant\s', '', before, flags=re.S)).strip('\n'); after = re.sub(r'\s+', ' ', after)
 def wrap(text, cols, start=0):                    # lines of (text, column of the first character)
     out, line, col = [], '', start
     for w in re.findall(r' ?[^ ]+| ', text):
