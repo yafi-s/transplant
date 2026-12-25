@@ -1,0 +1,12 @@
+name: mutants
+# Does seqtest notice deliberate bugs in the translator? One at a time, see tools/mutants.py.
+on: { workflow_dispatch: {}, push: { branches: ['dev/**'], paths: ['tools/mutants.py', '.github/workflows/mutants.yml'] } }
+concurrency: { group: 'mutants-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { i: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-unknown-linux-musl; python3 -u tools/mutants.py . /tmp/mut "" 100000 ${{ matrix.i }}/12
