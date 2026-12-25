@@ -4,7 +4,7 @@ name: eval
 on:
   workflow_dispatch: { inputs: { sde: { type: boolean, default: false, description: 'Also download and use Intel SDE. Its licence has an indemnity clause: switch this on only if you have read and accept it' } } }
   push: { paths: ['eval/request.json'] }
-concurrency: { group: 'eval-${{ github.ref }}', cancel-in-progress: false }
+concurrency: { group: 'eval-${{ github.sha }}', cancel-in-progress: false }
 permissions: { contents: read, actions: read }
 env: { GH_TOKEN: '${{ github.token }}', SDE_ACCEPTED: "${{ inputs.sde && '1' || '' }}" }
 jobs:

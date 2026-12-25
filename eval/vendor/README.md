@@ -43,7 +43,7 @@ A fresh start differs between vendors for this reason and for others: MKL then p
 |---|---|
 | `fsin`, `fcos`, `fsincos`, `fptan`, `fpatan`, `f2xm1`, `fyl2x`, `fyl2xp1` | **every one differs**, for small and for large arguments |
 | `fsqrt`, `fprem`, `fprem1` | same |
-| Documented results and defined flags of 25 integer instructions | same |
+| Documented results and defined flags of 23 integer instructions | same |
 | Flags the manuals call undefined, after `imul`, `mul`, `div`, shifts, rotates, `shld`, `shrd`, `tzcnt`, `lzcnt`, `bextr`, `bzhi`, `blsr`, `andn` | differ |
 | Undefined flags after `and`, `bsf`, `bsr`, `bt`; the destination of `bsf` with source 0; `bswap` of 16 bits | same |
 
