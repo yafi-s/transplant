@@ -149,7 +149,7 @@ M = [
  ("second version: assumes empty zmm16-31 too", X, "if quick.is_some() { 0xffff } else { 0 }", "if quick.is_some() { !0 } else { 0 }", 1),
  ("second version: its stretches unknown to the supervisor", X, "t.returns = q.returns; t.back.extend(q.back);", "t.returns = q.returns;", 1),
  ("second version: way out by what was known before the instruction", X, "!(k0[j] & !f.wr) & !soon", "!k0[j] & !soon", 1),
- ("second version: thought marked empty after a fault was dealt with", X, "|| foreign(ins[*p].code()) && touches_memory(&ins[*p]) { 0", "{ 0", 1),
+ ("second version: thought marked empty after a fault was dealt with", X, "(m0[*p] | f.clr & w) & !f.wr }", "(m0[*p] | f.clr & w) & !(f.wr & w) }", 1),
  ("bounded: every operand", X, "quick.is_some() && small[j]", "quick.is_some()", 1),
  ("bounded: used in the first version too", X, "quick.is_some() && small[j]", "small[j]", 1),
  ("bounded: vpermq by a bounded order", X, "is(if i.op_kind(2) == OpKind::Immediate8 { 1 } else { 2 })", "is(1)", 1),
@@ -176,6 +176,9 @@ HARMLESS = {
  "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
  "room: places calls return to": "whatever covers such a place covers the end of the call before it, which is refused already",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
+ "leaving right after a call: LOW taken anew": "nothing falls through from a call any more: the original call is executed, and its return leads to a place of its own",
+ "approx: scalar loads sixteen bytes": "only the lowest element counts; what the others hold, or the end of a page, can only send it to the model, which gives the same",
+ "model: flags not written back": "nothing that sets flags is left to the model: ktest, kortest and the comparisons all have lowerings",
  "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
 }
 def main():
@@ -194,6 +197,7 @@ def main():
             t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=env, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
+            elif not r.returncode and name != "(unmodified)" and subprocess.run([exe, "regress"], cwd=src, env=env, capture_output=True).returncode: print(f"  record  {name}  [not by {most} random programs, but by one that is recorded in tests/seq.txt]", flush=True)
             elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
             else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
     print(f"{alive} survived")
