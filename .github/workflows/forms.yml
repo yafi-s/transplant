@@ -1,7 +1,9 @@
 name: forms
 # For work on lowerings, not meant for main: the touched forms against the model, their speed before and after, and gathers that fault.
 on: { push: { branches: [dev/forms], paths: ['.github/workflows/forms.yml'] } }
-env: { BASE: aa5788e, T: x86_64-unknown-linux-musl }
+# one run at a time, at most 8 jobs: the queue is shared
+concurrency: { group: forms-lowerings, cancel-in-progress: true }
+env: { BASE: fad9386, T: x86_64-unknown-linux-musl }
 jobs:
   forms:
     runs-on: ubuntu-24.04
@@ -88,3 +90,16 @@ jobs:
             fi
           done < lines.txt
           [ $found -gt 0 ]
+  seq:
+    if: contains(github.event.head_commit.message, '[seq]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
+    env: { COUNT: 66000, SEED: '${{ github.run_id }}${{ matrix.i }}', SEQ_STOP: 3 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup target add $T; grep -m1 'model name' /proc/cpuinfo
+          cargo build --release --target $T --bin seqtest 2>&1 | tail -1; cp target/$T/release/seqtest .; ./seqtest half; ./seqtest regress
+      - run: |
+          H=$((COUNT / 2)); ./seqtest $SEED $H 0 > a.txt 2>&1 & A=$!; ./seqtest $SEED $H $H > b.txt 2>&1 & B=$!; R=0; wait $A || R=1; wait $B || R=1; cat a.txt b.txt; exit $R

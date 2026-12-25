@@ -122,9 +122,10 @@ fn make(code: Code, memory: bool, masked: bool) -> Option<Instruction> {
     Some(i)
 }
 
-/// 32 additions that use every register, with `i` in the middle.
+/// 32 additions that use every register, with `i` in the middle. A gather's or scatter's index register is only read.
 fn crowded(i: Instruction) -> (Vec<Instruction>, Vec<Instruction>) {
-    let mut body: Vec<Instruction> = (0..32u32).map(|r| Instruction::with3(Code::EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, Register::ZMM0 + r, Register::ZMM0 + r, Register::ZMM0 + (r + 1) % 32).unwrap()).collect();
+    let index = if i.memory_index().is_vector_register() { i.memory_index().number() as u32 } else { 32 };
+    let mut body: Vec<Instruction> = (0..32u32).filter(|r| *r != index).map(|r| Instruction::with3(Code::EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, Register::ZMM0 + r, Register::ZMM0 + r, Register::ZMM0 + (r + 1) % 32).unwrap()).collect();
     body.insert(16, i);
     let ins = program(&body);
     let body = ins[..body.len()].to_vec();
