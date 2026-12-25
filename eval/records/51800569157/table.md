@@ -167,8 +167,26 @@ Speed: steady lines per second under transplant divided by those of the same sna
 | x265 | Intel | AMD, no AVX-512 | 6 | **117** (117 to 117) | **0** (0 to 0) | **250** (246 to 260) | - | 0 |
 | xz | Intel | AMD, no AVX-512 | 3 | **78** (78 to 78) | **0** (0 to 0) | **124** (121 to 124) | - | 0 |
 
-## Every failure of transplant
+## Failures of transplant (first and second wakes): none
 
+
+
+## Failures of the control with the software model outside the program (`transplant+trap`): none
+
+
+
+## Failures of the software-only control (`transplant+soft`), which is not the normal mode: none
+
+
+
+## Failures of plain CRIU between machines that both have AVX-512: 6
+
+- `criu`: **torch_tf** `snap-11/torch_tf/0`, from AMD EPYC 9V74 80-Core Processor, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-14`): wrong line, 0 good lines; first bad: {"line": 0, "got": "556 a130311de55ae46d", "want": "556 0b67272caafa5d31"}
+- `criu`: **torch_tf** `snap-11/torch_tf/1`, from AMD EPYC 9V74 80-Core Processor, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-14`): wrong line, 0 good lines; first bad: {"line": 0, "got": "602 d865973d5e1ff8c2", "want": "602 746b7bad9eb7eedf"}
+- `criu`: **torch_tf** `snap-11/torch_tf/2`, from AMD EPYC 9V74 80-Core Processor, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-14`): wrong line, 0 good lines; first bad: {"line": 0, "got": "669 642b6b448d249363", "want": "669 701b99d31ef37a2c"}
+- `criu`: **in_handler** `snap-6/in_handler/0`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-18`): wrong line, 13676 good lines; first bad: {"line": 0, "got": "m 2863 984db1ce46ee5a9e", "want": "m 2863 20c92a781eb44a4e", "stream": "m"}
+- `criu`: **in_handler** `snap-6/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-18`): wrong line, 13604 good lines; first bad: {"line": 0, "got": "m 6317 6a3a0deffbec69d3", "want": "m 6317 b591161a4da2e7d9", "stream": "m"}
+- `criu`: **in_handler** `snap-6/in_handler/2`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on INTEL(R) XEON(R) PLATINUM 8573C with AVX-512 (`res-ctl-18`): wrong line, 13607 good lines; first bad: {"line": 0, "got": "m 7439 9ebec83a8a98f341", "want": "m 7439 b52e0663e6efbc3e", "stream": "m"}
 
 ## How the other tools failed (most common last words)
 

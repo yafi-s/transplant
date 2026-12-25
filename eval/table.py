@@ -94,9 +94,20 @@ if ap:
         if r["method"] == "criu" and r.get("late_rate"): cr[r["res"], r["artifact"], r["prog"], r["snap"]].append(r["late_rate"])
     vendor = lambda c: "Intel" if "intel" in c.lower() else "AMD"; g = collections.defaultdict(list); [g[r["prog"], vendor(r["src"]), vendor(r["host"]) + ("" if r["a512"] else ", no AVX-512")].append(r) for r in ap]
     for k, l in sorted(g.items()): t = lambda x: [sum(a[x] for a in r["approximations"]) for r in l]; v = [r["late_rate"] / med(c) for r in l if r.get("late_rate") and (c := cr.get((r["res"], r["artifact"], r["prog"], r["snap"])))]; print(f"| {k[0]} | {k[1]} | {k[2]} | {len(l)} | {span(t('places'))} | {span(t('unsure'))} | {span(t('ms'))} | {span(v)} | {sum(bool(r.get('code_loaded_later')) for r in l)} |")
-print("\n## Every failure of transplant\n")
-for r in T + [r for r in X if r["method"] != "criu"]:
-    if r["method"].startswith("transplant") and r["result"] != "identical": print(f"- **{r['prog']}** `{r['artifact']}/{r['prog']}.tar.zst` snap{r['snap']}, from {r['src']}, woken on {r['host']} (`{r['res']}`): {r['result']}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "") + f", {r.get('good_lines', 0)} good lines; first bad: {json.dumps(r.get('first_bad'))}; stats {json.dumps(r.get('stats'))}; kernel {r.get('kernel')}; {r.get('error') or ''} {r.get('complaints') or ''} tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`")
+KINDS = [("transplant", "Failures of transplant (first and second wakes)"), ("trap", "Failures of the control with the software model outside the program (`transplant+trap`)"), ("soft", "Failures of the software-only control (`transplant+soft`), which is not the normal mode"),
+         ("criu", "Failures of plain CRIU between machines that both have AVX-512")]
+def failures():
+    """Every wake that did not pass, by kind, each with its method. Plain CRIU on machines without AVX-512 is left out: there it is what we compare with."""
+    o = {k: [] for k, _ in KINDS}
+    for r in T + C + [r for r in X if r["method"] != "criu"]:
+        m = r["method"]
+        if r["result"] == "identical" or not (m.startswith("transplant") or m == "criu" and r["a512"]): continue
+        what = {"different": "wrong line", "stalled": "stalled (fewer than 3 lines)", "restore_failed": "not restored", "harness_error": "our own script failed"}.get(r["result"], r["result"])
+        o["criu" if m == "criu" else "trap" if "+trap" in m else "soft" if "+soft" in m else "transplant"].append((f"- `{m}`: **{r['prog']}** `{r['artifact']}/{r['prog']}/{r['snap']}`, from {r['src']}, woken on {r['host']}{' with AVX-512' if r['a512'] else ''} (`{r['res']}`): {what}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "")
+            + f", {r.get('good_lines') or 0} good lines; first bad: {json.dumps(r.get('first_bad'))}" + (f"; stats {json.dumps(r['stats'])}" if r.get("stats") else "") + (f"; kernel {r['kernel']}" if r.get("kernel") else "") + (f"; {r['error']}" if r.get("error") else "") + (f"; {r['complaints']}" if r.get("complaints") else ""), f" tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`" if m != "criu" else ""))
+    return o
+F = failures()
+for k, title in KINDS: print(f"\n## {title}: {len(F[k]) or 'none'}\n"); print("\n".join(a + b for a, b in F[k]))
 print("\n## How the other tools failed (most common last words)\n")
 for m in [m for m in methods if not m.startswith("transplant")]:
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
@@ -129,5 +140,5 @@ if os.environ.get("EVAL_JSON"):
         if r["a512"]: x = moves.setdefault(r["prog"] + ("" if r["prog"] != "in_handler" else " frozen inside" if r["where"].get("alarm_blocked") else " frozen outside"), {}).setdefault(f"{vend(r['src'])} to {vend(r['host'])}", {}).setdefault(r["method"], [0, 0]); x[0] += r["result"] == "identical"; x[1] += 1
     names = {k: [n for n, q in prog.items() if q["constructed"] == (k == "constructed")] for k in ("real", "constructed")}; sp = [q["speed"][0] for q in prog.values() if q["speed"] and not q["constructed"]]
     json.dump(dict(tool=tool(), targets=sorted({r["host"] for r in T}), sources=sorted({r["src"] for r in cap if r.get("src")}), machines=len({r["res"] for r in T}), window=sorted({h.get("window") for h in hosts.values()}, key=str), methods={m: {k: tally(m, lambda n: n in names[k]) for k in names} for m in methods}, control={k: P([r for r in C if r["prog"] in names[k]]) for k in names},
-                   snapshots={k: sum(bool(r.get("ok")) and r["prog"] in names[k] for r in cap) for k in names}, not_captured=[r for r in cap if r.get("error")], skipped=len(skipped), moves=moves, repeats=len(rows) - len({(r['artifact'], r['prog'], r['snap'], r['method'], r['a512']) for r in rows}), geomean=math.exp(sum(map(math.log, sp)) / len(sp)) if sp else None, geomean_of=len(sp), programs=prog,
+                   snapshots={k: sum(bool(r.get("ok")) and r["prog"] in names[k] for r in cap) for k in names}, not_captured=[r for r in cap if r.get("error")], skipped=len(skipped), moves=moves, failures=[[title, [a for a, _ in F[k]]] for k, title in KINDS if F[k] or k != "trap"], repeats=len(rows) - len({(r['artifact'], r['prog'], r['snap'], r['method'], r['a512']) for r in rows}), geomean=math.exp(sum(map(math.log, sp)) / len(sp)) if sp else None, geomean_of=len(sp), programs=prog,
                    scratch=[{k: r.get(k) for k in ("prog", "method", "alive", "rate", "lines_checked", "same_as_truth")} for r in sc]), open(os.environ["EVAL_JSON"], "w"), indent=1)

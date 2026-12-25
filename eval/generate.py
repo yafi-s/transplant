@@ -18,7 +18,7 @@ def read(runs):
     with tempfile.TemporaryDirectory() as t:
         f = os.path.join(t, "n.json"); text = subprocess.run([sys.executable, f"{H}/table.py"] + [f"{H}/records/{r}" for r in runs], capture_output=True, text=True, encoding="utf8", check=True, env={**os.environ, "EVAL_JSON": f, "PYTHONIOENCODING": "utf8"}).stdout
         return json.load(open(f)), text
-j, table = read(runs); rival = {r: read([r])[0] for r in arg["--rivals"]}; vendor = {r: read([r])[0] for r in arg["--vendor"]}
+j = read(runs)[0]; rival = {r: read([r])[0] for r in arg["--rivals"]}; vendor = {r: read([r])[0] for r in arg["--vendor"]}
 if not check:
     tools = {x["tool"] for x in (j, *rival.values(), *vendor.values())}; assert len(tools) == 1 and ";" not in j["tool"], f"different versions of the tool: {tools}"
     assert not j["repeats"], f"{j['repeats']} wakes were made twice in the main runs; a repeat must not be counted"
@@ -49,7 +49,7 @@ d = dict((k, v) for k, v, _ in macros); o = [f"Tool: {j['tool']}. Written by `ge
      "| Program | Snapshots | Plain CRIU | transplant | Other outcomes | Second wakes | Lines checked, fewest | Speed (lowest to highest) | First line, s: woken, again, fresh |", "|---|---:|---:|---:|---|---:|---:|---:|---|"]
 names = dict(different="wrong line", dead="dead", stalled="hung", restore_failed="not restored", harness_error="script error"); sec = lambda x: "-" if x is None else f"{x:.2f}"
 for n, p in P.items(): s = p["speed"]; f = p["first_line"]; o.append(f"| {n}{' (constructed)' if p['constructed'] else ''} | {p['snapshots']} | {of(p['criu']) or '-'} | {of([p['outcomes'].get('identical', 0), sum(p['outcomes'].values())]) or '-'} | {', '.join(f'{v} {names[k]}' for k, v in p['outcomes'].items() if k != 'identical')} | {of(p['cached']) or '-'} | {p['lines'][0]:,} | {f'{num(s[0])} ({num(s[1])} to {num(s[2])})' if s else '-'} | {sec(f['woken'])}, {sec(f['again'])}, {sec(f['fresh'])} |")
-i = table.find("## Every failure of transplant"); o += ["", "### Every failure of transplant\n", "\n".join(re.sub(r" tool: `.*", "", l) for l in table[i:].split("\n## ")[0].split("\n")[2:] if l.startswith("- ")) or "None."]
+for title, l in j["failures"]: o += ["", f"### {title}: {len(l) or 'none'}", *([""] + l if l else [])]
 if j["not_captured"] or j["skipped"]: o += ["", f"Not captured: {len(j['not_captured'])}. Program and machine pairs not reached before the time limit: {j['skipped']}. See the tables of the runs."]
 link = lambda r: f"[{r}](records/{r}/table.md)"
 if rival: o += ["", "### Other tools, on the same snapshots\n", "| Run | Wakes of real programs that pass |", "|---|---|"] + [f"| {link(r)} | " + ", ".join(f"{m} {of(v['real'])}" for m, v in x["methods"].items() if v["real"][1]) + " |" for r, x in rival.items()]

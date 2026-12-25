@@ -55,8 +55,56 @@ Speed: steady lines per second under transplant divided by those of the same sna
 | in_handler | Intel | AMD | 24 | **0** (0 to 0) | **0** (0 to 0) | **6** (5 to 7) | **0.973** (0.95 to 1.03) | 0 |
 | in_handler | Intel | AMD, no AVX-512 | 8 | **0** (0 to 0) | **0** (0 to 0) | **8** (8 to 9) | - | 0 |
 
-## Every failure of transplant
+## Failures of transplant (first and second wakes): none
 
+
+
+## Failures of the control with the software model outside the program (`transplant+trap`): none
+
+
+
+## Failures of the software-only control (`transplant+soft`), which is not the normal mode: none
+
+
+
+## Failures of plain CRIU between machines that both have AVX-512: 36
+
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-10`): wrong line, 9381 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-10`): wrong line, 9397 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-11`): wrong line, 8189 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-11`): wrong line, 8181 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-11`): wrong line, 8191 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-11`): wrong line, 8205 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-12`): wrong line, 9421 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-12`): wrong line, 9371 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-13`): wrong line, 9380 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-13`): wrong line, 9407 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-14`): wrong line, 9448 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-14`): wrong line, 9422 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-15`): wrong line, 9383 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-15`): wrong line, 9379 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-16`): wrong line, 10776 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-16`): wrong line, 10482 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-17`): wrong line, 9414 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-17`): wrong line, 9411 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-18`): wrong line, 9419 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-18`): wrong line, 9374 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-1`): wrong line, 10238 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-1`): wrong line, 10239 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-2`): wrong line, 9487 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) 6975P-C with AVX-512 (`res-ctl-2`): wrong line, 9469 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-3`): wrong line, 10299 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-3`): wrong line, 10514 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-4`): wrong line, 8731 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-4`): wrong line, 8947 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-7`): wrong line, 10694 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`res-ctl-7`): wrong line, 10755 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/0`, from AMD EPYC 9V74 80-Core Processor, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-8`): wrong line, 8217 good lines; first bad: {"line": 0, "got": "m 5597 6d226afef10b4fe9", "want": "m 5597 f7d177d7eb6cf5cc", "stream": "m"}
+- `criu`: **in_handler** `snap-12/in_handler/1`, from AMD EPYC 9V45 96-Core Processor, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-8`): wrong line, 8205 good lines; first bad: {"line": 0, "got": "m 8974 ef689643fbab34b4", "want": "m 8974 2f7be4eb58c32450", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-8`): wrong line, 8204 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz with AVX-512 (`res-ctl-8`): wrong line, 8210 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
+- `criu`: **in_handler** `snap-2/in_handler/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`res-ctl-9`): wrong line, 8846 good lines; first bad: {"line": 0, "got": "m 4334 8daf6b5fd166a936", "want": "m 4334 7a58179538b7c60e", "stream": "m"}
+- `criu`: **in_handler** `snap-3/in_handler/1`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`res-ctl-9`): wrong line, 8839 good lines; first bad: {"line": 0, "got": "m 5867 2519090c352bdf5a", "want": "m 5867 ec2a428f2fa3ee4c", "stream": "m"}
 
 ## How the other tools failed (most common last words)
 
