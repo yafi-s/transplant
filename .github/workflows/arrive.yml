@@ -12,7 +12,7 @@ jobs:
     env: { COMMIT: '${{ inputs.commit }}', TESTS: '${{ inputs.tests }}', VENDOR: '${{ inputs.vendor }}' }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: '${{ inputs.commit != '' && '0' || '1' }}' }
+        with: { fetch-depth: "${{ inputs.commit != '' && '0' || '1' }}" }
       - run: |
           grep -m1 'model name' /proc/cpuinfo; if [ -n "$COMMIT" ]; then git log -1 --oneline "$COMMIT"; rm -rf src; git checkout "$COMMIT" -- src Cargo.toml Cargo.lock; fi
           rustup target add x86_64-unknown-linux-musl; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
