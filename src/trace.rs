@@ -104,7 +104,8 @@ pub struct Tracer { th: HashMap<i32, Thread>, early: HashMap<i32, (i32, std::tim
     pub asleep: std::collections::HashSet<i32>, /// where translations are kept, what earlier wakes left there, processes that have ended, and when something new was last translated
     pub store: Option<std::path::PathBuf>, old: BTreeMap<i32, Kept>, gone: BTreeMap<i32, Kept>, fresh: Option<std::time::Instant>, told: std::collections::BTreeSet<String>, /// interpret everything, never translate
     pub only_soft: bool, /// see `exchangeable`: file, and what of it was asked for
-    shared: HashMap<(String, u64), Vec<u64>> }
+    shared: HashMap<(String, u64), Vec<u64>>, /// see `once_more`
+    tries: HashMap<i32, u32> }
 
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 extern "C" fn on_stop(_: i32) { STOP.store(true, std::sync::atomic::Ordering::Relaxed) }
@@ -112,7 +113,7 @@ extern "C" fn on_stop(_: i32) { STOP.store(true, std::sync::atomic::Ordering::Re
 impl Tracer {
     /// Ctrl-C and SIGTERM end the run in an orderly way. The traced processes end with it.
     pub fn stop_on_signals() { unsafe { let mut a: libc::sigaction = std::mem::zeroed(); a.sa_sigaction = on_stop as extern "C" fn(i32) as *const () as usize; for s in [libc::SIGINT, libc::SIGTERM] { libc::sigaction(s, &a, std::ptr::null_mut()); } } }
-    pub fn new(main: i32) -> Self { unsafe { let mut a: libc::sigaction = std::mem::zeroed(); extern "C" fn nothing(_: i32) {} a.sa_sigaction = nothing as extern "C" fn(i32) as *const () as usize; libc::sigaction(libc::SIGALRM, &a, std::ptr::null_mut()); } let n = unsafe { std::arch::x86_64::__cpuid_count(13, 0) }.ecx as usize; Tracer { shared: HashMap::new(), still: None, asleep: Default::default(), th: HashMap::new(), early: HashMap::new(), stats: Stats { profile: std::env::var_os("TRANSPLANT_PROFILE").map(|_| HashMap::new()), ..Default::default() }, xsave: vec![0; n.max(4096)], verbose: false, main, exit: None, spaces: HashMap::new(), pending: vec![], halted: Default::default(), owed: vec![], ended: vec![], store: None, old: BTreeMap::new(), gone: BTreeMap::new(), fresh: None, told: Default::default(), native: { let n = std::arch::is_x86_feature_detected!("avx512f"); crate::NATIVE.store(n, std::sync::atomic::Ordering::Relaxed); n }, blob: { let b = if std::env::var_os("TRANSPLANT_TRAP").is_some() { None } else { let b = soft::Blob::new(); if b.is_none() { eprintln!("transplant: this build cannot run its model inside the program (it has to be a static position-independent executable), which makes some instructions very slow") } b }; cache::MODEL.store(b.is_some(), std::sync::atomic::Ordering::Relaxed); b.map(std::sync::Arc::new) }, only_soft: std::env::var_os("TRANSPLANT_SOFT").is_some() } }
+    pub fn new(main: i32) -> Self { unsafe { let mut a: libc::sigaction = std::mem::zeroed(); extern "C" fn nothing(_: i32) {} a.sa_sigaction = nothing as extern "C" fn(i32) as *const () as usize; libc::sigaction(libc::SIGALRM, &a, std::ptr::null_mut()); } let n = unsafe { std::arch::x86_64::__cpuid_count(13, 0) }.ecx as usize; Tracer { tries: HashMap::new(), shared: HashMap::new(), still: None, asleep: Default::default(), th: HashMap::new(), early: HashMap::new(), stats: Stats { profile: std::env::var_os("TRANSPLANT_PROFILE").map(|_| HashMap::new()), ..Default::default() }, xsave: vec![0; n.max(4096)], verbose: false, main, exit: None, spaces: HashMap::new(), pending: vec![], halted: Default::default(), owed: vec![], ended: vec![], store: None, old: BTreeMap::new(), gone: BTreeMap::new(), fresh: None, told: Default::default(), native: { let n = std::arch::is_x86_feature_detected!("avx512f"); crate::NATIVE.store(n, std::sync::atomic::Ordering::Relaxed); n }, blob: { let b = if std::env::var_os("TRANSPLANT_TRAP").is_some() { None } else { let b = soft::Blob::new(); if b.is_none() { eprintln!("transplant: this build cannot run its model inside the program (it has to be a static position-independent executable), which makes some instructions very slow") } b }; cache::MODEL.store(b.is_some(), std::sync::atomic::Ordering::Relaxed); b.map(std::sync::Arc::new) }, only_soft: std::env::var_os("TRANSPLANT_SOFT").is_some() } }
     pub fn add(&mut self, tid: i32, pid: i32, sh: Shadow) { self.th.insert(tid, Thread { pid, sh, started: true, area: None, frames: vec![], entering: false, back: false, repeats: None, waits: None }); }
     /// What is mapped in the first process, for reports.
     pub fn maps(&self) -> Vec<elf::Map> { mapped(self.main).unwrap_or_default() }
@@ -181,7 +182,7 @@ impl Tracer {
     /// being woken costs several times what it takes, so look again and again at first.
     fn await_one(&mut self, t: i32) -> Option<i32> {
         let first = self.th.get(&t).is_some_and(|x| x.pid == t) && self.th.values().filter(|x| x.pid == t).count() > 1; let mut n = 0u32; let t0 = std::time::Instant::now(); let mut eager = true;
-        loop { let mut st = 0; eager = eager && t0.elapsed().as_micros() < 150; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first || eager { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread, and all others are gone */ if over(t) || libc::WIFSTOPPED(st) && st >> 16 == libc::PTRACE_EVENT_EXEC && self.th.get(&t).is_some_and(|x| x.pid == r) { return None } continue }
+        loop { let mut st = 0; eager = eager && t0.elapsed().as_micros() < 150; let r = unsafe { libc::waitpid(-1, &mut st, libc::__WALL | if first || eager { libc::WNOHANG } else { 0 }) }; if r == t { return Some(st) } if r > 0 { self.pending.push((r, st)); /* one that calls `execve` goes on under the number of the first thread, and all others are gone */ if over(t) || libc::WIFSTOPPED(st) && st >> 16 == libc::PTRACE_EVENT_EXEC && self.th.get(&t).is_some_and(|x| x.pid == r) && tgid(t).is_none_or(|g| g == r) /* and not another process that shares its memory */ { return None } continue }
             if r == 0 { n += 1; if n % 64 == 0 && over(t) { return None } if eager { std::thread::yield_now() } else { std::thread::sleep(std::time::Duration::from_micros(20)) } if STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } continue }
             if Error::last_os_error().raw_os_error() != Some(libc::EINTR) || STOP.load(std::sync::atomic::Ordering::Relaxed) { return None } }
     }
@@ -673,8 +674,17 @@ impl Tracer {
             if !libc::WIFSTOPPED(st) { continue }
             let (sig, ev) = (libc::WSTOPSIG(st), st >> 16);
             if !self.th.contains_key(&tid) { self.early.insert(tid, (st, std::time::Instant::now())); Self::soon(); continue }    // a new thread reported before its parent's event
-            let t0 = std::time::Instant::now(); let r = self.event(tid, sig, ev); self.pay(); if self.halted.remove(&tid) { let _ = pt(libc::PTRACE_INTERRUPT, tid, 0, 0); } /* it will say that its process is stopped */ if self.verbose { let e = self.stats.events.entry(format!("signal {sig} event {ev}")).or_default(); e.0 += 1; e.1 += t0.elapsed().as_secs_f64() * 1e6 } if let Err(e) = r { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(if e.raw_os_error() == Some(libc::EACCES) { Error::other("a program that hides its memory (PR_SET_DUMPABLE) can only be helped by root") } else { e }) } }
+            let t0 = std::time::Instant::now(); let before = (regs(tid), self.th[&tid].entering); let r = self.event(tid, sig, ev); self.pay(); if self.halted.remove(&tid) { let _ = pt(libc::PTRACE_INTERRUPT, tid, 0, 0); } /* it will say that its process is stopped */ if self.verbose { let e = self.stats.events.entry(format!("signal {sig} event {ev}")).or_default(); e.0 += 1; e.1 += t0.elapsed().as_secs_f64() * 1e6 } if r.is_ok() { if !self.tries.is_empty() { self.tries.remove(&tid); } } else if r.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::ESRCH)) && self.th.contains_key(&tid) && !dying(tid) { self.once_more(tid, st, before) }
+            if let Err(e) = r { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(if e.raw_os_error() == Some(libc::EACCES) { Error::other("a program that hides its memory (PR_SET_DUMPABLE) can only be helped by root") } else { e }) } }
         }
+    }
+    /// Something was gone while this event was handled, but not the thread: it may live in the memory of a process that has just ended, and we have not been told yet.
+    /// See what else has happened, then try again. Without this the thread would stand still for ever.
+    fn once_more(&mut self, tid: i32, st: i32, (before, entering): (Option<libc::user_regs_struct>, bool)) {
+        let (Some(a), Some(b)) = (before, regs(tid)) else { return }; let n = self.tries.entry(tid).or_default(); *n += 1; let n = *n; let mut news = false; loop { let mut s = 0; let r = unsafe { libc::waitpid(-1, &mut s, libc::__WALL | libc::WNOHANG) }; if r <= 0 { break } self.pending.push((r, s)); news = true } if !news { std::thread::sleep(std::time::Duration::from_micros(500)) }
+        let same = a.rip == b.rip && a.rax == b.rax && a.rsp == b.rsp && a.orig_rax == b.orig_rax && a.gs_base == b.gs_base; let sig = libc::WSTOPSIG(st); if same && !entering && n < 2000 { self.pending.push((tid, st)); return }
+        // It has been moved already. An instruction that traps will do so again; another signal is for the program.
+        if n >= 2000 { self.tries.remove(&tid); eprintln!("transplant: thread {tid} goes on although something about it could not be done") } let own = matches!(sig, libc::SIGILL | libc::SIGTRAP | libc::SIGSEGV | libc::SIGBUS | libc::SIGFPE); let _ = pt(libc::PTRACE_CONT, tid, 0, if st >> 16 != 0 || own { 0 } else { sig as usize });
     }
     /// The process whose number we use for a memory has ended or become another program. Other processes may share that memory and live on. Are there any?
     fn inherit(&mut self, pid: i32) -> bool {
@@ -691,10 +701,12 @@ impl Tracer {
             self.th.insert(t, Thread { pid, sh: Shadow::new(), started: false, area, frames: vec![], entering: false, back: false, repeats: None, waits: None }); if let Err(e) = self.event(t, libc::WSTOPSIG(st), st >> 16) { if self.verbose { eprintln!("transplant: a child whose parent is gone: {e}") } } }
     }
     /// Be woken from waiting before long.
-    fn soon() { let t = libc::timeval { tv_sec: 0, tv_usec: 40_000 }; let v = libc::itimerval { it_interval: libc::timeval { tv_sec: 0, tv_usec: 0 }, it_value: t }; unsafe { libc::syscall(libc::SYS_setitimer, libc::ITIMER_REAL, &v, 0) }; }
+    fn soon() { Self::ring(40) }
+    /// Interrupt our waiting every so many milliseconds; 0: no more. Again and again, because one signal may come while we are not waiting, and would be lost.
+    fn ring(ms: i64) { let t = libc::timeval { tv_sec: ms / 1000, tv_usec: ms % 1000 * 1000 }; let v = libc::itimerval { it_interval: t, it_value: t }; unsafe { libc::syscall(libc::SYS_setitimer, libc::ITIMER_REAL, &v, 0) }; }
     /// Something new was translated. Save it once no more has come for a while.
-    fn note(&mut self) { if self.store.is_some() { self.fresh = Some(std::time::Instant::now()); unsafe { libc::alarm(1) }; } }
-    fn settle_down(&mut self) { if !self.early.is_empty() { self.adopt() } if !self.early.is_empty() { Self::soon() } else if let Some(t) = self.fresh { if t.elapsed().as_millis() > 900 { self.save() } else { unsafe { libc::alarm(1) }; } } }
+    fn note(&mut self) { if self.store.is_some() { self.fresh = Some(std::time::Instant::now()); if self.early.is_empty() { Self::ring(1000) } } }
+    fn settle_down(&mut self) { if !self.early.is_empty() { self.adopt() } if !self.early.is_empty() { Self::soon() } else if self.fresh.is_some_and(|t| t.elapsed().as_millis() <= 900) { Self::ring(1000) } else { Self::ring(0); if self.fresh.is_some() { self.save() } } }
     fn keep(&self, pid: i32) -> Option<Kept> { let s = self.spaces.get(&pid)?; Some(Kept { islands: s.islands.clone(), regions: s.regions.iter().map(|r| (r.base, r.used, r.pool.lock().unwrap().bytes.clone())).collect(), stops: s.stops.iter().filter(|(a, b)| b.1 == 0xcc && !s.covered.contains_key(a)).map(|(a, b)| (*a, b.0)).chain(s.covered.iter().map(|(a, b)| (*a, *b))).filter(|x| s.first.iter().any(|r| r.0 <= x.0 && x.0 < r.1)).collect(), plain: if s.moved { vec![] } else { s.kept.plain.clone() }, known: if s.moved { vec![] } else { s.kept.known.clone() }, ..s.kept.clone() }) }
     /// Write down all translations for the next wake of this snapshot.
     pub fn save(&mut self) {
@@ -839,7 +851,7 @@ impl Tracer {
             libc::PTRACE_EVENT_VFORK_DONE => { self.th.get_mut(&tid).unwrap().waits = None; self.join_in(tid)?; pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             libc::PTRACE_EVENT_EXEC => { VIA.lock().unwrap().remove(&tid); let t = self.th.get_mut(&tid).unwrap(); t.sh = Shadow::new(); t.frames.clear(); (t.entering, t.back, t.waits) = (false, false, None); let (was, lent) = (std::mem::replace(&mut t.pid, tid), t.area.take()); if was != tid { if let Some(s) = self.spaces.get_mut(&was) { s.areas.extend(lent) } } self.th.retain(|t, x| *t == tid || x.pid != tid || tgid(*t).is_some()); if !self.inherit(tid) { self.spaces.remove(&tid); } if approx::source() != 0 { self.faithful(tid)? } self.hook(tid)?; if let Some(v) = std::env::var("TRANSPLANT_TEST_RETURN").ok().and_then(|v| u64::from_str_radix(&v, 16).ok()) { self.watch_returns(tid, &[v])? } pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             libc::PTRACE_EVENT_STOP => {
-                let first = !std::mem::replace(&mut self.th.get_mut(&tid).unwrap().started, true); if first { self.join_in(tid)? }
+                let first = !std::mem::replace(&mut self.th.get_mut(&tid).unwrap().started, true); if first { if let Err(e) = self.join_in(tid) { if let Some(t) = self.th.get_mut(&tid) { t.started = false } return Err(e) } }
                 if !first && matches!(sig, libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) { pt(libc::PTRACE_LISTEN, tid, 0, 0)?; } else { pt(libc::PTRACE_CONT, tid, 0, 0)?; }
             }
             _ if sig == libc::SIGTRAP && self.th[&tid].entering => { self.th.get_mut(&tid).unwrap().entering = false; self.entered(tid)?; self.open(tid)?; pt(libc::PTRACE_CONT, tid, 0, 0)?; }
@@ -880,6 +892,7 @@ fn status(t: i32, key: &str) -> Option<u64> { std::fs::read_to_string(format!("/
 /// Has this thread ended? Its number stays until the whole process has. After `execve` the kernel may answer under the thread's old number for a while, but
 /// speaks of the new one.
 fn over(t: i32) -> bool { std::fs::read_to_string(format!("/proc/{t}/stat")).map_or(true, |s| s.split(' ').next() != Some(&t.to_string()) || s.rsplit(") ").next().is_none_or(|x| x.starts_with(['Z', 'X']))) }
+fn regs(t: i32) -> Option<libc::user_regs_struct> { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).ok().map(|_| r) }
 fn ip(t: i32) -> u64 { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; let _ = pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize); r.rip }
 /// Was the signal this thread has stopped with sent by somebody, and not raised by an instruction? Then it can come anywhere, and nothing has to be undone.
 fn sent(t: i32) -> bool { let mut i: libc::siginfo_t = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETSIGINFO, t, 0, &mut i as *mut _ as usize).is_ok() && i.si_code <= 0 }
