@@ -718,17 +718,17 @@ impl Tracer {
     fn redispatch(&mut self, tid: i32, pid: i32) -> Result<()> {
         if std::env::var("TRANSPLANT_REDISPATCH").is_ok_and(|v| v == "off") { return Ok(()) } let maps = mapped(pid)?; let mut m = Remote(pid); let Some(c) = redispatch::choosers(via(pid), &maps, &mut m) else { return Ok(()) }; let bad = |_| Error::from_raw_os_error(libc::ESRCH);
         let at = self.syscall(tid, 9, [0, 0x5000, 7, 0x22, !0, 0])?; m.write(at, &redispatch::LOOP).map_err(bad)?; let r = self.answers(tid, pid, at, &c); self.syscall(tid, 11, [at, 0x5000, 0, 0, 0, 0])?; let v = r?; let stops = self.spaces.entry(pid).or_default().stops.clone(); let mut jumps = vec![];
-        for (old, new) in v {
+        for (old, new, name) in v {
             let Some(x) = maps.iter().find(|x| x.exec && x.start <= old && old < x.end) else { continue }; let Some((_, base)) = elf::module(&maps, old).filter(|_| maps.iter().any(|x| x.exec && x.start <= new && new < x.end)) else { continue };
             if !self.spaces[&pid].funcs.contains_key(&base) { let f = elf::Functions::of(&mut m, base, &x.name); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); } let Some((lo, hi)) = self.spaces[&pid].funcs[&base].containing(old).filter(|f| f.0 == old) else { continue }; /* some only jump into a version with AVX-512 */ let Some(ins) = whole(&mut m, lo, hi, lo, &stops) else { continue };
-            let others = self.arrivals(pid, &maps, x, &ins); if xlate::Room::with(&ins, &[], &others).fits(lo) { self.spaces.get_mut(&pid).unwrap().better.insert(old, new); jumps.push((old, new, 5)) }
+            let others = self.arrivals(pid, &maps, x, &ins); if xlate::Room::with(&ins, &[], &others).fits(lo) { self.spaces.get_mut(&pid).unwrap().better.insert(old, new); jumps.push((old, new, 5)); if self.verbose { eprintln!("transplant:   {name} {:#x} -> {:#x} in {}", old - base, new - base, x.name) } }
         }
         let n = self.patch(tid, pid, &jumps)?; if self.verbose { eprintln!("transplant: {n} functions of the C library replaced by those it has for this CPU") } Ok(())
     }
     /// Pairs of functions: what the library uses now, and what it would use here.
-    fn answers(&mut self, tid: i32, pid: i32, at: u64, c: &redispatch::Choosers) -> Result<Vec<(u64, u64)>> {
+    fn answers(&mut self, tid: i32, pid: i32, at: u64, c: &redispatch::Choosers) -> Result<Vec<(u64, u64, String)>> {
         let mut m = Remote(pid); let Some(t) = self.call_all(tid, at, &[c.table])?.map(|v| v[0]).filter(|t| *t != 0) else { return Ok(vec![]) }; let mut old = [0u8; redispatch::TABLE]; if m.read(t, &mut old).is_err() { return Ok(vec![]) } let Some(new) = redispatch::reduced(&old) else { return Ok(vec![]) };
-        let Some(a) = self.call_all(tid, at, &c.all)? else { return Ok(vec![]) }; poke(pid, t, &new)?; let b = self.call_all(tid, at, &c.all); poke(pid, t, &old)?; let mut v: Vec<(u64, u64)> = a.into_iter().zip(b?.unwrap_or_default()).filter(|x| x.0 != x.1 && x.0 != 0 && x.1 != 0).collect(); v.sort(); v.dedup(); Ok(v)
+        let all: Vec<u64> = c.all.iter().map(|x| x.0).collect(); let Some(a) = self.call_all(tid, at, &all)? else { return Ok(vec![]) }; poke(pid, t, &new)?; let b = self.call_all(tid, at, &all); poke(pid, t, &old)?; let mut v: Vec<(u64, u64, String)> = a.into_iter().zip(b?.unwrap_or_default()).zip(&c.all).filter(|x| x.0 .0 != x.0 .1 && x.0 .0 != 0 && x.0 .1 != 0).map(|(x, n)| (x.0, x.1, n.1.clone())).collect(); v.sort(); v.dedup_by_key(|x| x.0); Ok(v)
     }
     /// Have a stopped thread call these functions, which take nothing and return an address. `None` if that goes wrong.
     fn call_all(&mut self, tid: i32, at: u64, f: &[u64]) -> Result<Option<Vec<u64>>> {

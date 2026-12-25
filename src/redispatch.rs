@@ -8,10 +8,11 @@
 use crate::{elf::{self, Map}, state::Mem};
 
 /// Functions that choose, and the one that returns the table of features (glibc 2.33 and later).
-pub struct Choosers { pub table: u64, pub all: Vec<u64> }
+pub struct Choosers { pub table: u64, /// address and name
+    pub all: Vec<(u64, String)> }
 pub fn choosers(pid: i32, maps: &[Map], m: &mut dyn Mem) -> Option<Choosers> {
     let table = elf::linker_base(pid).and_then(|b| elf::exported(m, b)).and_then(|v| v.into_iter().find(|s| s.name == "_dl_x86_get_cpu_features"))?.at; let mut all = vec![];
-    for x in maps.iter().filter(|x| x.off == 0) { let n = x.name.rsplit('/').next().unwrap_or(""); if n.starts_with("libc.so.") || n.starts_with("libm.so.") { all.extend(elf::exported(m, x.start).unwrap_or_default().into_iter().filter(|s| s.kind == 10).map(|s| s.at)) } } all.sort(); all.dedup(); (!all.is_empty() && all.len() <= 400).then_some(Choosers { table, all })
+    for x in maps.iter().filter(|x| x.off == 0) { let n = x.name.rsplit('/').next().unwrap_or(""); if n.starts_with("libc.so.") || n.starts_with("libm.so.") { all.extend(elf::exported(m, x.start).unwrap_or_default().into_iter().filter(|s| s.kind == 10).map(|s| (s.at, s.name))) } } all.sort(); all.dedup_by_key(|x| x.0); (!all.is_empty() && all.len() <= 400).then_some(Choosers { table, all })
 }
 /// Call every function in a list that ends with 0 (`rbx`), store what they return (`r12`), and stop.
 pub const LOOP: [u8; 25] = [0x48, 0x8b, 0x03, 0x48, 0x85, 0xc0, 0x74, 0x10, 0xff, 0xd0, 0x49, 0x89, 0x04, 0x24, 0x48, 0x83, 0xc3, 0x08, 0x49, 0x83, 0xc4, 0x08, 0xeb, 0xe8, 0xcc];
