@@ -7,7 +7,7 @@ what the original printed?
 
 ## Programs
 
-All 28 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last three are constructed and
+All 29 are run and all are reported. None was chosen or will be dropped because of how a tool behaves on it. The last three are constructed and
 never enter the totals of the others. Exact commands: [`programs.py`](programs.py).
 
 | | Program | What it is | Warm-up |
@@ -36,10 +36,11 @@ never enter the totals of the others. Exact commands: [`programs.py`](programs.p
 | 22 | `x265` | x265 with its AVX-512 code switched on | 6 s |
 | 23 | `ffmpeg_av1` | ffmpeg decoding AV1 with dav1d, hand-written AVX-512 | 5 s |
 | 24 | `llama` | llama.cpp, SmolLM2-135M, greedy, 2 threads | 6 s |
-| 25 | `go_hash` | static Go program without libc | 4 s |
-| 26 | `regs` | constructed: every AVX-512 register live across a loop | 2 s |
-| 27 | `regs_vex` | constructed: also clears upper halves without changing lower halves | 2 s |
-| 28 | `throw` | constructed: C++ exceptions thrown through AVX-512 functions, 2 threads | 2 s |
+| 25 | `llama_avx512` | the same without llama.cpp's AMX library, so that it uses AVX-512 on every machine | 6 s |
+| 26 | `go_hash` | static Go program without libc | 4 s |
+| 27 | `regs` | constructed: every AVX-512 register live across a loop | 2 s |
+| 28 | `regs_vex` | constructed: also clears upper halves without changing lower halves | 2 s |
+| 29 | `throw` | constructed: C++ exceptions thrown through AVX-512 functions, 2 threads | 2 s |
 
 `go_hash` and `py_idle` are there because they may well survive without help. `regs` keeps all 32 zmm registers and 7 masks live across a loop.
 `regs_vex` also rewrites registers with a VEX instruction that clears the upper half without changing the lower half, a case we expect to be hard
@@ -52,7 +53,7 @@ every later line. `/opt/t` holds the same bytes on both machines.
 
 | | |
 |---|---|
-| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **168 in all** (150 of real programs, 18 constructed) |
+| Snapshots | 3 per run of a program, each program on 2 machines: 6 per program, **174 in all** (156 of real programs, 18 constructed) |
 | Moment of a snapshot | after warm-up and 3 printed lines, then a random pause of 0.3 to 4 s before each |
 | The original runs on | for 40 s after its last snapshot; its complete output is **the truth** |
 | A wake is watched for | **30 s** after the restore, or until the first process is gone |
@@ -144,3 +145,6 @@ first result.
   `rsqrtps`: 72 wakes from AMD to Intel were wrong in run 51733020734.
 - In that run 15 wakes of `torch_tf` on machines without AVX-512 were refused because our script did not wait for the crashed process of the wake before to disappear.
   They are listed as refused there, and say nothing about the tool. The script now waits.
+- `llama` uses AMX on Intel CPUs that have it, and such a process does not survive CRIU even between two of those machines (51735888117). `llama` stays as it is.
+  `llama_avx512`, the same program without the AMX library, was added so that the comparison does not depend only on which CPU we were given.
+- First wakes are made without `transplant.cache`. Second wakes with it have a table of their own.

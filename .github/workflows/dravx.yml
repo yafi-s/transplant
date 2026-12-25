@@ -1,5 +1,5 @@
 name: dravx
-# Is Dr.avx able to run or attach to anything here, on the system it was tested with or a newer one? And does attaching work in the DynamoRIO release it is not based on?
+# Can Dr.avx run or attach to anything here, on Ubuntu 22.04 or 24.04? DynamoRIO's own release 11.3 is the comparison: Dr.avx is built on version 10.
 on: { push: { paths: ['.github/workflows/dravx.yml', 'eval/dravx.sh'] } }
 jobs:
   t:
