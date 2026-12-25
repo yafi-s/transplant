@@ -81,7 +81,7 @@ for m in [m for m in methods if not m.startswith("transplant")]:
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
 print("\n## Self-test of the other tools on these machines\n"); 
-for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said=r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
+for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "line_100", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said=r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
 print("\n## Every wake\n\n<details><summary>All of them, with the number of lines checked</summary>\n\n| Program | Snapshot | From | To | Method | Outcome | Lines checked | Seconds | Died after |\n|---|---|---|---|---|---|---:|---:|---:|")
 for r in sorted(rows, key=lambda r: (r["a512"], r["prog"], r["artifact"], r["snap"], r["method"])): print(f"| {r['prog']} | {r['artifact']} {r['snap']} | {r['src']} | {r['host']} | {('control' if r['method'] == 'criu' else r['method'] + ', AVX-512 host') if r['a512'] else r['method']} | {r['result']} | {r.get('good_lines', 0)} | {r.get('seconds', 0)} | {r.get('died_after') or ''} |")
 print("\n</details>")

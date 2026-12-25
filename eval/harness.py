@@ -12,7 +12,7 @@ def read(p, d=b""):
         with open(p, "rb") as f: return f.read()
     except OSError: return d
 def host():
-    c = read("/proc/cpuinfo").decode(); return dict(cpu=re.search(r"model name\s*: (.*)", c)[1].strip(), avx512="avx512f" in c, kernel=os.uname().release)
+    c = read("/proc/cpuinfo").decode(); return dict(cpu=re.search(r"model name\s*: (.*)", c)[1].strip(), avx512="avx512f" in c, kernel=os.uname().release, flags=re.search(r"flags\s*: (.*)", c)[1])
 def stat(pid):
     s = read(f"/proc/{pid}/stat").decode(errors="replace"); return s.rsplit(")", 1)[1].split() if s else None
 def members(sid): return [int(p) for p in os.listdir("/proc") if p.isdigit() and (s := stat(p)) and int(s[3]) == sid and s[0] not in "ZX"]
@@ -224,8 +224,14 @@ def wake(snaps, o, methods, names):
 def selftest(o, methods):
     """On this machine: does the tool run an AVX-512 program that it starts itself, and can it attach to an ordinary running or stopped process?"""
     for method in methods:
-        live = f"{RUN}/selftest/live"; c = launch(BY["regs"], live, ([SDE, "-future", "--"] if method == "sde" else [DRAVX, "--"]) + BY["regs"]["cmd"]); time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
-        out(o, "selftest", method=method, test="starts regs itself", alive=up, lines=len(g), first_line=g[0] if g else None, tool=tail(read(f"{live}/err"), 3000))
+        live = f"{RUN}/selftest/live"; tool = [SDE, "-future", "--"] if method == "sde" else [DRAVX, "--"]
+        # Programs that use AVX-512 whatever the CPU says, started by the tool itself, and by `transplant run` for comparison
+        for name, cmd, env in (("regs", BY["regs"]["cmd"], {}), ("numpy with OpenBLAS told to use AVX-512", BY["np_blas"]["cmd"], dict(OPENBLAS_CORETYPE="SKYLAKEX")), ("bash", BY["bash_loop"]["cmd"], {})):
+            for t in (tool, ["/usr/local/bin/transplant", "run", "--"], []):
+                # The tools must not pick up the libraries of the prefix.
+                c = launch(dict(BY["np_blas"], env={**env, "LD_LIBRARY_PATH": ""}), live, t + cmd)
+                time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
+                out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None, tool=tail(read(f"{live}/err"), 1500))
         for stopped in (False, True):
             c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
             if stopped: os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)

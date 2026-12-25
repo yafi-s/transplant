@@ -126,6 +126,8 @@ first result.
 | 51726200319 | pilot: the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds from second 5 on against 10 s of a fresh start | reported separately |
 | second pilot | the 15 programs not in the first pilot, 2 snapshots each, every method | reported separately |
 | 51733020734 | `torch_tf` and `torch_ops` between machines that both have AVX-512, plain CRIU and transplant | reported separately |
+| 51744362233 | `java` with its crash report, on every machine | to find a cause; in no total |
+| 51744434544 | third pilot: `llama_avx512`, `in_handler`, `throw` | reported separately |
 | 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
 
 ## Changes
@@ -153,3 +155,10 @@ first result.
 - First wakes are made without `transplant.cache`. Second wakes with it have a table of their own.
 - `in_handler` was added for the reason given above.
 - `throw` converted negative numbers to an unsigned type, which C++ leaves undefined; a fresh start with AVX2 differed from line 62 on. Repaired before the full run.
+- `java` stays as it is. Frozen on a Xeon 6975P-C it dies on EPYC CPUs, with AVX-512 or without, because the virtual machine chose the instruction `serialize` at its start
+  (`SafepointMechanism::update_poll_values` in `libjvm.so`), and these CPUs do not have it. The lines before that are right. Its crash report goes to standard output, so by our
+  definitions such a wake is "wrong", not "dead"; we do not change the definition, and say so next to the result.
+- Dr.avx is built on Ubuntu 20.04 with GCC 9.4. Built with newer compilers it crashes when it starts `/bin/true`. On the kernel of the `ubuntu-24.04` machines neither it nor the
+  official DynamoRIO 11.3 can attach to any process; on `ubuntu-22.04` both can attach to simple ones. Its wakes are therefore made in a run of their own on `ubuntu-22.04`, with
+  `criu` and `transplant` beside it on the same snapshots.
+- To find enough machines without AVX-512, the wakes are split into two runs that share the work (`part`). Both together are the registered run.
