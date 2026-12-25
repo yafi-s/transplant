@@ -20,15 +20,19 @@ pub fn module(maps: &[Map], addr: u64) -> Option<(&Map, u64)> {
     let base = maps.iter().filter(|x| x.name == m.name && x.off == 0 && x.start <= m.start).map(|x| x.start).max()?; Some((m, base))
 }
 
-/// The function that the dynamic linker calls whenever it has changed what is loaded, made for debuggers. `None` for a program without one.
-pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> {
-    let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; let base = aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == 7)?.1; if base == 0 { return None }
+/// Where the dynamic linker is loaded.
+pub fn linker_base(pid: i32) -> Option<u64> { let aux = std::fs::read(format!("/proc/{pid}/auxv")).ok()?; aux.chunks_exact(16).map(|x| (u64::from_le_bytes(x[..8].try_into().unwrap()), u64::from_le_bytes(x[8..].try_into().unwrap()))).find(|x| x.0 == 7).map(|x| x.1).filter(|b| *b != 0) }
+/// A symbol that a loaded module defines for others: its kind is 2 for a function, 10 for one that chooses a function.
+pub struct Exported { pub name: String, pub at: u64, pub kind: u8 }
+pub fn exported(m: &mut dyn Mem, base: u64) -> Option<Vec<Exported>> {
     let mut q = |a: u64| -> Option<u64> { let mut b = [0u8; 8]; m.read(a, &mut b).ok()?; Some(u64::from_le_bytes(b)) }; if q(base)? as u32 != u32::from_le_bytes(*b"\x7fELF") { return None } let (ph, n) = (base + q(base + 32)?, q(base + 56)? & 0xffff); let mut d = None; for i in 0..n { let p = ph + 56 * i; if q(p)? as u32 == 2 { d = Some((base + q(p + 16)?, q(p + 40)?)) } }
     // Some versions of glibc turn the addresses in this table into absolute ones, others leave them alone.
     let (at, size) = d?; let (mut sym, mut names, mut len) = (0, 0, 0); for i in 0..size / 16 { let (k, v) = (q(at + 16 * i)?, q(at + 16 * i + 8)?); let v2 = if v < base { v + base } else { v }; match k { 6 => sym = v2, 5 => names = v2, 10 => len = v, _ => {} } }
-    if sym == 0 || names <= sym || len > 1 << 20 { return None } let mut s = vec![0u8; (names - sym).min(24 * 8192) as usize]; m.read(sym, &mut s).ok()?; let mut t = vec![0u8; len as usize]; m.read(names, &mut t).ok()?; let want = b"_dl_debug_state\0";
-    s.chunks_exact(24).find(|e| t.get(u32::from_le_bytes(e[..4].try_into().unwrap()) as usize..).is_some_and(|x| x.starts_with(want)) && e[6..8] != [0, 0]).map(|e| base + u64::from_le_bytes(e[8..16].try_into().unwrap()))
+    if sym == 0 || names <= sym || len > 1 << 20 { return None } let mut s = vec![0u8; (names - sym).min(24 * 8192) as usize]; m.read(sym, &mut s).ok()?; let mut t = vec![0u8; len as usize]; m.read(names, &mut t).ok()?;
+    Some(s.chunks_exact(24).filter(|e| e[6..8] != [0, 0]).filter_map(|e| { let r = t.get(u32::from_le_bytes(e[..4].try_into().unwrap()) as usize..)?; Some(Exported { name: String::from_utf8_lossy(&r[..r.iter().position(|x| *x == 0)?]).into_owned(), at: base + u64::from_le_bytes(e[8..16].try_into().unwrap()), kind: e[4] & 15 }) }).collect())
 }
+/// The function that the dynamic linker calls whenever it has changed what is loaded, made for debuggers. `None` for a program without one.
+pub fn linker_hook(pid: i32, m: &mut dyn Mem) -> Option<u64> { exported(m, linker_base(pid)?)?.into_iter().find(|s| s.name == "_dl_debug_state").map(|s| s.at) }
 
 /// Function bounds of one loaded module, from `.eh_frame_hdr`.
 #[derive(Default)]
