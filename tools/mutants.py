@@ -205,6 +205,9 @@ M = [
 HARMLESS = {
  "(unmodified)": "this is the translator as it is",
  "(unmodified, every state put back)": "and so is this",
+ "sahf: rax borrowed without a note for the rewind": "until the flags are brought back rax still holds the program's own value, and after that nothing can fault",
+ "compress: the ends of the operand not probed first": "a store that faults may leave its first elements in memory: the model, which repeats it after the fault, and the way without rcx do so too. The test does not compare memory there",
+ "sahf: rax not brought back": "rax is borrowed there, and all seven lowerings that bring the flags back are done with their own registers by then; the program's value comes from the area afterwards",
  "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
  "destination written between result and copy": "no lowering writes the destination twice",
  "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",

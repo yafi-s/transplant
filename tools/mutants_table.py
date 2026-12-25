@@ -6,7 +6,7 @@ src = open("tools/mutants.py", encoding="utf-8").read(); g = {}; exec(src.split(
 runs = [a.split("=", 1) for a in sys.argv[1:]]; at = dict(a.split("@") for a, _ in runs); runs = [(a.split("@")[0], d) for a, d in runs]
 # What is known about those that got through, until a later run has caught them.
 WHY = {"comparison: red zone overwritten": "a gap in the test: the red-zone stores of random programs never reached rsp-8, where it writes. Since 3e50e43 they do, and a trial by hand noticed the bug at program 55; `tests/seq.txt` holds two programs that see it. To be repeated with the others",
-       "begin: said to be known where it depends on the way": "shows only where the state is put back, which few of the programs did. It is now run with SEQ_STEP=2; not run yet"}
+       "begin: said to be known where it depends on the way": "a gap in the test: it takes a place that is reached with an upper half set on one way and cleared on the other, which random programs hardly had. `joined` in seqtest makes them now, and `tests/seq.txt` holds one; not run yet"}
 found = {}; control = {}
 names = [m[0] for m in g["M"]]
 for run, where in runs:
@@ -20,6 +20,7 @@ for run, where in runs:
             if m: found[m[1]] = ("SURVIVED", "", run); control.update({(m[1], run): "SURVIVED"} if m[1].startswith("(unmodified") else {})
             m = re.match(r"(NOBUILD|STALE) +([^:]*(?:: [^:]*)?):", l)
             if m and m[2] in names: found[m[2]] = (m[1], "", run)
+found = {n: ("equal",) + v[1:] if v[0] == "SURVIVED" and n in g["HARMLESS"] else v for n, v in found.items()} # explained after the run
 rows = [(m[0], m[1].split("/")[-1]) + found.get(m[0], ("not run", "", "")) for m in g["M"]]; of = lambda *c: [r for r in rows if r[2] in c]
 caught = [r for r in rows if r[2].isdigit()]; none, rec, open_ = of("equal"), of("record"), [r for r in rows if not r[2].isdigit() and r[2] not in ("equal", "record", "not run")]; todo = of("not run")
 link = lambda r: f"[{r}](https://github.com/yafi-s/transplant/actions/runs/{r})"; first = lambda s: re.sub(r"\s+", " ", ":".join(s.split(":")[:2]) if s.startswith("walk") else s.split(":")[0])

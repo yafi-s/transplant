@@ -656,6 +656,16 @@ impl Maker<'_> {
             if self.r.one_in(4) { let d = self.r.pick(&t); let x = abs(self, d); o.push(x) } if !calls.is_empty() && self.r.one_in(12) { let f = self.r.pick(calls); let i = Instruction::with_branch(Call_rel32_64, 0).unwrap(); o.push(self.op(i, Some(To::Func(f)))) } let x = dot(self); o.push(x); }
         if self.r.one_in(2) { let x = step(self); o.push(x) } let i = Instruction::with1(Dec_rm32, Register::R15D).unwrap(); o.push(self.op(i, None)); o.push(br(self, Jne_rel32_64, id)); o
     }
+    /// Two ways to one place: on one an upper half has been set, on the other cleared, and it is written again before anything looks at its validity
+    /// byte. So the byte is left out of date, and what it should say depends on the way: nobody may be stopped there.
+    fn joined(&mut self) -> Vec<Op> {
+        use Code::*; let low = self.st.low.clone(); let d = self.r.pick(&low); let e = loop { let e = self.r.below(16) as u32; if e != d { break e } }; let (a, b) = (16 + self.r.below(16) as u32, 16 + self.r.below(16) as u32);
+        let br = |s: &mut Self, c: Code, id: u32| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(To::Op(id))) }; let wide = |s: &mut Self, x: [u32; 3]| { let mut o = s.form(EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, &x); o.i.set_op_mask(Register::None); o.i.set_zeroing_masking(false); o };
+        // cleared, and noted, because the load may fault
+        let mut o = vec![]; if self.r.below(3) != 0 { o.push(self.form(VEX_Vpaddd_ymm_ymm_ymmm256, &[d, e, d])); let g = Register::RAX + self.r.pick(&GP); let i = Instruction::with2(Mov_r64_rm64, g, MemoryOperand::with_base(Register::RSI)).unwrap(); o.push(self.op(i, None)) }
+        let (other, end) = (self.nop(), self.nop()); let c = self.r.pick(&[Je_rel32_64, Jne_rel32_64, Jb_rel32_64, Js_rel32_64, Jp_rel32_64]); o.push(br(self, c, other.id)); o.push(wide(self, [d, a, b])); o.push(br(self, Jmp_rel32_64, end.id)); o.push(other); o.push(self.form(VEX_Vpaddd_ymm_ymm_ymmm256, &[d, d, d])); o.push(end);
+        o.push(wide(self, [e, d, a])); o.push(wide(self, [d, a, b])); o
+    }
     /// A counted loop; sometimes the counter's flags must survive a lowering.
     fn counted(&mut self, budget: i64, depth: usize, calls: &[usize], w: [u64; 5]) -> Vec<Op> {
         use Code::*; let mut o = vec![]; let nop = |s: &mut Self| s.op(Instruction::with(Nopd), None); let br = |s: &mut Self, c: Code, t: To| { let i = Instruction::with_branch(c, 0).unwrap(); s.op(i, Some(t)) };
@@ -696,7 +706,10 @@ fn make(seed: u64, index: u64, m: &Menu) -> Draft {
             else if !x { let b = 1 + k.r.below(5) as i64; let w = k.r.pick(&[[0, 4, 2, 2, 0], [1, 4, 1, 1, 0], [0, 1, 5, 0, 0]]); k.block(b, 2, &[], w) }
             else if hot { let w = k.r.pick(&[[12, 1, 1, 2, 2], [9, 3, 2, 2, 3], [14, 0, 0, 1, 0], [8, 1, 1, 1, 5]]); let mut o = k.block(k.r.clone().below(4) as i64, 2, &calls, w); let b = 8 + 2 * k.r.below(14) as i64; o.extend(k.counted(b, 0, &calls, w)); if k.r.one_in(3) { o.extend(k.counted(b / 2, 0, &calls, w)) } let b = k.r.below(4) as i64; o.extend(k.block(b, 2, &calls, w)); o }
             else { let b = 5 + k.r.below(if k.r.clone().one_in(3) { 50 } else { 16 }) as i64; let w = k.r.pick(&[[9, 3, 2, 4, 3], [12, 1, 0, 1, 2], [5, 5, 5, 3, 3], [6, 2, 2, 6, 5], [10, 3, 1, 0, 0]]); k.block(b, 0, &calls, w) };
-        if x && absolute.is_some_and(|a| a >= n) { let v = k.absolute(&calls); ops.extend(v) } let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None));
+        if x && absolute.is_some_and(|a| a >= n) { let v = k.absolute(&calls); ops.extend(v) }
+        // (with dice of its own, so that all other programs stay what they were)
+        if x { let mut own = Rng::new(seed ^ 0x701e, index * 8 + n as u64); if own.one_in(12) { std::mem::swap(&mut k.r, &mut own); let v = k.joined(); std::mem::swap(&mut k.r, &mut own); ops.extend(v) } }
+        let i = Instruction::with(Code::Retnq); ops.push(k.op(i, None));
         // A cold part in a function of its own, which comes back to the middle of this one: directly, or, as exception handlers do, to a place that
         // only says so by its `endbr64` or by standing behind an instruction that does not fall through.
         if x && k.r.one_in(3) && ops.len() > 6 {
