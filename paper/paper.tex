@@ -24,12 +24,12 @@ eight ordinary programs there, \GateDead{} wakes survived. Platforms respond by 
 We present \sys, which lets the frozen process go on. It takes over an unmodified CRIU snapshot, catches the first missing instruction in each function,
 translates that function to AVX2 inside the live process, and hands what it cannot translate to a software model that runs there too. The state that the
 new CPU cannot hold lives in memory, including the one part of it that ordinary, non-trapping instructions change. Handlers, debuggers and
-unwinders keep seeing the program's own addresses and registers. In an evaluation registered beforehand, \EvalPass{} snapshots of \EvalPrograms{} real programs
-went on to print exactly what the original printed; with CRIU alone, \EvalCriu. The price depends on the program: between \EvalSpeedMin{} and
-\EvalSpeedMax{} times the speed of a fresh start on the new CPU, \EvalSpeed{} on average.
+unwinders keep seeing the program's own addresses and registers. In two evaluations registered beforehand, \EvalFirstPass{} and \EvalPass{} snapshots of \EvalPrograms{} real programs
+went on to print exactly what the original printed; the one that did not had been damaged by the freezing. With CRIU alone, none went on. The price depends on the program: between
+\EvalSpeedMin{} and \EvalSpeedMax{} times the speed of a fresh start on the new CPU, \EvalSpeed{} on average.
 
 The same work exposed two quieter failures between CPUs that both have AVX-512. AMD and Intel return different approximations for two old instructions, so a
-restored PyTorch training run silently goes on with other numbers: \EvalDriftAmdIntelCriu{} wakes from AMD on Intel kept their results. And a process frozen
+restored PyTorch training run silently goes on with other numbers: none of 45 wakes from AMD on Intel kept its results. And a process frozen
 inside a signal handler carries registers in a format that differs even between models of one vendor. \sys{} repairs both.
 \end{abstract}
 
@@ -181,7 +181,8 @@ without other inputs; NumPy and PyTorch keep theirs in private tables, and we tr
 \paragraph{The next wake.} A snapshot is woken many times, always at the same addresses. Translations are written to a file next to it, each with a hash of
 the original code. The next wake puts them in place before the program runs. Over the programs of our evaluation the median time from
 starting the wake to the first new line of output is \EvalFirstLine\,s for a first wake and \EvalFirstLineAgain\,s for a second. Half of these programs, started from scratch, print
-their first line within \EvalFirstLineFresh\,s, and gain nothing. The PyTorch training run takes 4.4\,s from scratch, 1.0\,s for a first wake and 0.3\,s for a second.
+their first line within \EvalFirstLineFresh\,s, and gain nothing. The PyTorch training run takes \EvalStartTorchTfFresh\,s from scratch, \EvalStartTorchTfWoken\,s for a first wake and
+\EvalStartTorchTfAgain\,s for a second. In the earlier version a second wake took \EvalFirstFirstLineAgain\,s; asking the library again is not free, and is done for every process.
 
 \section{Same features, other results}\label{sec:drift}
 \paragraph{Numbers.} While checking that our snapshots also survive between two machines with AVX-512, we found one that survived and was wrong. PyTorch, training a small
@@ -199,7 +200,7 @@ comes from the other vendor, \sys{} finds these instructions in the functions of
 on each, and translates the functions that are reached, with a table lookup in place of the instruction. In our PyTorch process these are \TorchApprox{} instructions; another
 \TorchUnsure{} places have the right bytes but lie outside known functions, and are counted and left alone. This works on CPUs with AVX-512 as well, where
 everything else runs natively. The tables agree with the hardware for all $2^{32}$ inputs on both vendors. With them, \EvalDriftAmdIntelOurs{} wakes from AMD on Intel
-went on exactly as on the source machine.
+went on exactly as on the source machine. In the first evaluation it was \EvalFirstDriftAmdIntelOurs, with CRIU alone \EvalFirstDriftAmdIntelCriu. These wakes, and those of the next paragraph, were watched for 15 seconds.
 
 The goal is that a program goes on as it would have on the CPU it came from, not that it equals a fresh start on the new one: MKL's choice was made and stays.
 The x87 functions also differ between vendors, by one unit in the last of 64 places. There is no table for those; \sys{} says when it meets one.
@@ -207,10 +208,10 @@ The x87 functions also differ between vendors, by one unit in the last of 64 pla
 \paragraph{Registers in signal frames.} A process frozen inside a signal handler has the registers of the interrupted code on its stack, in the format of the kernel and CPU
 that wrote them. The formats differ. AMD leaves out a gap for a feature that Intel removed, and newer Intel models append state for matrix tiles or protection keys. The next
 kernel takes a frame that is too large for one without AVX, and faults on parts it does not know. Under plain CRIU, a program frozen inside its handler
-and woken on another CPU with AVX-512 was right in \EvalFrameIntelAmdCriu{} wakes from Intel to AMD and
-\EvalFrameIntelIntelCriu{} between Intel machines, and, in an extra run, in 0 of 100 from AMD to Intel. \sys{} raises a signal in itself to see what frames look like on this machine. If an old one differs, it is cut
-down to the part that is the same everywhere when the handler returns, and the rest is written into the registers directly: \EvalFrameIntelAmdOurs, \EvalFrameIntelIntelOurs{}
-and 100 of 100.
+and woken on another CPU with AVX-512 was right in \EvalFrameAmdIntelCriu{} wakes from AMD to Intel, \EvalFrameIntelAmdCriu{} from Intel to AMD, and
+\EvalFrameIntelIntelCriu{} between Intel machines; in the first evaluation, with other models among them, in \EvalFirstFrameIntelIntelCriu{} between Intel machines. \sys{} raises a signal in itself to see
+what frames look like on this machine. If an old one differs, it is cut down to the part that is the same everywhere when the handler returns, and the rest is written into the registers directly:
+\EvalFrameAmdIntelOurs, \EvalFrameIntelAmdOurs{} and \EvalFrameIntelIntelOurs; in the first evaluation \EvalFirstFrameIntelIntelOurs.
 
 \section{How we know it is right}\label{sec:test}
 \paragraph{The model} is compared with real CPUs. For each of \ModelForms{} instruction forms, at least 2{,}000 random cases with random registers, masks,
@@ -240,27 +241,35 @@ die during a translation, use hundreds of threads. \ArriveFailed{} of them were 
 what NumPy reads; a build that silently used the wrong vendor's table because CRIU does not record the CPU unless told to, by an end-to-end run. Four rounds of
 adversarial review, in which a reviewer had to show each fault with a program, found more than fifty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
 children born while their parent's code was being changed.
-The last evaluation run before this version killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
+The last trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
 tests check the state we thought of comparing.
 
 \section{Evaluation}\label{sec:eval}
-Programs, number of snapshots, times and the definition of success were registered in the repository before the run. \EvalSnapshots{} snapshots were taken at random moments of
-\EvalPrograms{} real programs and \EvalConstructed{} constructed ones, on machines with \EvalSources, and woken on \EvalTargets. The originals ran on, and their complete output is the
+Programs, number of snapshots, times and the definition of success were registered in the repository before each of two runs. The first was made with an earlier version, the second,
+which we describe here, after the work of \S\ref{sec:fast} on library functions, generated code and borrowed registers. \EvalSnapshots{} snapshots were taken of
+\EvalPrograms{} real programs and \EvalConstructed{} constructed ones, on machines with \EvalSources, and woken on eight machines with \EvalTargets. The originals ran on, and their complete output is the
 truth. A wake passes if the process is alive after \EvalWindow{} seconds and every line it has printed equals the original's. Most lines are hashes over all earlier work.
 
-\begin{table}\centering\footnotesize\setlength{\tabcolsep}{4pt}
-\EvalTable
-\caption{Wakes that pass; fewest lines checked in one wake; speed against a fresh start of the same program on the same machine (median). Below the line: constructed programs.}\label{tab:eval}
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\EvalBothTable
+\caption{Second evaluation. Wakes that pass; fewest lines compared in one wake; speed against a fresh start of the same program on the same machine (median), beside that of the first evaluation. Bottom: constructed programs.}\label{tab:eval}
 \end{table}
 
 Table~\ref{tab:eval} shows the result. \sys{} passed \EvalPass{} first wakes of real programs and \EvalPassConstructed{} of constructed ones, and \EvalCached{} second wakes with kept
-translations. CRIU alone passed \EvalCriu. Woken by CRIU alone on machines with AVX-512, \EvalControl{} passed; the others are the PyTorch training runs of \S\ref{sec:drift}. Speed is \EvalSpeed{} of a fresh
-start on average (geometric mean). With all translation switched off, so that every AVX-512 instruction traps, 36 of 60 snapshots passed; 20 were too slow to print three lines, and 4
-went on with wrong numbers, probably because ordinary instructions between two traps clear upper halves that nobody then notices: what \S\ref{sec:state} is about.
+translations. CRIU alone passed \EvalCriu. The failure is a snapshot of \ins{llama} from a CPU with matrix tiles (AMX), whose state CRIU does not save. The original died when it was frozen, and the
+snapshot dies at the same address under CRIU alone on a CPU with AVX-512. In the first evaluation chance had not frozen it on such a CPU, and \EvalFirstPass{} passed. Woken by CRIU alone on machines with
+AVX-512, \EvalControl{} passed; the others are this snapshot and the PyTorch runs of \S\ref{sec:drift}.
 
-\paragraph{Rivals.} Dr.avx~\cite{tang2026dravx}, attached to the restored process, passed \EvalDravx{}; \sys{} passed \EvalDravxBeside{} on the same snapshots. In 58 of 180 wakes, those of constructed programs
-included, it could not attach to every process. Its documentation describes starting
-programs, not attaching to them, and we found nothing in its code that takes over the missing registers of a process it attaches to, so this is not what it was made for. Intel's emulator SDE~\cite{intel_sde}, attached the same way, passed \EvalSde, \sys{} \EvalSdeBeside. \pending{Speeds.}
+Speed is \EvalSpeed{} of a fresh start on average (geometric mean), after \EvalFirstSpeed{} in the first evaluation. \ins{torch\_mlp} is slower than before because of where it was frozen: its libraries choose
+other kernels on Intel, and from there it reaches 0.34, from AMD 0.96; the first evaluation had it from AMD only. With all translation switched off, so that every AVX-512 instruction traps, 36 of 60
+snapshots of the first evaluation passed; 20 were too slow to print three lines, and 4 went on with wrong numbers, probably because ordinary instructions between two traps clear upper halves that nobody
+then notices: what \S\ref{sec:state} is about.
+
+\paragraph{Rivals} ran beside the first version, on its snapshots. Intel's emulator SDE~\cite{intel_sde}, attached to the restored process, is the serious one: it passed \EvalFirstSde{} wakes of real programs,
+where \sys{} passed \EvalFirstSdeBeside. If no thread had been frozen at or near AVX-512 code, 120 of 124 passed. If one had, 12 of 32 did, and most others went on with wrong lines and no message. The likely reason, which
+we have not traced, is not its arithmetic: CRIU does not bring back registers that the CPU lacks, so nobody tells the emulator what was in them. Where it passed, it printed 0.12 times as many lines per second as
+\sys{} (geometric mean). Dr.avx~\cite{tang2026dravx} passed \EvalFirstDravx. In 58 of 180 wakes, those of constructed programs included, it could not attach to every process. Its documentation describes
+starting programs, not attaching to them, and we found nothing in its code that takes over the missing registers of a process it attaches to. Neither tool was made for this.
 
 \paragraph{A language model} (SmolLM2-360M in llama.cpp), frozen on two CPU models in the middle of a sentence and woken on an EPYC 7763, wrote the rest of the text exactly as the original did
 in 12 of 12 wakes. Started there under \sys{}, its AVX-512 build writes 56 tokens a second, against 70 for a build that uses AVX2.
@@ -273,7 +282,7 @@ whose state CRIU does not save. Programs that use \ins{gs} themselves are only i
 \textbf{Approximations} are replaced in functions with known bounds; elsewhere they are counted, not replaced.
 \textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s in a virtual machine.
 \textbf{Rewriting} relies on finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
-\textbf{Evidence.} Of seven machines without AVX-512 that we were given, six were of one model; the seventh hides the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
+\textbf{Evidence.} Of fifteen machines without AVX-512 in the two evaluations, fourteen were of one model; the other hides the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},

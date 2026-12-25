@@ -6,7 +6,7 @@ import bisect, glob, json, os, random, re, shutil, signal, struct, subprocess, s
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from programs import ALL, BY, ENV
 RUN = "/opt/t/run"; HERE = os.path.dirname(os.path.abspath(__file__)); rng = random.SystemRandom()
-WINDOW = float(os.environ.get("EVAL_WINDOW", 30)); SNAPSHOTS = int(os.environ.get("EVAL_SNAPSHOTS", 3)); MIN_LINES = 3; CRIU = ["--file-locks"]
+WINDOW = float(os.environ.get("EVAL_WINDOW", 30)); SNAPSHOTS = int(os.environ.get("EVAL_SNAPSHOTS", 3)); MIN_LINES = 3; CRIU = ["--file-locks"]; CONTROLS = os.environ.get("EVAL_CONTROLS", "").split()
 def read(p, d=b""):
     try:
         with open(p, "rb") as f: return f.read()
@@ -87,6 +87,12 @@ def hook(live, snap):
     try: w = where(f"{snap}/img")
     except Exception as e: w = dict(error=repr(e))
     json.dump(w, open(f"{snap}/where.json", "w"))
+def freeze(d, live, pid, k, wait):
+    """One snapshot, after `wait` seconds. The program goes on afterwards."""
+    time.sleep(wait); s = f"{d}/snap{k}"; os.makedirs(f"{s}/img"); open(f"{d}/hook.sh", "w").write(f"#!/bin/sh\nexec python3 {HERE}/harness.py hook {live} {s}\n"); os.chmod(f"{d}/hook.sh", 0o755)
+    r = subprocess.run(["criu", "dump", "-t", str(pid), "-D", f"{s}/img", "-o", "dump.log", "--leave-running", "--cpu-cap=cpu", "--action-script", f"{d}/hook.sh"] + CRIU, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
+    return r.returncode == 0 and os.path.exists(f"{s}/where.json")
+def moment(s): w = json.load(open(f"{s}/where.json")); return None if "threads" not in w else "inside" if w["alarm_blocked"] else "outside"
 def capture(o, names):
     h = host(); os.makedirs(o, exist_ok=True); json.dump(h, open(f"{o}/host.json", "w"))
     for name in names:
@@ -96,11 +102,10 @@ def capture(o, names):
         if c.poll() is not None or lines() < 3: out(o, "capture", prog=name, error="did not start", err=read(f"{live}/err")[-300:].decode(errors="replace")); kill(c.pid); continue
         good = 0
         for k in range(SNAPSHOTS):
-            wait = rng.uniform(0.3, 4); time.sleep(wait); s = f"{d}/snap{k}"; os.makedirs(f"{s}/img")
-            open(f"{d}/hook.sh", "w").write(f"#!/bin/sh\nexec python3 {HERE}/harness.py hook {live} {s}\n"); os.chmod(f"{d}/hook.sh", 0o755)
-            r = subprocess.run(["criu", "dump", "-t", str(c.pid), "-D", f"{s}/img", "-o", "dump.log", "--leave-running", "--cpu-cap=cpu", "--action-script", f"{d}/hook.sh"] + CRIU, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
-            ok = r.returncode == 0 and os.path.exists(f"{s}/where.json"); err = [] if ok else [l for l in read(f"{s}/img/dump.log").decode(errors="replace").splitlines() if "Error" in l][:3]
-            meta = dict(prog=name, snap=k, pid=c.pid, ok=ok, after_start=round(time.time() - t0, 2), random_wait=round(wait, 3), src=h["cpu"], error=err)
+            want = (p["moments"] + [None] * SNAPSHOTS)[k]; wait = rng.uniform(0.3, 4); ok, s, tries = freeze(d, live, c.pid, k, wait), f"{d}/snap{k}", 1
+            while ok and want and tries < 80 and moment(s) != want: shutil.rmtree(s); wait = rng.uniform(0.05, 0.4); ok = freeze(d, live, c.pid, k, wait); tries += 1   # not the state we want: again, a moment later
+            err = [] if ok else [l for l in read(f"{s}/img/dump.log").decode(errors="replace").splitlines() if "Error" in l][:3]
+            meta = dict(prog=name, snap=k, pid=c.pid, ok=ok, after_start=round(time.time() - t0, 2), random_wait=round(wait, 3), src=h["cpu"], error=err, **(dict(wanted=want, tries=tries) if want else {}))
             if ok: meta.update(offset=os.path.getsize(f"{s}/live/log"), where=json.load(open(f"{s}/where.json")), mb=sum(os.path.getsize(f) for f in glob.glob(f"{s}/img/*")) >> 20); good += 1
             else: shutil.rmtree(s, ignore_errors=True)
             if ok: json.dump(meta, open(f"{s}/meta.json", "w"))
@@ -217,6 +222,7 @@ def wake1(p, m, s, truth, method):
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
     if tool:
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
+        e = re.search(r"^transplant: events (\[.*\])$", tl, re.M); r["events"] = e[1] if e else None   # where the time of a wake goes
         r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
         r["cache"] = sorted((os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f"{img}/transplant*.cache")); x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
     if method == "sde":   # its messages may also end up in the program's output
@@ -250,7 +256,7 @@ def wake(snaps, o, methods, names):
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
-                for method in [x for x in group if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0] * int(os.environ.get("EVAL_REPEAT", 1)):
+                for method in [x for x in group if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0 and (not CONTROLS or name in CONTROLS)] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"], result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)

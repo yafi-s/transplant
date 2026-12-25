@@ -3,7 +3,7 @@ B, W, PY = "/opt/t/bin", "/opt/t/w", "/opt/t/python/bin/python3.12"
 ENV = dict(LC_ALL="C", PYTHONPATH=W, PYTHONHASHSEED="0", PYTHONDONTWRITEBYTECODE="1", LD_LIBRARY_PATH="/opt/t/lib", OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", HOME="/opt/t", PATH=B, UV_USE_IO_URING="0")
 def py(name): return [PY, f"{W}/{name}.py"]
 def pipe(s): return [f"{B}/bash", "-c", s.format(B=B, W=W, PY=PY)]
-def P(name, cmd, what, warm=4, env=None, fresh=None, constructed=False, streams=None): return dict(streams=streams, name=name, cmd=cmd, what=what, warm=warm, env=env or {}, fresh=cmd if fresh is None else fresh, constructed=constructed)
+def P(name, cmd, what, warm=4, env=None, fresh=None, constructed=False, streams=None, moments=()): return dict(streams=streams, moments=list(moments), name=name, cmd=cmd, what=what, warm=warm, env=env or {}, fresh=cmd if fresh is None else fresh, constructed=constructed)
 ALL = [
     P("bash_loop", [f"{B}/bash", f"{W}/bash_loop.sh"], "bash string handling"),
     P("perl_text", [f"{B}/perl", f"{W}/perl_text.pl"], "perl regular expressions"),
@@ -34,7 +34,8 @@ ALL = [
     P("go_hash", [f"{B}/gohash"], "static Go program without libc"),
     P("regs", [f"{B}/regs"], "constructed: every AVX-512 register live across a loop", 2, constructed=True, fresh=[]),
     P("regs_vex", [f"{B}/regs", "x"], "constructed: also clears upper halves without changing lower halves", 2, constructed=True, fresh=[]),
-    P("in_handler", [f"{B}/in_handler"], "constructed: a timer signal's handler runs most of the time, on top of a loop with every AVX-512 register live", 2, constructed=True, fresh=[], streams=(b"m", b"h")),
+    # moments: the first snapshot is taken inside the handler, the second outside it, the third at any moment
+    P("in_handler", [f"{B}/in_handler"], "constructed: a timer signal's handler runs most of the time, on top of a loop with every AVX-512 register live", 2, constructed=True, fresh=[], streams=(b"m", b"h"), moments=("inside", "outside")),
     P("throw", [f"{B}/throw"], "constructed: C++ exceptions thrown through AVX-512 functions, 2 threads", 2, constructed=True),
 ]
 # Tools for finding causes. Never in the results; run only when a request names them.

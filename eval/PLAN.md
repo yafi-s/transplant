@@ -119,6 +119,36 @@ Written down before it started, on 2026-12-25.
 - No repeat replaces a first wake. If a job is lost or runs out of time, the wakes it did not make are made by another run with the same commit, and that is said.
 - `llama` is expected to fail when frozen on a CPU with AMX.
 
+## Second registered run
+
+Written before it started, and after the results of the first run were known. A faster version of the tool gets an evaluation of its own. Its results are never added to those of the first run. Both are reported whatever
+comes out: if the newer version fails where the older one passed, that stands in the same place as a better result would.
+
+- **The tool:** commit `de3feb8e49615056e01f90d5ee86f59b4bc60e4d`, on `dev/next`. Named on 2026-12-25, before anything of this run started. Every step uses it, and it does not change.
+- **Its tests.** They ran on commits whose `src/` is the same as that of de3feb8 except for the test program `src/bin/seqtest.rs`. Passed: seqtest 51816269048 (1,056,485 generated programs, 0 failures), hwtest 51816272041, approx
+  51816432877, native 51816429926. **Failed:** `arrive` 51816427405, on all three EPYC 7763 it drew: in two test programs that compare the C library's functions with those a fresh program would use, 41 of 42 agreed and `strstr` did
+  not. No result of these programs was wrong. The programs only choose another version of the function than a fresh program would. This was accepted. Another run on
+  such a commit, 51816947499, drew two EPYC 7763; `arrive` and `vendor` had no failure there. `arrive` passed on de3feb8 itself on four machines, one of them an EPYC 7763 (51817196060). The developers also report that both passed on a Ryzen 7 5800X.
+- **Rehearsal:** the changed capture is tried first on three programs, with the tool of the first run. It counts for nothing.
+- **The same as in the first run:** the 30 programs, the outcomes and the definition of success, 30 s per wake, snapshots at random moments, two captures of three snapshots for every program (180 snapshots), first and second
+  wakes, one fresh start after every first wake on the same machine, plain CRIU on machines with AVX-512 as the control, and the rule that no repeat replaces a first wake.
+- **The steps:** freezing and the first half of the wakes; the second half; the moves of `torch_tf` and `in_handler` between machines with AVX-512, plain CRIU beside transplant. `full.py --second` writes their requests.
+- **What is new:**
+  1. *Snapshots.* All 180 are new. Every program is frozen on one AMD and on one Intel machine if both turn up; in the first run chance decided. If one vendor is missing, there are two machines of the other, and the results
+     say so.
+  2. *`in_handler`.* In the first run all six snapshots were, by chance, frozen inside the signal handler and on Intel. Now the capture looks at each snapshot: whether SIGALRM is blocked shows whether the handler was
+     running. Of the three snapshots on each machine the first has to be inside the handler, the second outside, and the third is taken as it comes. A snapshot in the wrong state is thrown away and another one taken 0.05 to
+     0.4 s later, up to 80 times; the records hold the number of tries. The choice depends only on this state, before anything is woken. For the other 29 programs nothing is chosen.
+  3. *Controls.* `transplant+trap` and `transplant+soft` wake only the first snapshots of `bash_loop`, `perl_text`, `redis`, `np_ufunc`, `regs` and `regs_vex`. The software-only control gave wrong numbers in `np_ufunc` and
+     `regs_vex` in the first run and is expected to do so again.
+  4. *Records.* The tool's account of where the time of a wake goes is kept for every wake, not only for failures.
+- **Not repeated:** Dr.avx and Intel SDE. They do not depend on the version of transplant; their results stand beside the first run, on its snapshots.
+- **Compared with the first run:** the speed of each program, which is the median over its snapshots of woken against fresh, and the geometric mean over the 26 real programs. All 26 are listed, the slower ones too. The two
+  runs differ in more than the tool: other snapshots, other machines, and the vendor each program was frozen on. A small difference in one program therefore proves little.
+- **Also reported:** per program the median time to the first new line for a fresh start, a first and a second wake. Medians over snapshots from both vendors can hide two different cases, as with `torch_tf` in the first run,
+  where 0.5 s from AMD and 1.6 s from Intel gave 1.0 s; where the two differ much, both are given.
+- **Expected failure:** `llama` frozen on a CPU with AMX.
+
 ## Known limits
 
 - 30 s shows that a program goes on correctly for 30 s, not for ever.
@@ -202,3 +232,7 @@ Their results are in [`RESULTS.md`](RESULTS.md).
 - Written before the results were known: chance froze all six `in_handler` snapshots of the registered run inside the signal handler, and all on Xeon 8573C. So the registered run says nothing about freezing it outside
   the handler, which 3a82c9e failed, nor about its frames going from AMD to Intel. Two extra runs with the same commit of the tool wake older snapshots for that: 8 of run 51766654791 and 18 of run 51749962414.
   6 of these 26 were frozen outside the handler. They are not part of the registered run and are reported separately.
+- Intel SDE was run by hand on 2026-12-25 (51812932929), with the owner's agreement to its licence as reported to us, and counts as part of the first registered run.
+- The moves between machines with AVX-512 are watched for 15 s after each wake, in both registered runs, not for 30 s. `full.py` had it so from the start; this plan did not say it.
+- Second registered run, written down afterwards: it has 178 snapshots instead of 180, because `llama` died on a CPU with AMX while it was being frozen. The moves were made on 17 machines instead of 18: one hung while it
+  downloaded the snapshots, never woke anything and was cancelled. The comparison of speeds by the vendor a program was frozen on was added after the first half had been seen; the registered comparison is reported beside it.
