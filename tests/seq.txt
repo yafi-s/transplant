@@ -13,3 +13,5 @@ init=c584f73241b4 start=20001006 side=0 f=00,0,0,0:c3 f=11,0,0,0:62926528b7dc62b
 init=69144b6ecd39 start=20001003 side=0 f=00,0,0,0:c3 f=11,0,0,0:c5f87762914dc9f8e1c3
 # guard compared the register it uses as scratch with itself, so a cleared upper half of that register was missed
 init=5b9ced150fc9 start=20000000 side=1 f=00,0,0,0:e8fb0f0000c3 f=10,0,0,0:6232ad5db8941679020000488d0502000000ffe0c3
+# code only reached from outside the listed instructions did not settle its registers
+init=3f0410da6f4b start=20000000 side=0 f=00,0,0,0:e8fb2f0000c3 f=10,0,0,0:c3 f=10,0,0,0:c3 f=10,1,2,0:4c8d4e0166410f383ab17f0000004c8da664ecffff62c1bd1e6d942430120000660f381dfe5562f2fe4829c74158c3

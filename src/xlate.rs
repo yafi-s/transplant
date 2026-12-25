@@ -155,7 +155,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
     let mut both = 0u32; let (mut exact, mut dirty); let is_call = |j: usize| matches!(ins[j].flow_control(), FlowControl::Call | FlowControl::IndirectCall); let mut pred = vec![vec![]; n]; for j in 0..n { for s in succ(j).0 { pred[s].push(j) } }
     loop {
         (exact, dirty) = (vec![0xffffu32; n], vec![0u32; n]); let mut ch = true;
-        while ch { ch = false; for j in 0..n { let mut a = if j == ei { live[j] | both } else if pred[j].is_empty() { 0 } else { !0 } & 0xffff; let mut d = 0;
+        while ch { ch = false; for j in 0..n { let mut a = if j == ei || pred[j].is_empty() { live[j] | both } else { !0 } & 0xffff; let mut d = 0;
             for p in &pred[j] { let f = fx[*p]; if is_call(*p) { a &= live_out[*p] | both } else { a &= exact[*p] | f.wr | f.clr; d |= dirty[*p] | f.wr | f.clr | f.sse } } let d = d & 0xffff; if (a, d) != (exact[j], dirty[j]) { (exact[j], dirty[j]) = (a, d); ch = true } } }
         let more = (0..n).fold(0, |m, j| { let f = fx[j]; m | dirty[j] & !exact[j] | if is_call(j) { 0 } else { (dirty[j] | f.wr | f.clr | f.sse) & !(exact[j] | f.wr | f.clr) } }) & 0xffff & !both; if more == 0 { break } both |= more;
     }
