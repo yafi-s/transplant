@@ -207,7 +207,7 @@ def wake1(p, m, s, truth, method):
     if method == "sde":   # its messages may also end up in the program's output
         r["tool"] = QUIET; r.pop("after_first_bad", None); r.pop("crash_report", None)
         if r["first_bad"]: r["first_bad"] = dict(r["first_bad"], got=QUIET)
-    elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 9000 if method.startswith("transplant") else 1200); r["err"] = tail(read(f"{live}/err"), 400)
+    elif method == "dravx" or r["result"] != "identical": r["tool"] = tail(tl.encode(), 9000 if method.startswith("transplant") else 1200); r["err"] = tail(read(f"{live}/err"), 400); r["err_first"] = read(f"{live}/err")[m.get("err_offset", 0):][:700].decode(errors="replace") if method == "dravx" else None
     return r
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
@@ -253,14 +253,19 @@ def selftest(o, methods):
                 c = launch(dict(BY["np_blas"], env={**env, "LD_LIBRARY_PATH": ""}), live, t + cmd)
                 time.sleep(12); g = read(f"{live}/log").decode(errors="replace").splitlines(); up = c.poll() is None; kill(c.pid); c.wait()
                 out(o, "selftest", method=os.path.basename(t[0]) if t else "no tool", test="starts " + name, alive=up, lines=len(g), **({} if t and t[0] == SDE else dict(first_line=g[0] if g else None, line_100=g[100] if len(g) > 100 else None)), tool=QUIET if t and t[0] == SDE else tail(read(f"{live}/err"), 1500))
-        for how in ("running", "stopped", "frozen"):
-            c = launch(BY["bash_loop"], live); time.sleep(2); log = open(f"{RUN}/selftest/tool.log", "wb+")
-            if how != "running": os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
-            ps, a = attach(method, [c.pid], log, how); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = c.poll() is None; more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
+        # The last one is the control for the wakes: frozen and restored on this machine, so nothing it needs is missing
+        for how in ("running", "stopped", "frozen", "restored here, " + ("frozen" if method == "dravx" else "stopped")):
+            c = launch(BY["bash_loop"], live); time.sleep(2); restored = None; log = open(f"{RUN}/selftest/tool.log", "wb+")
+            if how.startswith("restored"):
+                img = f"{RUN}/selftest/img"; shutil.rmtree(img, ignore_errors=True); os.makedirs(img); q = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)
+                restored = subprocess.run(["criu", "dump", "-t", str(c.pid), "-D", img, "-o", "dump.log"] + CRIU, **q).returncode; c.wait()
+                restored = restored or subprocess.run(["criu", "restore", "-D", img, "-o", "restore.log", "-d", "--leave-stopped"] + CRIU, **q).returncode
+            elif how != "running": os.kill(c.pid, signal.SIGSTOP); time.sleep(0.2)
+            ps, a = attach(method, [c.pid], log, how.split(", ")[-1]); n = os.path.getsize(f"{live}/log"); time.sleep(8); up = alive(c.pid); more = os.path.getsize(f"{live}/log") - n; mapped = sorted({l.split()[-1] for l in read(f"/proc/{c.pid}/maps").decode().splitlines() if "/opt/rivals" in l})[:4]; kill(c.pid); c.wait()
             for q in ps:
                 try: os.killpg(q.pid, signal.SIGKILL)
                 except OSError: pass
-            out(o, "selftest", method=method, test="attaches to bash, " + how, alive=up, more_output=more, tool_mapped=mapped, tool=QUIET if method == "sde" else tail(read(log.name), 3000), **a)
+            out(o, "selftest", method=method, test="attaches to bash, " + how, criu_failed=restored, alive=up, more_output=more, tool_mapped=mapped, tool=QUIET if method == "sde" else tail(read(log.name), 3000), **a)
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "hook": hook(a[1], a[2])
