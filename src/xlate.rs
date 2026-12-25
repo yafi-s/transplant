@@ -122,7 +122,7 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
             let g = r.register(); if !g.is_vector_register() { continue } let m = 1u32 << g.number(); if g.number() < 16 { used |= m }
             let w = matches!(r.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite); let rd = !matches!(r.access(), OpAccess::Write);
             if evex { if g.is_zmm() && rd { fx[j].rd |= m } if w { let d = i.op0_register(); let wide = d.is_zmm() && d.number() == g.number(); if wide { fx[j].wr |= m } else { fx[j].clr |= m } } }
-            else if vex && w { fx[j].clr |= m } else if w { fx[j].sse |= m }
+            else if vex && w { fx[j].clr |= m } else if w { fx[j].sse |= m; fx[j].rd |= m } // keeps the upper half, so that has to be known: LOW is taken anew on leaving
         }
         fx[j].clr &= !fx[j].wr;
     }
