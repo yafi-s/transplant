@@ -1,7 +1,8 @@
 # The same program, other numbers: AMD and Intel
 
 Both machines have AVX-512, CRIU restores the process, nothing crashes, and yet the program goes on with different numbers. In run 51724877483 this
-happened in 20 of 20 moves of `torch_tf` (PyTorch, training a small transformer) from AMD to Intel, and in 0 of 52 moves in any other direction.
+happened in 20 of 20 wakes of `torch_tf` (PyTorch, training a small transformer) from AMD to Intel: 4 snapshots, each woken on 5 machines. In the other directions
+(AMD to AMD, Intel to AMD, Intel to Intel) it happened in none of 52 wakes. All with plain CRIU; transplant was not involved.
 
 ## Cause
 
@@ -22,11 +23,12 @@ roots with AMD's table and 3,362 with Intel's are off. A program started on Inte
 ## Evidence
 
 1. Hashes over every significand (`approx.c`). `rcpps`, `rcpss`, `rsqrtps`, `rsqrtss`, in SSE and VEX form: one result on EPYC 7763, 9V74 and 9V45,
-   another on Xeon 8370C, 8573C, 6973P-C and 6975P-C. `vrcp14ps`, `vrsqrt14ps`, `vsqrtps`: the same everywhere.
+   another on Xeon 8370C, 8573C, 6973P-C and 6975P-C. These are the seven models we have met; that every CPU of a vendor
+   uses the same table is an assumption. `vrcp14ps`, `vrsqrt14ps`, `vsqrtps`: the same everywhere.
 2. Stepping through the operation one instruction at a time (`step.c`) lists the instructions above, with their addresses.
 3. Exchange. MKL's AMD kernel called directly gives hash `40d74407…` on AMD and `553c440b…` on Intel. With AMD's table in place of the instruction, an Intel CPU
    gives `40d74407…`; with Intel's table, an AMD CPU gives `553c440b…`.
-4. The frozen program itself. Its AdamW step printed `ee67ae1a121244f2` on AMD, and `a95f85e36fe88d66` after every move to Intel. On an AMD CPU, with only
+4. The same step in `torch_ops`, a diagnostic that was frozen and moved too. Its AdamW step printed `ee67ae1a121244f2` on AMD, and `a95f85e36fe88d66` after every move to Intel (20 wakes of 4 snapshots). On an AMD CPU, with only
    `rsqrtps` replaced by Intel's table, it prints `a95f85e36fe88d66`.
 
 Records: [`../records/vendor`](../records/vendor). A first attempt at step 4 gave a third value: `step.c` follows one thread, and the program used four. With one
@@ -51,5 +53,11 @@ How many of 20,000 results differ (run 51732947298, three AMD models equal to ea
 `fpatan` 1.6 %, `fptan` 6 %, `fyl2x` 6 % (20 % near 1), `f2xm1` 9 %, `fyl2xp1` 13 %. Always by one unit in the last of 64 places. Rounded to `double` almost all of these
 disappear.
 
-A compiler does not read undefined flags, so those matter only to code that is wrong anyway. The x87 functions do matter, but only to programs that use them: on x86-64 that is
+A compiler does not read undefined flags, so those matter only to code that relies on what is not promised. The x87 functions do matter, but only to programs that use them: on x86-64 that is
 mainly `long double` arithmetic, because glibc's `libm` computes several `long double` functions with them, but not the `float` and `double` ones.
+
+## A signal frame from the other vendor
+
+`in_handler` was frozen while a signal handler ran. Under plain CRIU, AMD EPYC 9V45 to Intel Xeon 6975P-C, both with AVX-512, the interrupted loop went on with wrong registers in 5 of 5 snapshots;
+frozen outside the handler, in 0 of 1 (run 51745540040). The kernel saves the registers of the interrupted code on the stack with XSAVE, in a layout that the CPU determines, and [`xsave.c`](xsave.c)
+prints that layout. That the difference in layout is the cause is likely, but not proven yet.

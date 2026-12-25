@@ -94,7 +94,8 @@ Exactly one of these for each wake:
 | **dead** | `dead` | every printed line was right, but the first process is gone |
 | **restore failed** | `restore_failed` | CRIU or the tool gave up before the program ran |
 
-**Success is "pass" and nothing else.** The denominator is every snapshot CRIU could take and we tried to wake. A repeat of a wake never replaces the
+**Success is "pass" and nothing else.** A *snapshot* is one freezing, a *wake* is one attempt to go on from it. For each method we count the first wake of every snapshot that CRIU
+could take and we tried to wake; second wakes with the cache, and repeats, are counted apart. A repeat of a wake never replaces the
 first result.
 
 - Main number: the share of passes over all real programs, per method.
@@ -114,26 +115,36 @@ first result.
 - Several snapshots come from one run of a program, so they are not independent.
 - Virtual machines on shared hosts: speeds are noisy, and we report medians.
 - "At" and "near" describe where a thread stopped, not whether its AVX-512 state is still needed.
-- Every machine without AVX-512 seen so far is an AMD EPYC 7763.
+- **Every machine without AVX-512 that we have been given is an AMD EPYC 7763.** The full run will most likely show nothing about other models.
+- Our programs are small and start quickly. Their cold start times show what a wake costs, not what a snapshot of a large service would save.
 
 ## Runs before the full run
 
-| Run | What | Result used? |
+None of them counts towards the registered run. "main at" is the commit of `main` with the same `src/`.
+
+| Run | main at | What |
 |---|---|---|
-| 51639932555 | trial with 4 programs, 2 snapshots each | no; it was for getting the machinery to work |
-| 51724751815 | the one snapshot that hung in 51722178407, woken many times with two builds | reported separately |
-| 51724877483 | fresh starts and controls of `torch_tf` on every machine, and `torch_ops` | to find a cause; in no total |
-| 51726200319 | pilot: the same 12 programs as 51722178407 with a newer tool, new snapshots, speeds from second 5 on against 10 s of a fresh start | reported separately |
-| second pilot | the 15 programs not in the first pilot, 2 snapshots each, every method | reported separately |
-| 51733020734 | `torch_tf` and `torch_ops` between machines that both have AVX-512, plain CRIU and transplant | reported separately |
-| 51744362233 | `java` with its crash report, on every machine | to find a cause; in no total |
-| 51744434544 | third pilot: `llama_avx512`, `in_handler`, `throw` | reported separately |
-| 51722178407 | 12 numerical and interpreter programs, 72 snapshots, `criu` and `transplant` at 5a9129d, watched for 15 s | reported separately, records in [`records/51722178407`](records/51722178407) |
+| 51639932555 | 5e780b2 | trial with 4 programs, to get the machinery to work; results not used |
+| 51722178407 | 7a430af | 12 numerical and interpreter programs, 72 snapshots, watched for 15 s |
+| 51724751815 | 5a9129d on `dev/eval`, and 4ab3543 | the one snapshot that hung in 51722178407, 50 wakes with each of two versions |
+| 51724877483 | 4ab3543 | `torch_tf` between machines with AVX-512, plain CRIU and fresh starts; `torch_ops` to find the cause |
+| 51726200319 | 7f13458 | first pilot: the same 12 programs, 72 new snapshots, watched for 30 s |
+| 51733020734, 51735874323 | fd0ec33, ba9832f | `torch_tf` and `torch_ops` between machines with AVX-512, with transplant; in the second it was told the vendor by hand |
+| 51735888117 | ba9832f | second pilot: 16 other programs, 31 snapshots, every method |
+| 51738930868 | a344c11 | the snapshots of the second pilot with a newer version |
+| 51744362233 | 20c38aa | `java` with its crash report, on every kind of machine |
+| 51745540040 | 20c38aa | third pilot: `llama_avx512`, `in_handler`, `throw`, 36 snapshots |
+
+Their results are in [`RESULTS.md`](RESULTS.md).
 
 ## Changes
 
-- Intel SDE is not part of this evaluation for now: its licence has an indemnity clause, which the project's owner has to decide on. The step is written but switched
-  off. The trial run 51639932555 did use it, on two machines; those results are not used. Dr.avx is started with `-verbose`, to learn why it cannot attach.
+- Intel SDE: its licence has an indemnity clause, which the project's owner has to decide on. The method `sde` is prepared: CRIU leaves the process stopped, `sde64 -future -attach-pid`
+  is run on every process of the tree, and then they go on, on the same machines and snapshots as `criu` and `transplant`. Besides, every program is started from scratch under
+  `sde64 -future`, which makes it take its AVX-512 path, and its speed is compared with that of the woken program under transplant. It runs only if the owner starts it by hand with
+  the switch `sde`; it is then a run of its own, on the snapshots of the full run, and counts as registered. Its files never enter an artifact, a cache or the repository, and we publish
+  numbers only, not its messages. Without that decision there is no column for it. The trial run 51639932555 did use it, on two machines; those results are not used.
+- Dr.avx is started with `-verbose`, to learn why it cannot attach.
 - The number of lines checked is reported because slow programs printed as few as 12 in 15 s. For the same reason a wake is now watched for 30 s instead of 15.
 - `torch_ops` exists to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that has AVX-512. It is a tool for finding
   a cause and is in no total.
@@ -162,3 +173,7 @@ first result.
   official DynamoRIO 11.3 can attach to any process; on `ubuntu-22.04` both can attach to simple ones. Its wakes are therefore made in a run of their own on `ubuntu-22.04`, with
   `criu` and `transplant` beside it on the same snapshots.
 - To find enough machines without AVX-512, the wakes are split into two runs that share the work (`part`). Both together are the registered run.
+- `in_handler` is expected to fail under plain CRIU from AMD to Intel, both with AVX-512: in the third pilot 5 of 5 controls did, when frozen inside the handler. Controls of this program
+  are therefore reported by direction.
+- `torch_tf`, `in_handler` and, as a diagnostic, `torch_ops` get a run of their own between machines with AVX-512: snapshots with `cpuinfo.img`, transplant without any hint, plain CRIU beside it.
+  `torch_ops` is not counted.
