@@ -198,7 +198,7 @@ def wake1(p, m, s, truth, method):
 def fresh(o, p, truth, src, cpu, pair=None):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
-    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(WINDOW, p["warm"] + 15), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
+    live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); dead, _, g, su = watch(f"{live}/log", max(15, p["warm"] + 12), lambda: c.poll() is None); up = dead is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
     x = compare(truth, g, 0, p.get("streams")) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=su["steady"], start_up=su, same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
     open("/proc/sys/kernel/core_pattern", "w").write("|/bin/true")   # no crash reports: they keep a dead process around for seconds

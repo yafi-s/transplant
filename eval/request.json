@@ -1,2 +1,2 @@
-{ "note": "java: what does the virtual machine say when it dies after the move? Its crash report, on every kind of machine",
-  "reuse_run": "51735888117", "programs": ["java"], "every_machine": true, "window": 10, "minutes": 30, "methods": "criu,transplant", "control_methods": "criu,transplant" }
+{ "note": "third pilot: the three programs added last, every method, on as many machines as there are for freezing",
+  "programs": ["llama_avx512", "in_handler", "throw"], "snapshots": 3, "machines_per_program": 4, "window": 15, "minutes": 60, "methods": "criu,transplant,transplant+cached,transplant+trap,transplant+soft" }

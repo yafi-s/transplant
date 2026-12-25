@@ -49,7 +49,7 @@ jobs:
     if: needs.prefix.outputs.reuse == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } }
     steps:
       - uses: actions/checkout@v4
       - id: cpu
@@ -79,7 +79,7 @@ jobs:
     needs: [prefix, clock]
     if: ${{ !cancelled() && needs.clock.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] } }
     env: { RUN: "${{ needs.prefix.outputs.reuse || github.run_id }}" }
     steps:

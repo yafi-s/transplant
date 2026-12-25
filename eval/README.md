@@ -19,6 +19,7 @@ prints the tables in the run's summary. If no machine without AVX-512 turns up a
 | `repeat` | wake every snapshot this many times |
 | `window` | seconds a woken program is watched (30) |
 | `only`, `every_machine` | restrict to snapshots like `snap-7/torch_tf/1`; do not share the work but give all of it to every machine |
+| `part` | `[1, 2]`: only the first half of the archives; the second half can be woken by another run at the same time, with `reuse_run` |
 | `diagnostic` | tools for finding causes, never in the totals |
 | `minutes` | time limit per waking machine; what is left over is listed, not hidden |
 
