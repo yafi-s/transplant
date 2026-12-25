@@ -65,9 +65,9 @@ If fewer than two machines with AVX-512 turn up, there are fewer snapshots, and 
 
 1. **Freeze** on a machine with AVX-512, leaving the original running. For every thread we record whether the next instruction is AVX-512 ("at") or
    one of the next 16 in a straight line is ("near").
-2. **Wake** on a machine without AVX-512, with each method: `criu` (CRIU with its CPU check off), `transplant`, `sde` (CRIU leaves the process
-   stopped, Intel SDE is attached to every process of the tree), `dravx` (the same with Dr.avx). A self-test shows whether the last two can start an
-   AVX-512 program and attach to an ordinary process on that machine.
+2. **Wake** on a machine without AVX-512, with each method: `criu` (CRIU with its CPU check off), `transplant`, `transplant+trap` (the software
+   model stays outside the program), `transplant+soft` (nothing is translated), `dravx` (CRIU leaves the process stopped, Dr.avx is attached to every process of
+   the tree). A self-test shows whether Dr.avx can start an AVX-512 program and attach to an ordinary process on that machine.
 3. **Control:** machines of the second stage that have AVX-512 wake the same snapshots with plain CRIU. If a control is not a pass, the cause lies in
    our procedure, in CRIU, or in a difference between the two AVX-512 CPUs, not in missing instructions.
 4. **Fresh starts** show the speed to compare with, and whether the program computes the same on both CPUs at all.
@@ -120,10 +120,11 @@ first result.
 
 ## Changes
 
-- SDE is started with `-future`. In the trial it refused the first AVX-512 instruction because by default it checks against the host's CPU, which would have been
-  an unfair test. Dr.avx is started with `-verbose`, to learn why it cannot attach.
+- Intel SDE is not part of this evaluation for now: its licence has an indemnity clause, which the project's owner has to decide on. The step is written but switched
+  off. The trial run 51639932555 did use it, on two machines; those results are not used. Dr.avx is started with `-verbose`, to learn why it cannot attach.
 - The number of lines checked is reported because slow programs printed as few as 12 in 15 s. For the same reason a wake is now watched for 30 s instead of 15.
 - `torch_ops` exists to find out why `torch_tf` snapshots from an AMD machine print something else on an Intel machine that has AVX-512. It is a tool for finding
   a cause and is in no total.
 - Speeds were first taken from a single fresh start per program. They now come from alternating pairs in one job, because machines are noisy.
 - transplant is built as a static musl program. Other builds silently use a much slower path, so results at 5a9129d (glibc build) are not comparable in speed.
+- `transplant+trap` and `transplant+soft` were added as controls, to show what translation and running the model inside the program contribute.

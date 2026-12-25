@@ -14,7 +14,7 @@ prints the tables in the run's summary. If no machine without AVX-512 turns up a
 |---|---|
 | `programs` | names from `programs.py`; leave out for all |
 | `snapshots`, `machines_per_program` | snapshots per run of a program, and on how many machines it runs (3 and 2) |
-| `methods` | any of `criu,transplant,sde,dravx`; `transplant@COMMIT` is an older build |
+| `methods` | any of `criu`, `transplant`, `transplant+trap`, `transplant+soft`, `dravx`; `transplant@COMMIT` is an older build |
 | `reuse_run` | number of an earlier run whose snapshots are woken again, with today's tool |
 | `repeat` | wake every snapshot this many times |
 | `window` | seconds a woken program is watched (30) |
@@ -33,5 +33,5 @@ the program's archive at `/`, copy `snapN/live` over `/opt/t/run/PROGRAM/live`, 
 | `build_prefix.sh`, `build_dravx.sh`, `fetch_criu.sh` | what both machines need, built once per run |
 | `harness.py` | capture, wake, compare |
 | `ticket.py`, `plan.py` | how machines register and share the work |
-| `rivals.sh` | fetches Intel SDE from Intel's server; it is not part of any artifact or cache. Its licence (Intel Simplified Software License) asks for no acceptance step and does not restrict automated download, benchmarks or publishing results; it forbids reverse engineering |
+| `rivals.sh` | unpacks Dr.avx. Intel SDE is written in but switched off: its licence has an indemnity clause that everyone must decide on for themselves (input `sde` of the workflow, off by default) |
 | `table.py` | tables from the records |

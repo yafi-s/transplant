@@ -1,0 +1,1 @@
+{"prog": "torch_tf", "artifact": "snap-7", "truth_from": "Intel(R) Xeon(R) 6975P-C", "alive": true, "lines_checked": 1, "rate": 90.5, "same_as_truth": false, "first_bad": {"line": 1, "got": "1 1eee7a2d2b3d763a", "want": "1 58189526b0221789"}, "err": ""}

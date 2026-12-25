@@ -15,7 +15,7 @@ def wilson(k, n):
     z = 1.96; p = k / n; c = (p + z * z / 2 / n) / (1 + z * z / n); w = z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / (1 + z * z / n); return f"{k}/{n} ({100 * max(0, c - w):.0f}-{100 * min(1, c + w):.0f} %)"
 def cell(l): c = collections.Counter(r["result"] for r in l); return "-" if not l else f"**{c['identical']}**/{len(l)}" + "".join(f", {c[k]} {k.replace('_', ' ')}" for k in ("different", "dead", "stalled", "restore_failed", "harness_error") if c[k])
 med = lambda l: S.median(l) if l else None
-T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"]]; methods = [m for m in ("criu", "transplant", "sde", "dravx") if any(r["method"] == m for r in T)]
+T = [r for r in rows if not r["a512"]]; C = [r for r in rows if r["a512"]]; methods = [m for m in ("criu", "transplant", "transplant+trap", "transplant+soft", "sde", "dravx") if any(r["method"] == m for r in T)]
 print("## Outcome per program\n\nBold: alive at the end of the window with every line identical to what the original printed. Everything else is a failure.\n")
 print("| Program | Snapshots | Threads at / near AVX-512 | " + " | ".join(methods) + " | control: CRIU, AVX-512 host |"); print("|---|---:|---:|" + "---|" * (len(methods) + 1))
 real = {p["name"] for p in ALL if not p["constructed"]}
@@ -41,9 +41,9 @@ for p in ALL:
         if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
     print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
-av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant") and m != "transplant"]
+av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant@")]
 if av:
-    print("\n## Builds and modes compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))
+    print("\n## Builds compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))
     for k in sorted({(r["prog"], r["artifact"], r["snap"]) for r in T if r["method"] in av}): print(f"| {k[0]} | {k[1]} snap{k[2]} | " + " | ".join(cell([r for r in T if r["method"] == m and (r["prog"], r["artifact"], r["snap"]) == k]) for m in ["transplant"] + av) + " |")
 print("\n## A fresh start on each CPU against the original run\n\nNo snapshot involved: does the program itself print the same on both machines?\n\n| Program | Original on | Fresh on | Same | Lines compared |\n|---|---|---|---|---:|")
 F = collections.defaultdict(list); [F[r["prog"], r.get("truth_from"), r["host"] + ("" if r["a512"] else " (no AVX-512)")].append(r) for r in fresh]
@@ -52,7 +52,7 @@ print("\n## Every failure of transplant\n")
 for r in T:
     if r["method"] == "transplant" and r["result"] != "identical": print(f"- **{r['prog']}** `{r['artifact']}/{r['prog']}.tar.zst` snap{r['snap']}, from {r['src']}, woken on {r['host']} (`{r['res']}`): {r['result']}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "") + f", {r.get('good_lines', 0)} good lines; first bad: {json.dumps(r.get('first_bad'))}; stats {json.dumps(r.get('stats'))}; kernel {r.get('kernel')}; {r.get('error') or ''} {r.get('complaints') or ''} tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`")
 print("\n## How the other tools failed (most common last words)\n")
-for m in ("criu", "sde", "dravx"):
+for m in [m for m in methods if not m.startswith("transplant")]:
     c = collections.Counter((r["result"], tuple(str(x)[:110] for x in (r.get("kernel") or [])[:1]), str(r.get("attach_exit")), (r.get("tool") or "").strip()[-160:]) for r in T if r["method"] == m and r["result"] != "identical")
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
 print("\n## Self-test of the other tools on these machines\n"); 

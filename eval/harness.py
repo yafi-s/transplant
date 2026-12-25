@@ -125,8 +125,8 @@ def tail(s, n=1200): return s[-n:].decode(errors="replace")
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
-    if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program
-        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **({"TRANSPLANT_TRAP": "1"} if method.endswith("+trap") else {})}, start_new_session=True)
+    if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit; +trap keeps the software model outside the program, +soft translates nothing
+        tool = subprocess.Popen([method.split("+")[0].replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1", **{f"TRANSPLANT_{x.upper()}": "1" for x in method.split("+")[1:]}}, start_new_session=True)
         while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
         restored = b"transplant: woke" in read(log.name)
     else:
@@ -163,6 +163,7 @@ def fresh(o, p, truth, src, cpu, pair=None):
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); time.sleep(p["warm"] + 5); a = os.path.getsize(f"{live}/log"); t = time.time(); time.sleep(10); g = read(f"{live}/log"); dt = time.time() - t; up = c.poll() is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
     x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, pair=pair, alive=up, lines_checked=x.get("good_lines"), rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
+    if "sde" in methods and os.environ.get("SDE_ACCEPTED") != "1": sys.exit("Intel SDE needs SDE_ACCEPTED=1, see rivals.sh")
     os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
     for a in names: src, name = a.split("/"); items.append((src, name))
     for group in ([x for x in methods if x not in ("sde", "dravx")], [x for x in methods if x in ("sde", "dravx")]):   # rivals last: they may be cut short by the time limit, and that is reported
