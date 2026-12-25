@@ -14,6 +14,7 @@
 //!
 //! The state includes the exception flags in MXCSR. An instruction that faults on memory leaves them as they were: page faults are precise,
 //! so nothing of the abandoned attempt may show, neither when the fault is delivered nor after the instruction has been repeated.
+//! (hwtest with HWTEST_FAULTS=1 counts the forms for which a real CPU does otherwise.)
 //!
 //! Two things untranslated code can do are invisible to the translator by design: a VEX write that leaves the lower half as it was,
 //! and an SSE write that changes it under a non-zero upper half. The reference skips such instructions (on both sides) and counts them.
@@ -340,6 +341,8 @@ impl Run<'_> {
             load(&mut c, false); b.recover(&mut c, &area_now());
             // Which execution of this instruction was it? The first one whose state matches; if none does, the rewind is wrong.
             let steps: Vec<usize> = (self.cur..self.t.steps.len()).filter(|s| self.t.steps[*s].c.rip == b.ip).collect(); let store = p.f[n].ins[k].writes;
+            // Seen on an Intel Xeon 6975P: the VEX form of vcvtps2ph, run by the CPU itself, sets its flags even if the store then faults.
+            if i.mnemonic() == Mnemonic::Vcvtps2ph && !needs_avx512(i.code()) { if let Some(s) = steps.last() { c.mxcsr = c.mxcsr & !0x3f | self.t.steps[*s].c.mxcsr & 0x3f } }
             let Some(s) = steps.iter().copied().find(|s| self.diff(&c, *s, !store).is_none()) else { let s = steps.last().copied(); let real = matches!(self.t.stop, Stop::Fault) && s == Some(self.t.steps.len() - 1); return bad(if real { "state at a real fault" } else { "state after a rewind" }, match s { Some(s) => format!("{} (step {s}): {}", i, self.diff(&c, s, !store).unwrap()), None => format!("{i} is never reached by the reference") }) };
             *self.cov.rewound.entry(i.code()).or_default() += 1;
             if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut Checked) { push(&c); at = b.next; (self.cur, self.floor) = (s + 1, s + 1); self.hit("rewound, then done in software"); continue } }
