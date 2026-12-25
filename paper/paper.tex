@@ -2,6 +2,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[letterpaper,margin=0.8in]{geometry}
 \usepackage{textcomp,newtxtext,newtxmath,microtype,booktabs,xcolor,url,listings,enumitem}
+\usepackage{tikz}\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
 \lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,aboveskip=4pt,belowskip=4pt}
 \setlist{nosep,leftmargin=*}
@@ -71,6 +72,27 @@ built for AVX-512: the instructions come from the C library's string functions~\
 time. In every sample some thread held non-zero AVX-512 registers. Much of that is probably left over and never read again, but nothing in a snapshot says
 which part. CRIU skips it on a CPU that has no place for it.
 
+\begin{figure*}\centering\footnotesize
+\begin{tikzpicture}[>={Stealth[length=4pt]},box/.style={draw,rounded corners=1.5pt,align=left,inner sep=4pt},lab/.style={font=\scriptsize,align=center}]
+\node[box,text width=4.1cm] (orig) {\textbf{Original code}, unchanged except\\ \texttt{\ f:\ \ jmp f'}\ \ \emph{(5 bytes)}\\ \texttt{\ \ \ \ vpaddd zmm1,zmm1,zmm2}\\ \texttt{\ \ \ \ call g}\\ \texttt{\ r:\ \ jmp r'}\ \ \emph{(5 bytes)}};
+\node[box,text width=4.3cm,right=2.3cm of orig] (trans) {\textbf{Translation}\\ \texttt{\ f':\ vpaddd ymm1,ymm1,ymm2}\\ \texttt{\ \ \ \ \ vpaddd ymm9,ymm9,ymm10}\\ \texttt{\ \ \ \ \ jmp }\emph{to} \texttt{call g}\\ \texttt{\ r':\ }\ldots};
+\node[box,text width=3.5cm,right=1.9cm of trans] (area) {\textbf{Area of the thread} (\texttt{gs})\\ upper halves of \texttt{zmm0}--\texttt{15}\\ \texttt{zmm16}--\texttt{31}, \texttt{k0}--\texttt{7}\\ last seen lower halves\\ validity bytes};
+\node[box,below=0.95cm of trans,text width=4.3cm] (model) {\textbf{Software model}\\ for what has no translation};
+\begin{scope}[on background layer]\node[draw,dashed,rounded corners=3pt,inner sep=7pt,fit=(orig)(trans)(area)(model),label={[font=\scriptsize]above left:the woken process}] (proc) {};\end{scope}
+\draw[->] ([yshift=8pt]orig.east) -- node[lab,above]{entry, returns} ([yshift=8pt]trans.west);
+\draw[->] ([yshift=-8pt]trans.west) -- node[lab,below]{calls, exits} ([yshift=-8pt]orig.east);
+\draw[<->] (trans) -- node[lab,above]{at the edges;}node[lab,below]{homes in loops} (area);
+\draw[<->] (trans) -- (model);
+\draw[<->] (model.east) -| (area.south);
+\node[box,below=0.7cm of model,text width=8.2cm,align=center,xshift=1.9cm] (sup) {\textbf{Supervisor} (\texttt{ptrace}): the restore, the first trap in a function,\\ page faults, signals, \texttt{fork}, \texttt{execve}, libraries that come and go};
+\node[box,left=1.1cm of sup,text width=4.7cm] (recs) {\textbf{Records}, one per original instruction:\\ how to rebuild the program's state};
+\draw[<->] (recs) -- (sup);
+\draw[<->] (sup.north -| model.south) -- (model.south |- proc.south);
+\end{tikzpicture}
+\caption{What a woken process consists of. The program's return addresses, calls and jumps stay its own; only the first bytes of a function and of the places where its calls return are
+overwritten.}\label{fig:parts}
+\end{figure*}
+
 \section{Overview}
 \sys{} asks CRIU to restore the process stopped, attaches to it with \ins{ptrace}, reads the AVX-512 registers from the snapshot, and lets it run. AVX-512
 instructions carry the EVEX prefix or, if they work on mask registers, use VEX opcodes that older CPUs do not define; both raise an exception on a CPU
@@ -79,7 +101,7 @@ the instruction from unwind tables or symbols, translates all of it, and overwri
 do not trap. Code without such tables, for example generated at run time, is followed from the point of entry.
 
 An instruction that has no translation is executed by a software model. The model is part of our tool, and the tool, a static executable, is mapped into the
-process as a whole; translated code calls it on a separate stack. The supervisor is involved only in first encounters, page faults and signals.
+process as a whole; translated code calls it on a separate stack. Figure~\ref{fig:parts} shows the parts. The supervisor is involved only in first encounters, page faults and signals.
 
 \section{Registers the CPU does not have}\label{sec:state}
 Each thread owns an area reached through the \ins{gs} segment register, which 64-bit Linux programs rarely use. It holds the upper halves of
