@@ -57,6 +57,8 @@ impl Gen<'_> {
             Vpmadd52luq | Vpmadd52huq => self.madd52(i),
             Vdbpsadbw => self.double_sad(i),
             Vpdpbusds | Vpdpwssds => self.dot_saturating(i),
+            // `lower1` leaves those with a masked memory operand
+            Vpminsq | Vpmaxsq | Vpminuq | Vpmaxuq => self.min_max_q(i),
             Vgf2p8affineqb | Vgf2p8affineinvqb => self.affine(i),
             Vgf2p8mulb => self.multiply_bytes(i),
             Vpshufbitqmb => self.shuffle_bits(i),
@@ -831,8 +833,11 @@ impl Gen<'_> {
         let a = self.load(i, 1, 0, tmp[1])?; self.ld(tmp[2], only)?; self.i3(VEX_Vpandn_xmm_xmm_xmmm128, x(tmp[2].number()), x(tmp[2].number()), x(a.number()))?; self.i3(VEX_Vpor_xmm_xmm_xmmm128, x(out.number()), x(out.number()), x(tmp[2].number()))?;
         self.set_low(i, out)?; Ok(true)
     }
-    /// All ones if MXCSR.DAZ is set. Raises nothing. `BUF + 96` is used.
-    fn daz_mask(&mut self, d: Register) -> E { self.i(Instruction::with1(Code::VEX_Vstmxcsr_m32, gs(BUF + 96)))?; self.i(Instruction::with2(Code::VEX_Vpbroadcastd_ymm_xmmm32, d, gs(BUF + 96)))?; self.by(Code::VEX_Vpslld_ymm_ymm_imm8, d, d, 25)?; self.by(Code::VEX_Vpsrad_ymm_ymm_imm8, d, d, 31) }
+    /// All ones if MXCSR.DAZ is set. Raises nothing. `stmxcsr` is slow, so a denormal is rounded up instead, without the precision
+    /// exception: the result is 1.0, or zero if denormals are zeros.
+    fn daz_mask(&mut self, d: Register) -> E {
+        let (tiny, zero) = (self.k64(twice(1)), self.kbytes([0; 32])); self.i(Instruction::with3(Code::VEX_Vroundps_ymm_ymmm256_imm8, d, tiny, 0x0au32))?; self.i3(Code::VEX_Vpcmpeqd_ymm_ymm_ymmm256, d, d, zero)
+    }
     fn gt(&mut self, f: Format, d: Register, a: Register, b: impl Into<Src>) -> E { self.i3(if f.double { Code::VEX_Vpcmpgtq_ymm_ymm_ymmm256 } else { Code::VEX_Vpcmpgtd_ymm_ymm_ymmm256 }, d, a, b) }
     fn eq(&mut self, f: Format, d: Register, a: Register, b: impl Into<Src>) -> E { self.i3(if f.double { Code::VEX_Vpcmpeqq_ymm_ymm_ymmm256 } else { Code::VEX_Vpcmpeqd_ymm_ymm_ymmm256 }, d, a, b) }
     /// `d = m ? yes : no`, where `m` is all ones or all zeros in each element.
@@ -846,6 +851,14 @@ impl Gen<'_> {
     /// Replace the denormals that `den` marks in `v` by 2^64 times their value, which is normal and exact.
     fn normalize(&mut self, f: Format, v: Register, den: Register, t: Register) -> E {
         let big = self.k64(if f.double { 0x43f0 << 48 } else { twice(0x5f80_0000) }); self.i3(Code::VEX_Vpand_ymm_ymm_ymmm256, t, v, den)?; self.multiply(f, t, t, big)?; self.choose(v, v, t, den)
+    }
+    /// vpminsq and friends: compare and pick, unsigned ones with the sign bits turned.
+    fn min_max_q(&mut self, i: &Instruction) -> R {
+        use Code::*; use Mnemonic::*; let m = i.mnemonic(); let top = self.k64(1 << 63);
+        self.each(i, 8, &[1, 2], 3, |g, s, out, t| {
+            let (a, b) = (s[0], s[1]); let (mut p, mut q) = (a, b); if matches!(m, Vpminuq | Vpmaxuq) { g.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[0], a, top)?; g.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[1], b, top)?; (p, q) = (t[0], t[1]) }
+            g.i3(VEX_Vpcmpgtq_ymm_ymm_ymmm256, t[2], p, q)?; let (first, second) = if matches!(m, Vpminsq | Vpminuq) { (a, b) } else { (b, a) }; g.choose(out, first, second, t[2])
+        })
     }
     /// Exchange row and column in each 8x8 bit matrix that a qword of `m` is, by swapping ever larger blocks. `t` is scratch.
     fn transpose(&mut self, m: Register, t: Register) -> E {
@@ -929,11 +942,13 @@ impl Gen<'_> {
         let (ten, fixed, one) = (self.k64(twice(1023)), self.k64(twice(!1023)), self.k64(each(1)));
         let (add, sub, or, and, andn, xor) = if d { (VEX_Vpaddq_ymm_ymm_ymmm256, VEX_Vpsubq_ymm_ymm_ymmm256, VEX_Vpor_ymm_ymm_ymmm256, VEX_Vpand_ymm_ymm_ymmm256, VEX_Vpandn_ymm_ymm_ymmm256, VEX_Vpxor_ymm_ymm_ymmm256) } else { (VEX_Vpaddd_ymm_ymm_ymmm256, VEX_Vpsubd_ymm_ymm_ymmm256, VEX_Vpor_ymm_ymm_ymmm256, VEX_Vpand_ymm_ymm_ymmm256, VEX_Vpandn_ymm_ymm_ymmm256, VEX_Vpxor_ymm_ymm_ymmm256) };
         // before any memory of the program is read
-        let g = self.gpr(i)?;
+        let g = self.gpr(i)?; let mut half = 0;
         self.kernel(i, es, &[op], 9, |g_, s, out, t| {
             let x_ = s[0]; let (mag, e, sig, pow2, den, u, v, w, z) = (t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8]); let s_ = g_;
             s_.i3(and, mag, x_, abs)?; s_.shift_elements(f, false, e, mag, fr)?; s_.i3(and, sig, x_, frac)?;
             // denormals: the value of the integer in the fraction, converted to floating point, has exponent and fraction in place
+            // only FTZ needs MXCSR itself
+            if !root && half == 0 { s_.i(Instruction::with1(VEX_Vstmxcsr_m32, gs(BUF + 96)))? } half += 1;
             s_.ld(u, least)?; s_.gt(f, den, u, mag)?; s_.i3(xor, u, u, u)?; s_.eq(f, v, mag, u)?; s_.i3(andn, den, v, den)?; s_.daz_mask(w)?; s_.i3(andn, den, w, den)?;
             s_.i3(and, u, sig, den)?;
             if d { let big = s_.k64(0x4330 << 48); s_.i3(VEX_Vpor_ymm_ymm_ymmm256, u, u, big)?; s_.i3(VEX_Vsubpd_ymm_ymm_ymmm256, u, u, big)? } else { s_.i(Instruction::with2(VEX_Vcvtdq2ps_ymm_ymmm256, u, u))? }
@@ -972,7 +987,7 @@ impl Gen<'_> {
                 // `v`: denormal results, where the exponent is 0 or -1. The bits below are zero, so the shift is exact
                 s_.ld(u, one)?; s_.gt(f, v, u, w)?; s_.i3(sub, u, u, w)?; s_.i3(or, pow2, z, least)?; s_.i3(if d { VEX_Vpsrlvq_ymm_ymm_ymmm256 } else { VEX_Vpsrlvd_ymm_ymm_ymmm256 }, pow2, pow2, u)?;
                 // which MXCSR.FTZ makes zeros
-                s_.i(Instruction::with1(VEX_Vstmxcsr_m32, gs(BUF + 96)))?; s_.i(Instruction::with2(VEX_Vpbroadcastd_ymm_xmmm32, u, gs(BUF + 96)))?; s_.by(VEX_Vpslld_ymm_ymm_imm8, u, u, 16)?; s_.by(VEX_Vpsrad_ymm_ymm_imm8, u, u, 31)?; s_.i3(andn, pow2, u, pow2)?;
+                s_.i(Instruction::with2(VEX_Vpbroadcastd_ymm_xmmm32, u, gs(BUF + 96)))?; s_.by(VEX_Vpslld_ymm_ymm_imm8, u, u, 16)?; s_.by(VEX_Vpsrad_ymm_ymm_imm8, u, u, 31)?; s_.i3(andn, pow2, u, pow2)?;
                 // too large: infinity
                 let most = s_.k64(each(2 * bias)); s_.gt(f, u, w, most)?; s_.shift_elements(f, true, w, w, fr)?; s_.i3(or, out, w, z)?; s_.choose(out, out, pow2, v)?; s_.ld(w, inf)?; s_.choose(out, out, w, u)?;
                 // zeros, and denormals that MXCSR.DAZ makes zeros, give infinity; infinity gives zero
