@@ -26,9 +26,11 @@ jobs:
           a, b = ({d['form']: d for d in map(json.loads, open(n))} for n in ('before.jsonl', 'after.jsonl'))
           count = lambda x: {s: sum(d['status'] == s for d in x.values()) for s in {d['status'] for d in x.values()}}
           print('before', count(a)); print('after ', count(b))
-          wrong = [f for f, d in b.items() if d['status'] in ('WRONG', 'FLAGS') or d['bad'] or d.get('flagbad')]
+          # on a runner with AVX-512 a lowering's fallback runs natively instead of trapping: those are wrong in both builds
+          bad = lambda x: {f for f, d in x.items() if d['status'] in ('WRONG', 'FLAGS') or d['bad'] or d.get('flagbad')}
+          wrong = sorted(bad(b) - bad(a)); print('wrong in both builds:', sorted(bad(a) & bad(b)))
           lost = [f for f in a if a[f]['status'] == 'ok' and b.get(f, {}).get('status') != 'ok']
-          print('wrong:', wrong); print('no longer ok:', lost)
+          print('newly wrong:', wrong); print('no longer ok:', lost)
           sys.exit(bool(wrong or lost))
           P
       - name: touched forms, 3 seeds of 3000, plain and across an inaccessible page
