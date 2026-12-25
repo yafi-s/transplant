@@ -50,7 +50,7 @@ jobs:
   freeze:
     needs: criu
     runs-on: ubuntu-24.04
-    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
