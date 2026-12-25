@@ -731,6 +731,76 @@ impl Gen<'_> {
         if !tomem { let d = i.op0_register().number(); for h in 0..halves { self.ld(t[h], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.low128(t[h])? } if d < 16 && h == 0 { self.ld(y(d), t[h])? } else { self.st(gs(half(d, h)), t[h])? } } }
         Ok(true)
     }
+    /// vpcompress of dwords and qwords: `vpermd` with the order from a table, by the mask of each half; a qword is two dwords. The upper half's
+    /// elements follow the lower one's by a rotation. To memory, two copies that may overlap write exactly the elements there are:
+    /// `vpmaskmovd` is slow. No flags are touched, except by the two probes of a store.
+    pub(super) fn compress_by_table(&mut self, i: &Instruction) -> R {
+        use Code::*; let (vl, halves) = shape(i); let quad = matches!(i.mnemonic(), Mnemonic::Vpcompressq | Mnemonic::Vcompresspd); let tomem = in_mem(i, 0);
+        // eight index bytes for every mask of a half, then how many dwords that is
+        let (entries, lanes) = if quad { (16usize, 4u32) } else { (256, 8) };
+        let mut table = vec![0u8; entries * 9]; for m in 0..entries { let mut at = 0; for bit in 0..lanes { if m >> bit & 1 != 0 { for half in 0..8 / lanes { table[m * 8 + at] = (bit * (8 / lanes) + half) as u8; at += 1 } } } table[entries * 8 + m] = at as u8 } table.resize(table.len().next_multiple_of(32), 0); let table = self.pool.table(&table);
+        let iota = self.kbytes(c32(|j| j as u32)); let upper = self.kbytes(c32(|j| j as u32 + 8));
+        // rcx first, for `jrcxz`: `gpr` would hand it out for something else
+        let t = self.take(i, 8)?; let rcx = if tomem { match self.gpr_rcx(i)? { Some(r) => Some(r), None => return Ok(false) } } else { None };
+        let base = self.gpr(i)?; let lo = self.gpr(i)?; let hi = self.gpr(i)?; let spare = self.gpr(i)?; let count = match rcx { Some(r) => Some((r, self.gpr(i)?)), None => None };
+        // the elements of a half as `vl` has them
+        let each_half = (vl.min(32) * 8) / if quad { 64 } else { 32 };
+        let k = K + 8 * i.op_mask().number() as i64; let low_bits = |g: &mut Self, r: Register, n: usize| -> E { g.i(Instruction::with2(Mov_r32_imm32, spare.full_register32(), 32 - n as u32))?; g.i(Instruction::with3(VEX_Shlx_r32_rm32_r32, r.full_register32(), r.full_register32(), spare.full_register32()))?; g.i(Instruction::with3(VEX_Shrx_r32_rm32_r32, r.full_register32(), r.full_register32(), spare.full_register32())) };
+        self.i(Instruction::with2(Movzx_r32_rm8, lo.full_register32(), gs(k)))?;
+        if halves == 2 {
+            if quad { self.i(Instruction::with2(Mov_r32_imm32, spare.full_register32(), 4u32))?; self.i(Instruction::with3(VEX_Shrx_r32_rm32_r32, hi.full_register32(), lo.full_register32(), spare.full_register32()))?; low_bits(self, lo, 4)? } else { self.i(Instruction::with2(Movzx_r32_rm8, hi.full_register32(), gs(k + 1)))? }
+        } else if each_half < 8 { low_bits(self, lo, each_half)? }
+        self.i(Instruction::with2(Lea_r64_m, base, rip(table)))?;
+        // half `h` compressed into `out`, and its number of dwords into the register that held its mask
+        let one = |g: &mut Self, h: usize, out: Register, m: Register| -> E {
+            let data = g.load(i, 1, h, t[0])?; g.i(Instruction::with2(VEX_Vpmovzxbd_ymm_xmmm64, t[1], MemoryOperand::with_base_index_scale(base, m, 8)))?; g.i3(VEX_Vpermd_ymm_ymm_ymmm256, out, t[1], data)?;
+            g.i(Instruction::with2(Movzx_r32_rm8, m.full_register32(), MemoryOperand::with_base_index_scale_displ_size(base, m, 1, entries as i64 * 8, 1)))
+        };
+        let (first, second, n, valid, number) = (t[2], t[3], t[4], t[5], t[6]);
+        one(self, 0, first, lo)?;
+        if halves == 2 {
+            one(self, 1, second, hi)?;
+            // lane j of the upper one, rotated up by the lower one's count: below the count it is what follows in the upper half of the result
+            self.i(Instruction::with2(VEX_Vmovd_xmm_rm32, x(n.number()), lo.full_register32()))?; self.i(Instruction::with2(VEX_Vpbroadcastd_ymm_xmmm32, n, x(n.number())))?;
+            self.ld(valid, iota)?; self.i3(VEX_Vpsubd_ymm_ymm_ymmm256, valid, valid, n)?; self.i3(VEX_Vpermd_ymm_ymm_ymmm256, second, valid, second)?;
+            self.i3(VEX_Vpcmpgtd_ymm_ymm_ymmm256, valid, n, iota)?; self.i(Instruction::with4(VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, first, second, first, valid))?;
+            self.i(Instruction::with2(Lea_r64_m, lo, MemoryOperand::with_base_index(lo, hi)))?;
+        }
+        if let Some((rcx, address)) = count {
+            // the elements one after another in `BUF`, then copied to memory, exactly as many as there are
+            for (h, v) in [first, second].into_iter().enumerate().take(halves) { self.st(gs(BUF + 32 * h as i64), v)? }
+            self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, address, mem(i, 0).unwrap()))?; let at = |m: MemoryOperand| in_segment(i.segment_prefix(), m);
+            // the first and the last byte are probed before anything is written; with no elements, nothing is touched
+            self.i(Instruction::with2(Mov_r32_rm32, rcx.full_register32(), lo.full_register32()))?; let mut end = self.a.create_label(); self.a.jrcxz(end)?;
+            for probe in [MemoryOperand::with_base_index_scale_displ_size(address, rcx, 4, -1, 1), MemoryOperand::with_base(address)] { let mut p = Instruction::with2(Or_rm8_imm8, at(probe), 0u32)?; p.set_has_lock_prefix(true); self.i(Ok(p))? }
+            // two copies that may overlap, of the largest width that the count fills: 32, 16, 8 or 4 bytes
+            let from = |index: Register, back: i64| MemoryOperand::new(Register::None, index, if index == Register::None { 1 } else { 4 }, BUF - back, 8, false, Register::GS);
+            let to = |index: Register, back: i64| if index == Register::None { at(MemoryOperand::with_base(address)) } else { at(MemoryOperand::with_base_index_scale_displ_size(address, index, 4, -back, 1)) };
+            for (shift, bytes) in [(3u32, 32i64), (2, 16), (1, 8)] {
+                if bytes == 32 && halves == 1 && each_half < 8 { continue }
+                let mut smaller = self.a.create_label(); self.i(Instruction::with2(Mov_r32_imm32, spare.full_register32(), shift))?; self.i(Instruction::with3(VEX_Shrx_r32_rm32_r32, rcx.full_register32(), lo.full_register32(), spare.full_register32()))?; self.a.jrcxz(smaller)?;
+                for (index, back) in [(Register::None, 0), (lo, bytes)] {
+                    match bytes { 32 => { self.ld(valid, from(index, back))?; self.i(Instruction::with2(VEX_Vmovdqu_ymmm256_ymm, to(index, back), valid))? }
+                        16 => { self.i(Instruction::with2(VEX_Vmovdqu_xmm_xmmm128, x(valid.number()), from(index, back)))?; self.i(Instruction::with2(VEX_Vmovdqu_xmmm128_xmm, to(index, back), x(valid.number())))? }
+                        _ => { self.i(Instruction::with2(Mov_r64_rm64, hi, from(index, back)))?; self.i(Instruction::with2(Mov_rm64_r64, to(index, back), hi))? } }
+                }
+                self.a.jmp(end)?; self.a.set_label(&mut smaller)?; self.a.nop()?;
+            }
+            // what is left is one dword
+            self.i(Instruction::with2(Mov_r32_rm32, rcx.full_register32(), lo.full_register32()))?; self.a.jrcxz(end)?;
+            self.i(Instruction::with2(Mov_r32_rm32, hi.full_register32(), from(Register::None, 0)))?; self.i(Instruction::with2(Mov_rm32_r32, to(Register::None, 0), hi.full_register32()))?;
+            self.a.set_label(&mut end)?; self.a.nop()?; self.restore_flags()?;
+        } else {
+            self.i(Instruction::with2(VEX_Vmovd_xmm_rm32, x(n.number()), lo.full_register32()))?; self.i(Instruction::with2(VEX_Vpbroadcastd_ymm_xmmm32, n, x(n.number())))?;
+            let d = i.op0_register().number();
+            for (h, v) in [first, second].into_iter().enumerate().take(halves) {
+                self.i3(VEX_Vpcmpgtd_ymm_ymm_ymmm256, valid, n, if h == 0 { iota } else { upper })?;
+                if i.zeroing_masking() { self.i3(VEX_Vpand_ymm_ymm_ymmm256, number, v, valid)? } else { let old: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(number, old)?; self.i(Instruction::with4(VEX_Vpblendvb_ymm_ymm_ymmm256_ymm, number, number, v, valid))? }
+                if vl == 16 { self.low128(number)? } if d < 16 && h == 0 { self.ld(y(d), number)? } else { self.st(gs(half(d, h)), number)? }
+            }
+        }
+        Ok(true)
+    }
     /// AES rounds and carry-less multiplication, one 128-bit lane at a time with the VEX.128 instructions.
     fn lanes128(&mut self, i: &Instruction) -> R {
         use Code::*; use Mnemonic::*; let vl = shape(i).0; let m = i.mnemonic(); let have = if m == Vpclmulqdq { std::arch::is_x86_feature_detected!("pclmulqdq") } else { std::arch::is_x86_feature_detected!("aes") }; if !have { return Ok(false) }
@@ -751,6 +821,7 @@ impl Gen<'_> {
     /// no masking.
     fn madd52(&mut self, i: &Instruction) -> R {
         use Code::*; let upper = i.mnemonic() == Mnemonic::Vpmadd52huq; let m52 = self.k64((1 << 52) - 1);
+        if shape(i).0 == 32 && i.op_mask() == Register::None && !i.is_broadcast() && i.op1_register().number() < 16 { return self.madd52_ymm(i, upper, m52) }
         self.each(i, 8, &[0, 1, 2], 4, |g, s, out, t| {
             let (d, a, b) = (s[0], s[1], s[2]); let (x, y, u, v) = (t[0], t[1], t[2], t[3]);
             if !upper {
@@ -765,6 +836,30 @@ impl Gen<'_> {
             }
             g.i3(VEX_Vpaddq_ymm_ymm_ymmm256, out, out, d)
         })
+    }
+    /// The plain `ymm` form, with three scratch registers: a loop of them over `ymm16..23`, as OpenSSL has it, needs those in registers,
+    /// and every scratch register asked for here is one less for them. The memory operand is read once.
+    fn madd52_ymm(&mut self, i: &Instruction, upper: bool, m52: MemoryOperand) -> R {
+        use Code::*; // huq needs a fourth register for a second operand that is not in one already
+        let far = in_mem(i, 2) || i.op2_register().number() >= 16; let t = self.take(i, if upper && far { 4 } else { 3 })?; let (x, y, z) = (t[0], t[1], t[2]); let a = y_of(i.op1_register()); let d = i.op0_register().number(); let old: Src = if d < 16 { y_of(i.op0_register()).into() } else { gs(half(d, 0)).into() };
+        // a memory operand is read once
+        let b: Src = match self.src(i, 2, 0) { Some(Src::R(r)) => r.into(), Some(Src::M(q)) => { let into = if upper { t[t.len() - 1] } else { x }; self.ld(into, q)?; into.into() } None => return Ok(false) };
+        let sum = if !upper {
+            // the low 52 bits of aL bL + ((aH bL + aL bH) << 32): what is above bit 19 of a high half cannot reach them
+            let Src::R(b) = b else { return Ok(false) };
+            self.by(VEX_Vpsrlq_ymm_ymm_imm8, y, a, 32)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, y, y, b)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, z, b, 32)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, z, a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.by(VEX_Vpsllq_ymm_ymm_imm8, y, y, 32)?;
+            self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, a, b)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, y, y, m52)?; y
+        } else {
+            // with the high halves cut to 20 bits, t = (aL bL >> 32) + aL bH + aH bL fits, and the result is (t >> 20) + (aH bH << 12)
+            let cut = self.k64((1 << 20) - 1); self.i(Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, y, a, 0xf5u32))?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, y, y, cut)?;
+            self.i(match b { Src::R(r) => Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, z, r, 0xf5u32), Src::M(q) => Instruction::with3(VEX_Vpshufd_ymm_ymmm256_imm8, z, q, 0xf5u32) })?; self.i3(VEX_Vpand_ymm_ymm_ymmm256, z, z, cut)?;
+            // for a register operand, `x` is free until here
+            let top = x; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, top, y, z)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, y, y, b)?; self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, z, a)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?;
+            self.i3(VEX_Vpmuludq_ymm_ymm_ymmm256, z, a, b)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, z, z, 32)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, z)?; self.by(VEX_Vpsrlq_ymm_ymm_imm8, y, y, 20)?;
+            self.by(VEX_Vpsllq_ymm_ymm_imm8, top, top, 12)?; self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, y, y, top)?; y
+        };
+        match old { Src::R(r) => self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, r, sum, r)?, Src::M(q) => { self.i3(VEX_Vpaddq_ymm_ymm_ymmm256, sum, sum, q)?; self.st(q, sum)? } }
+        Ok(true)
     }
     /// vdbpsadbw: sums of absolute differences of four bytes. The second operand's dwords are picked as vpshufd picks them; four times
     /// vpsadbw, each on the four bytes of one operand against four bytes of the other one byte further on.
@@ -801,6 +896,7 @@ impl Gen<'_> {
 
 // ---- floating-point functions without a VEX twin ----
 fn xmm(r: Register) -> Register { x(r.number()) }
+fn y_of(r: Register) -> Register { y(r.number()) }
 /// The constants of a floating-point format, repeated over a qword.
 #[derive(Clone, Copy)]
 struct Format { double: bool, fraction: u32, abs: u64, sign: u64, inf: u64, quiet: u64, least: u64, one: u64 }
