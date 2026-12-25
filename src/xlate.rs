@@ -22,6 +22,7 @@ pub mod area {
     pub const LOW: i64 = 1600;
     pub const SPILL: i64 = 2112;
     pub const GPR: i64 = 2624;
+    pub const FLAGS: i64 = GPR + 120;
     pub const V: i64 = 2752; // 32 bytes
     pub const BUF: i64 = 2816; // 192 bytes for work that needs memory
     pub const SIZE: usize = 4096;
@@ -64,13 +65,15 @@ pub struct Translation { pub code: Vec<u8>, /// original address -> translated a
 #[derive(Clone, Debug, Default)]
 pub struct Back { pub end: u64, pub ip: u64, pub vec: Vec<u8>, pub gpr: Vec<u8>, /// scratch registers saved for the whole function
     pub free: Vec<u8>, pub next: u64, /// registers 0..16 whose upper half this function has settled. For the others the area says what was true when some earlier code left
-    pub exact: u32 }
+    pub exact: u32, /// the program's flags are in the area
+    pub flags: bool }
 impl Back {
     /// Complete the state of a thread that stopped inside this stretch. On entry `c` holds the thread's real registers and the upper
     /// halves and masks from `area::unpack`; afterwards it holds the state before the original instruction.
     pub fn recover(&self, c: &mut Cpu, b: &[u8; USED]) {
         for v in self.free.iter().chain(&self.vec) { c.z[*v as usize][..32].copy_from_slice(&b[SPILL as usize + 32 * *v as usize..][..32]) }
         for (n, g) in self.gpr.iter().enumerate() { c.gpr[*g as usize] = u64::from_le_bytes(b[GPR as usize + 8 + 8 * n..][..8].try_into().unwrap()) }
+        if self.flags { c.rflags = c.rflags & !0xcd5 | u64::from_le_bytes(b[FLAGS as usize..][..8].try_into().unwrap()) & 0xcd5 }
         for n in (0..16).filter(|n| self.exact >> n & 1 == 0) { if c.z[n][..32] != b[LOW as usize + 32 * n..][..32] { c.z[n][32..].fill(0) } }
     }
 }
@@ -120,7 +123,7 @@ struct Fx { /// zmm registers whose bits 256.. are read
     sse: u32 }
 
 struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the function never touches, used as scratch throughout
-    free: Vec<usize>, tmp: Vec<usize>, spilled: Vec<usize>, gp: Vec<Register>, log: (Vec<u8>, Vec<u8>), /// second half of the memory operand, loaded before anything is written
+    free: Vec<usize>, tmp: Vec<usize>, spilled: Vec<usize>, gp: Vec<Register>, log: (Vec<u8>, Vec<u8>, bool), /// second half of the memory operand, loaded before anything is written
     early: Option<Register> }
 
 pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> {
@@ -161,9 +164,9 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
         let more = (0..n).fold(0, |m, j| { let f = fx[j]; m | dirty[j] & !exact[j] | if is_call(j) { 0 } else { (dirty[j] | f.wr | f.clr | f.sse) & !(exact[j] | f.wr | f.clr) } }) & 0xffff & !both; if more == 0 { break } both |= more;
     }
 
-    let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]), early: None };
+    let free: Vec<usize> = (0..16).rev().filter(|r| used >> r & 1 == 0).take(5).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, free, tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![], false), early: None };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, Vec<u8>)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, Vec<u8>, bool)> = vec![]; let freev: Vec<u8> = g.free.iter().map(|r| *r as u8).collect(); let mut out = Translation { free: g.free.clone(), live: ins.iter().enumerate().filter(|(_, i)| needs_avx512(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.save_free()?; g.guard(live[ei] | both, None)?; { let l = lab[ei]; g.a.jmp(l)? }
@@ -188,12 +191,12 @@ pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, disp
     }
     g.a.ud2()?; for (mut l, t, m) in exits { g.a.set_label(&mut l)?; g.a.zero_bytes()?; g.restore_free()?; g.lows(m)?; g.a.jmp(t)? }
     let r = g.a.assemble_options(at, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?; for (ip, l) in &marks { let a = r.label_ip(l)?; out.map.insert(*ip, a); } out.entry = r.label_ip(&start)?;
-    let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, free: freev.clone(), next: match leave.get(&j) { Some(l) => r.label_ip(l)?, None => end }, exact: exact[j] }); } out.code = r.inner.code_buffer; Ok(out)
+    let addrs: Vec<u64> = marks.iter().map(|(ip, _)| out.map[ip]).collect(); for (j, b) in borrowed.into_iter().enumerate() { let end = addrs.get(j + 1).copied().unwrap_or(at + r.inner.code_buffer.len() as u64); out.back.insert(addrs[j], Back { end, ip: ins[j].ip(), vec: b.0, gpr: b.1, flags: b.2, free: freev.clone(), next: match leave.get(&j) { Some(l) => r.label_ip(l)?, None => end }, exact: exact[j] }); } out.code = r.inner.code_buffer; Ok(out)
 }
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
 pub fn side_entry(free: &[usize], live: u32, valid: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
-    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![]), early: None }; g.save_free()?; g.guard(live | valid, None)?; g.valid(valid, 1)?; g.a.jmp(target)?; g.a.assemble(at)
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, free: free.to_vec(), tmp: vec![], spilled: vec![], gp: vec![], log: (vec![], vec![], false), early: None }; g.save_free()?; g.guard(live | valid, None)?; g.valid(valid, 1)?; g.a.jmp(target)?; g.a.assemble(at)
 }
 
 impl Gen<'_> {
@@ -242,6 +245,10 @@ impl Gen<'_> {
         match es { Some(es) => { self.mask(i.op_mask().number(), es, 1, p)?; self.i(Instruction::with3(if es == 8 { Code::VEX_Vpmaskmovq_ymm_ymm_m256 } else { Code::VEX_Vpmaskmovd_ymm_ymm_m256 }, p, p, m))? } None => self.ld(p, m)? }
         self.early = Some(p); Ok(t)
     }
+    /// Around code that changes the flags. If memory of the program is accessed in between, this must come before the first access, and rsp
+    /// must be back in place: a fault there has to find everything (see `Back`).
+    fn save_flags(&mut self) -> E { self.log.2 = true; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }
+    fn restore_flags(&mut self) -> E { self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?; self.a.popfq()?; self.a.lea(rsp, rsp + 128) }
     /// A scratch general register, saved in the area. Its 64-bit name.
     fn gpr(&mut self, i: &Instruction) -> Result<Register, IcedError> {
         let mut inf = InstructionInfoFactory::new(); let info = inf.info(i); let used: Vec<Register> = info.used_registers().iter().map(|r| r.register().full_register()).chain(info.used_memory().iter().flat_map(|m| [m.base().full_register(), m.index().full_register()])).collect();
@@ -448,18 +455,17 @@ impl Gen<'_> {
     /// may be writing them: whole dwords go through vpmaskmovd, the rest one byte at a time.
     fn store_bytes(&mut self, i: &Instruction, vl: usize, es: usize, t: &[Register]) -> Result<bool, IcedError> {
         use Code::*; let Some(mm) = mem(i, 0) else { return Ok(false) }; let halves = if vl == 64 { 2 } else { 1 }; let k = i.op_mask().number(); let src = i.op1_register().number(); let m = self.gpr(i)?; let g = self.gpr(i)?; let a = self.gpr(i)?; let b = self.gpr(i)?; let ge = g.full_register32();
-        self.i(Instruction::with2(Lea_r64_m, a, mm))?; let at = |r: Register, off: i64| MemoryOperand::with_base_displ(r, off); let ones = self.pool.at([0xff; 32]);
+        self.save_flags()?; self.i(Instruction::with2(Lea_r64_m, a, mm))?; let at = |r: Register, off: i64| MemoryOperand::with_base_displ(r, off); let ones = self.pool.at([0xff; 32]);
         for h in 0..halves { // t0 = byte mask, t1 = dwords that are written completely, t2 = data
             self.mask(k, es, h, t[0])?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? }
             self.i3(VEX_Vpcmpeqd_ymm_ymm_ymmm256, t[1], t[0], rip(ones))?; let d: Src = if src < 16 && h == 0 { y(src).into() } else { gs(half(src, h)).into() }; self.ld(t[2], d)?; self.st(gs(BUF + 32 * h as i64), t[2])?; self.i(Instruction::with3(VEX_Vpmaskmovd_m256_ymm_ymm, at(a, 32 * h as i64), t[1], t[2]))?;
             self.i3(VEX_Vpandn_ymm_ymm_ymmm256, t[1], t[1], t[0])?; self.st(gs(BUF + 64 + 32 * h as i64), t[1])?; }
         // the bytes that are left, by position
-        self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;
         for h in 0..halves { self.ld(t[1], gs(BUF + 64 + 32 * h as i64))?; self.i(Instruction::with2(VEX_Vpmovmskb_r32_ymm, m.full_register32(), t[1]))?; let mut top = self.a.create_label(); let mut end = self.a.create_label();
             self.i(Instruction::with2(Test_rm32_r32, m.full_register32(), m.full_register32()))?; self.a.je(end)?; self.a.set_label(&mut top)?; self.i(Instruction::with2(Tzcnt_r32_rm32, ge, m.full_register32()))?;
             let bl = low8(b); self.i(Instruction::with2(Movzx_r32_rm8, b.full_register32(), MemoryOperand::new(g, Register::None, 1, BUF + 32 * h as i64, 8, false, Register::GS)))?; self.i(Instruction::with2(Mov_rm8_r8, MemoryOperand::new(a, g, 1, 32 * h as i64, 1, false, Register::None), bl))?;
             self.i(Instruction::with2(VEX_Blsr_r32_rm32, m.full_register32(), m.full_register32()))?; self.a.jne(top)?; self.a.set_label(&mut end)?; self.a.nop()?; }
-        self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; Ok(true)
+        self.restore_flags()?; Ok(true)
     }
 
     /// Element permutation of a 512-bit (or 256-bit) table by the index vector `ix` (half `h`), for dwords. `tab` lists the table's halves.
@@ -496,7 +502,7 @@ impl Gen<'_> {
         for h in 0..halves { if src < 16 && h == 0 { self.st(gs(BUF), y(src))? } else { self.ld(t[0], gs(half(src, h)))?; self.st(gs(BUF + 32 * h as i64), t[0])? } }
         // the other buffer starts as what is kept: zero, or the old destination
         if !tomem { let d = i.op0_register().number(); for h in 0..halves { if i.zeroing_masking() { self.i3(VEX_Vpxor_ymm_ymm_ymmm256, t[0], t[0], t[0])? } else { let s: Src = if d < 16 && h == 0 { y(d).into() } else { gs(half(d, h)).into() }; self.ld(t[0], s)? } self.st(gs(BUF + 64 + 32 * h as i64), t[0])? } }
-        self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with2(Mov_r32_rm32, r32(g), gs(K + 8 * k)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, r32(g), (1u32 << n) - 1))? } self.i(Instruction::with2(Xor_r32_rm32, r32(c), r32(c)))?; self.i(Instruction::with2(Test_rm32_r32, r32(g), r32(g)))?;
+        self.save_flags()?; self.i(Instruction::with2(Mov_r32_rm32, r32(g), gs(K + 8 * k)))?; if n < 32 { self.i(Instruction::with2(And_rm32_imm32, r32(g), (1u32 << n) - 1))? } self.i(Instruction::with2(Xor_r32_rm32, r32(c), r32(c)))?; self.i(Instruction::with2(Test_rm32_r32, r32(g), r32(g)))?;
         let mut top = self.a.create_label(); let mut end = self.a.create_label(); self.a.je(end)?; self.a.set_label(&mut top)?; let s = es as u32; let b = |r: Register, o: i64| MemoryOperand::new(Register::None, r, s, o, 8, false, Register::GS); let load = |v: Register, q| if es == 4 { Instruction::with2(Mov_r32_rm32, v.full_register32(), q) } else { Instruction::with2(Mov_r64_rm64, v, q) }; let store = |q, v: Register| if es == 4 { Instruction::with2(Mov_rm32_r32, q, v.full_register32()) } else { Instruction::with2(Mov_rm64_r64, q, v) };
         // v = index of the lowest set bit; c counts the elements done
         self.i(Instruction::with2(Tzcnt_r32_rm32, r32(v), r32(g)))?;
@@ -506,7 +512,7 @@ impl Gen<'_> {
         if !tomem { let d = i.op0_register().number();
             if !expand && i.zeroing_masking() { /* elements past the count are already zero */ }
             for h in 0..halves { self.ld(t[0], gs(BUF + 64 + 32 * h as i64))?; if vl == 16 { self.i(Instruction::with2(VEX_Vmovdqa_xmm_xmmm128, x(t[0].number()), x(t[0].number())))? } if d < 16 && h == 0 { self.ld(y(d), t[0])? } else { self.st(gs(half(d, h)), t[0])? } } }
-        self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; Ok(true)
+        self.restore_flags()?; Ok(true)
     }
 
     /// Gathers have VEX forms that take the mask as a vector. The opmask ends up clear.
