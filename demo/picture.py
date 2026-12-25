@@ -4,9 +4,9 @@ usage: picture.py WAKE.txt OUT.svg     (WAKE.txt is what demo/wake.sh prints; no
 import html, re, sys, textwrap
 rec = open(sys.argv[1], encoding='utf8', errors='replace').read()
 get = lambda p: re.search(p, rec, re.S)[1]
-short = lambda c: re.sub(r'\(R\)|\(TM\)| CPU| Processor| \d+-Core', '', c).strip()
+short = lambda c: re.sub(r'\(R\)|\(TM\)| CPU| Processor| \d+-Core', '', c).strip().replace('INTEL XEON PLATINUM', 'Intel Xeon Platinum')
 source, target = short(get(r'--- frozen on: (.*?)\n')), short(get(r'--- waking on: (.*?)\n'))
-before, after = get(r'--- frozen mid-sentence after: \.\.\.(.*?)\n--- exit'), get(r'--- it went on:\n(.*?)\n--- \d+ new bytes')
+before, after = get(r'--- frozen mid-sentence after: \.\.\.(.*?)\n--- CRIU'), get(r'--- it went on:\n(.*?)\n--- \d+ new bytes')
 count, same = get(r'--- (\d+) new bytes'), 'IDENTICAL' in rec
 assert same, 'this wake did not go on like the original'
 assert re.search(r'--- CRIU alone: dead.*invalid opcode', rec), 'the record does not show what CRIU alone did'
@@ -32,7 +32,7 @@ cols = int((460 - 32) / EM); left = wrap(before[-cols * 12:], cols)[-12:]; left[
 body.append(box(20, 20, 460, 412, 'Language model on a server with AVX-512', source, '#58a6ff')); typed(left, 36, 98, .3, 6.2, 'w')
 shown(6.6, f'<rect x="20" y="20" width="460" height="412" rx="8" fill="#58a6ff" fill-opacity=".10" stroke="#58a6ff" stroke-width="2"/><rect x="36" y="388" width="250" height="28" rx="14" fill="#58a6ff"/><text x="161" y="407" class="b" text-anchor="middle">frozen in mid-sentence</text>')
 body.append(box(520, 20, 460, 146, 'Woken by CRIU alone', target + ', no AVX-512', '#f85149'))
-body.append(box(520, 182, 460, 250, 'Woken by transplant', 'the same snapshot, the same kind of server', '#3fb950'))
+body.append(box(520, 182, 460, 250, 'Woken by transplant', 'the same snapshot on the same machine', '#3fb950'))
 for y in (98, 260): shown(7.6, ''.join(f'<text x="{536 + c * EM:.1f}" y="{y + n * LH}" class="d" xml:space="preserve" textLength="{len(l.rstrip()) * EM:.1f}">{html.escape(l.rstrip())}</text>' for n, (l, c) in enumerate(tail)))
 shown(8.6, f'<text x="536" y="{98 + LH * 2 + 6}" class="r">Illegal instruction. The process is dead.</text>')
 more = wrap(after, cols, last[1] + len(last[0])); keep = 6 - len(tail) + 1; more = more[:keep]
