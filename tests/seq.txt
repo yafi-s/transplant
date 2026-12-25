@@ -17,3 +17,5 @@ init=5b9ced150fc9 start=20000000 side=1 f=00,0,0,0:e8fb0f0000c3 f=10,0,0,0:6232a
 init=3f0410da6f4b start=20000000 side=0 f=00,0,0,0:e8fb2f0000c3 f=10,0,0,0:c3 f=10,0,0,0:c3 f=10,1,2,0:4c8d4e0166410f383ab17f0000004c8da664ecffff62c1bd1e6d942430120000660f381dfe5562f2fe4829c74158c3
 # the second half of the operand faulted after the first half of the result was written; the instruction was then executed twice
 init=45836186a3b6 start=20000000 side=0 f=00,0,0,0:e8fb0f0000 f=11,0,0,0:62f28d489eb6d8070000
+# after a rewind the jump that leaves the function was skipped
+init=4201d7a0484d start=20001000 side=0 f=00,0,0,0:c3 f=10,1,1,0:62b2ad1d3784ce21fcffff66450f69d0c4c37915f80dc3
