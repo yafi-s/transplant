@@ -83,6 +83,8 @@ impl Tracer {
         let mut io = libc::iovec { iov_base: x.as_mut_ptr() as _, iov_len: x.len() }; pt(libc::PTRACE_SETREGSET, tid, NT_X86_XSTATE, &mut io as *mut _ as usize)?;
         let sh = &mut self.th.get_mut(&tid).unwrap().sh; for n in 0..32 { sh.z[n] = c.z[n] } sh.k = c.k; self.push(tid)
     }
+    /// Note how long something took, for `TRANSPLANT_STATS`.
+    fn timed(&mut self, what: &str, t: std::time::Instant) { if self.verbose { let e = self.stats.events.entry(what.to_string()).or_default(); e.0 += 1; e.1 += t.elapsed().as_secs_f64() * 1e6 } }
     fn in_code(&self, pid: i32, a: u64) -> bool { self.spaces.get(&pid).map(|s| s.regions.iter().any(|r| r.base <= a && a < r.base + REGION)).unwrap_or(false) }
     /// Copy the thread's area into the shadow.
     fn pull(&mut self, tid: i32) -> Result<()> {
@@ -140,9 +142,9 @@ impl Tracer {
     fn uses_gs(&self, tid: i32, pid: i32) -> bool { if self.th[&tid].area.is_some() || self.spaces.get(&pid).is_some_and(|s| !s.regions.is_empty()) { return false } let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize).is_ok() && r.gs_base != 0 }
     fn new_area_for(&mut self, tid: i32) -> Result<u64> { self.new_area(tid) }
     fn enter1(&mut self, tid: i32, pid: i32, at: u64) -> Result<Option<u64>> {
-        let maps = elf::maps(pid)?; let mut mem = Remote(pid); let Some(m) = maps.iter().find(|m| m.start <= at && at < m.end) else { return Ok(None) }; let mut func = None;
+        let t0 = std::time::Instant::now(); let maps = elf::maps(pid)?; self.timed("maps", t0); let mut mem = Remote(pid); let Some(m) = maps.iter().find(|m| m.start <= at && at < m.end) else { return Ok(None) }; let mut func = None;
         if let Some((_, base)) = elf::module(&maps, at) {
-            if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let f = elf::Functions::load(&mut mem, base).unwrap_or_default(); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); }
+            if !self.spaces.entry(pid).or_default().funcs.contains_key(&base) { let t0 = std::time::Instant::now(); let f = elf::Functions::load(&mut mem, base).unwrap_or_default(); self.timed("function table", t0); self.spaces.get_mut(&pid).unwrap().funcs.insert(base, std::sync::Arc::new(f)); }
             let f = self.spaces[&pid].funcs[&base].containing(at); func = f.filter(|(lo, hi)| hi - lo <= 1 << 20).and_then(|(lo, hi)| whole(&mut mem, lo, hi, at)); if self.verbose && func.is_none() { eprintln!("transplant: no clean function around {at:#x} in {} (module at {base:#x}, bounds {f:x?})", m.name) }
         }
         // No unwind table covers this address (code generated at run time, some hand-written assembly): follow the code from here instead.
@@ -152,12 +154,12 @@ impl Tracer {
         let ri = match self.spaces[&pid].regions.iter().position(near) { Some(i) => i, None => {
             let mut a = end; let mut got = None; for x in &maps { if x.end <= a { continue } if x.start >= a + REGION { got = Some(a); break } a = x.end } if got.is_none() || a.abs_diff(base) > 1 << 30 { let mut a = if m.name.is_empty() { m.start } else { maps.iter().find(|x| x.name == m.name).unwrap().start }; for x in maps.iter().rev() { if x.start >= a { continue } if x.end + REGION <= a { got = Some(a - REGION); break } a = x.start } }
             let Some(a) = got else { return Ok(None) }; let a = self.syscall(tid, 9, [a, REGION, 7, 0x100022, !0, 0])?; let s = self.spaces.get_mut(&pid).unwrap(); s.regions.push(Region { base: a, used: Pool::SIZE as u64, pool: std::sync::Arc::new(std::sync::Mutex::new(Pool::new(a))) }); s.regions.len() - 1 } };
-        let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; let has = self.spaces[&pid].blob.is_some(); let mut p = pool.lock().unwrap(); let t = match xlate::translate(&ins, lo, dst, &mut p, |_| has) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } };
+        let (dst, pool) = { let r = &self.spaces[&pid].regions[ri]; (r.base + r.used, r.pool.clone()) }; let has = self.spaces[&pid].blob.is_some(); let t0 = std::time::Instant::now(); let mut p = pool.lock().unwrap(); let t = match xlate::translate(&ins, lo, dst, &mut p, |_| has) { Ok(t) => t, Err(e) => { eprintln!("transplant: cannot translate {lo:#x}..{hi:#x} to {dst:#x} (pool {:#x}, {} bytes): {e}", p.base, p.bytes.len()); return Ok(None) } }; self.timed("translate", t0);
         let bad = |_| Error::from_raw_os_error(libc::ESRCH); mem.write(self.spaces[&pid].regions[ri].base, &p.bytes).map_err(bad)?; mem.write(dst, &t.code).map_err(bad)?; drop(p); self.stats.functions += 1; for (k, n) in &t.slow_forms { *self.stats.slow_forms.entry(k.clone()).or_default() += *n as u64 }
         { let s = self.spaces.get_mut(&pid).unwrap(); s.regions[ri].used += (t.code.len() as u64 + 63) & !63; if let Some(d) = std::env::var_os("TRANSPLANT_DUMP") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d) { for (a, b) in &t.back { let _ = writeln!(f, "{a:x} {:x} {:x}", b.end, b.ip); } } } s.map.extend(t.map.iter()); s.back.extend(t.back.into_iter()); let f = std::sync::Arc::new((t.free.clone(), t.homes.clone())); s.side.extend(t.live.iter().map(|(a, l)| (*a, (f.clone(), *l, 0, t.valid.get(a).copied().unwrap_or(0))))); }
         // Future calls go straight to the translation.
-        let clear = known && hi - lo >= 5 && !ins.iter().any(|i| (lo + 1..lo + 5).contains(&i.near_branch_target())); self.equip(tid, pid)?; if clear { let ok = self.patch(tid, pid, lo, t.entry)?; if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
-        if !clear && self.verbose { eprintln!("transplant: {lo:#x}+{:#x}: entry not patchable", hi - lo) } Ok(t.map.get(&at).copied())
+        let t0 = std::time::Instant::now(); let clear = known && hi - lo >= 5 && !ins.iter().any(|i| (lo + 1..lo + 5).contains(&i.near_branch_target())); self.equip(tid, pid)?; if clear { let ok = self.patch(tid, pid, lo, t.entry)?; if self.verbose { eprintln!("transplant: {lo:#x}+{:#x} in {} -> {:#x} ({} fast, {} slow) entry patched: {ok}", hi - lo, m.name, t.entry, t.fast, t.slow) } }
+        if !clear && self.verbose { eprintln!("transplant: {lo:#x}+{:#x}: entry not patchable", hi - lo) } self.timed("patch", t0); Ok(t.map.get(&at).copied())
     }
 
     fn in_blob(&self, pid: i32, a: u64) -> bool { self.spaces.get(&pid).and_then(|s| s.blob).is_some_and(|b| b.0 <= a && a < b.1) }

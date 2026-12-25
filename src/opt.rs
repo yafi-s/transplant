@@ -72,7 +72,7 @@ fn foreign(i: &Instruction) -> bool { is_mark(i).is_some() || i.encoding() == ic
 struct Use { r: u64, w: u64 }
 fn uses(f: &mut InstructionInfoFactory, i: &Instruction) -> Use {
     let mut u = Use::default(); if foreign(i) { return u }
-    for r in f.info(i).used_registers() { let g = r.register(); if !g.is_vector_register() { continue } let b = 1u64 << g.number(); match r.access() { OpAccess::Write => u.w |= b, OpAccess::Read => u.r |= b, OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => { u.r |= b; u.w |= b } OpAccess::CondRead => u.r |= b, _ => {} } } u
+    for r in f.info_options(i, iced_x86::InstructionInfoOptions::NO_MEMORY_USAGE).used_registers() { let g = r.register(); if !g.is_vector_register() { continue } let b = 1u64 << g.number(); match r.access() { OpAccess::Write => u.w |= b, OpAccess::Read => u.r |= b, OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => { u.r |= b; u.w |= b } OpAccess::CondRead => u.r |= b, _ => {} } } u
 }
 /// Does this instruction access memory of the program? The area and the constants never fault.
 fn faults(i: &Instruction, pool: (u64, u64)) -> bool {
@@ -88,7 +88,8 @@ fn swap(i: &mut Instruction, a: usize, b: usize, which: impl Fn(u32) -> bool) {
 /// Would the encoder accept it? Numbers above 15 are folded down first; whether a combination exists does not depend on the number.
 pub fn encodable(i: &Instruction, at: u64) -> bool {
     let mut i = *i; for n in 0..i.op_count() { if i.op_kind(n) == OpKind::Register { let r = i.op_register(n); if r.is_vector_register() && r.number() >= VIRTUAL { i.set_op_register(n, r - 16) } } }
-    if i.memory_index().is_vector_register() && i.memory_index().number() >= VIRTUAL { let r = i.memory_index(); i.set_memory_index(r - 16) } iced_x86::Encoder::new(64).encode(&i, at).is_ok()
+    if i.memory_index().is_vector_register() && i.memory_index().number() >= VIRTUAL { let r = i.memory_index(); i.set_memory_index(r - 16) } thread_local! { static E: std::cell::RefCell<iced_x86::Encoder> = std::cell::RefCell::new(iced_x86::Encoder::new(64)) }
+    E.with(|e| { let mut e = e.borrow_mut(); let ok = e.encode(&i, at).is_ok(); let mut b = e.take_buffer(); b.clear(); e.set_buffer(b); ok })
 }
 /// The same instruction with its memory operand (a slot) replaced by a register, if there is such a form.
 fn to_register(i: &Instruction, r: usize, at: u64) -> Option<Instruction> {
@@ -109,13 +110,15 @@ pub struct Input<'a> {
     pub low: &'a [usize], pub pool: (u64, u64),
 }
 
-struct Work { ops: Vec<Instruction>, straight: bool }
+struct Work { ops: Vec<Instruction>, straight: bool, /// nothing in it concerns this pass
+    plain: bool }
 
 pub fn run(inp: Input) -> Result<Output, iced_x86::IcedError> {
     let mut f = InstructionInfoFactory::new(); let Input { code, starts, tail, data, depth, low, pool } = inp; let n = starts.len(); let at = pool.0;
     // Pieces: what precedes the first instruction, each original instruction, the exits.
     let mut bounds: Vec<(usize, usize, u32)> = vec![(0, starts.first().map_or(tail, |s| s.0), 0)]; for j in 0..n { bounds.push((starts[j].0, starts.get(j + 1).map_or(tail, |s| s.0), depth[starts[j].1])) } bounds.push((tail, data, 0));
     let straight = |ops: &[Instruction]| ops.iter().enumerate().all(|(k, i)| (k == 0 || i.ip() == 0) && is_mark(i).is_none() && (i.flow_control() == FlowControl::Next || k + 1 == ops.len()));
+    let plain: Vec<bool> = bounds.iter().map(|(a, b, _)| code[*a..*b].iter().all(|i| is_mark(i).is_none() && slot_of(i).is_none() && uses(&mut f, i).r >> VIRTUAL == 0 && uses(&mut f, i).w >> VIRTUAL == 0)).collect();
     // What each slot would gain from a register, against what loading and storing it around calls would cost.
     let freq = |d: u32| 8f64.powi(d.min(4) as i32); let (mut gain, mut sync): (BTreeMap<i64, f64>, f64) = (BTreeMap::new(), 0.0);
     for (a, b, d) in &bounds { let mut inside = *a != 0; for i in &code[*a..*b] { match is_mark(i) { Some(mark::LOAD | mark::BACK | mark::CLEARED) => { inside = true; sync += 2.0 * freq(*d) } Some(mark::LEAVE | mark::OUT | mark::CLEARING) => { inside = false; sync += 2.0 * freq(*d) } _ => {} } if inside { if let Some((s, _)) = slot_of(i) { *gain.entry(s).or_default() += 2.0 * freq(*d) } } } }
@@ -125,7 +128,7 @@ pub fn run(inp: Input) -> Result<Output, iced_x86::IcedError> {
         // Homes take the last of the unused registers, scratch values the first.
         let mut homes: Vec<Home> = wish[..count].iter().enumerate().map(|(k, (s, _))| Home { reg: low[low.len() - 1 - k] as u8, slot: *s, written: false }).collect(); let temps = &low[..low.len() - count];
         let mut work = vec![]; let mut need = 0;
-        for (a, b, d) in &bounds { let ops = &code[*a..*b]; let st = straight(ops); let mut ops = house(ops, &mut homes, at, *a != 0); if st { tidy(&mut ops, &mut f, pool) } if *d > 0 { need = need.max(demand(&ops, st, &mut f)) } work.push(Work { ops, straight: st }) }
+        for (p, (a, b, d)) in bounds.iter().enumerate() { let ops = &code[*a..*b]; if plain[p] { work.push(Work { ops: ops.to_vec(), straight: true, plain: true }); continue } let st = straight(ops); let mut ops = house(ops, &mut homes, at, *a != 0); if st { tidy(&mut ops, &mut f, pool) } if *d > 0 { need = need.max(demand(&ops, st, &mut f)) } work.push(Work { ops, straight: st, plain: false }) }
         if count > 0 && need > temps.len() { count -= (need - temps.len()).min(count); continue }
         return finish(work, homes, temps, starts, &mut f, code[data..].to_vec());
     }
@@ -148,7 +151,7 @@ fn house(ops: &[Instruction], homes: &mut [Home], at: u64, mut inside: bool) -> 
 fn copy(i: &Instruction) -> Option<(usize, usize)> { (i.code() == Code::VEX_Vmovdqa_ymm_ymmm256 && i.op1_kind() == OpKind::Register).then(|| (i.op0_register().number(), i.op1_register().number())) }
 /// The register the first operand names, and whether its old value matters.
 fn target(f: &mut InstructionInfoFactory, i: &Instruction) -> Option<(usize, bool)> {
-    if foreign(i) || i.op_count() == 0 || i.op0_kind() != OpKind::Register || !i.op0_register().is_vector_register() { return None } match f.info(i).op0_access() { OpAccess::Write => Some((i.op0_register().number(), false)), OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => Some((i.op0_register().number(), true)), _ => None }
+    if foreign(i) || i.op_count() == 0 || i.op0_kind() != OpKind::Register || !i.op0_register().is_vector_register() { return None } match f.info_options(i, iced_x86::InstructionInfoOptions::NO_MEMORY_USAGE | iced_x86::InstructionInfoOptions::NO_REGISTER_USAGE).op0_access() { OpAccess::Write => Some((i.op0_register().number(), false)), OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite => Some((i.op0_register().number(), true)), _ => None }
 }
 /// Is scratch register `v` read in `ops` before it is written again?
 fn wanted(f: &mut InstructionInfoFactory, ops: &[Instruction], v: usize) -> bool { for i in ops { let u = uses(f, i); if u.r >> v & 1 != 0 { return true } if u.w >> v & 1 != 0 { return false } } false }
@@ -204,6 +207,7 @@ fn finish(work: Vec<Work>, homes: Vec<Home>, temps: &[usize], starts: &[(usize, 
     // First the registers, then the marks: which registers have to be saved is known only when all are assigned.
     let mut most = 0; let mut pieces = vec![];
     for w in work {
+        if w.plain { pieces.push((w.ops, vec![])); continue }
         let mut ops = w.ops; let need = demand(&ops, w.straight, f); let mut regs: Vec<usize> = temps.to_vec(); let mut real = 0u64; for i in &ops { let u = uses(f, i); real |= u.r | u.w }
         let mut vec = vec![]; for r in (0..16usize).rev() { if regs.len() >= need { break } if real >> r & 1 == 0 && !temps.contains(&r) && !homes.iter().any(|h| h.reg as usize == r) { regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
         let mut used = 0; if w.straight { assign(&mut ops, f, &regs, &mut used, false) } else {
