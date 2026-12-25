@@ -7,9 +7,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: bash tools/fetch_criu.sh
       - run: bash demo/build.sh
       - uses: actions/upload-artifact@v4
-        with: { name: demo-files, path: demo.tar.zst, retention-days: 14, compression-level: 0 }
+        with: { name: demo-files, path: "demo.tar.zst\ncriu.tar", retention-days: 14, compression-level: 0 }
   freeze:
     needs: build
     runs-on: ubuntu-24.04
