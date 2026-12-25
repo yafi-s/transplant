@@ -244,7 +244,7 @@ fn finish(work: Vec<Work>, homes: Vec<Home>, temps: &[usize], starts: &[(usize, 
     for (p, w) in work.into_iter().enumerate() {
         if w.plain { let was = held.clone(); held.retain(|r| ahead(p, *r).1); let back = was.iter().filter(|r| !held.contains(r)).copied().collect(); pieces.push(Piece { ops: w.ops.into_iter().map(|o| o.i).collect(), new: vec![], back, held: was }); continue }
         let (mut ops, need, real) = (w.ops, w.asks, w.real); let mut regs: Vec<usize> = temps.to_vec();
-        let was = held.clone(); let mut vec = vec![]; if regs.len() < need { regs.extend(&held); let mut can: Vec<usize> = (0..16usize).rev().filter(|r| real >> r & 1 == 0 && !regs.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).collect(); can.sort_by_key(|r| std::cmp::Reverse(ahead(p, *r).0)); for r in can { if regs.len() >= need { break } regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
+        let was = held.clone(); let mut vec = vec![]; if regs.len() < need { regs.extend(&held); let mut can: Vec<usize> = (0..16usize).rev().filter(|r| real >> r & 1 == 0 && !regs.contains(r) && !homes.iter().any(|h| h.reg as usize == *r)).collect(); can.sort_by_cached_key(|r| std::cmp::Reverse(ahead(p, *r).0)); for r in can { if regs.len() >= need { break } regs.push(r); vec.push(r) } } if regs.len() < need { return Err(refuse("not enough registers")) }
         let mut used = 0; if w.straight { assign(&mut ops, f, &regs, &mut used, false) } else {
             let vs: Vec<usize> = (VIRTUAL..64).filter(|v| real >> v & 1 != 0).collect(); used = vs.len();
             // Settling upper halves compares registers that may be ours by now; their own values are in the area.
