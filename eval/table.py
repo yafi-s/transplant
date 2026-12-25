@@ -36,6 +36,13 @@ for p in ALL:
     def rel(k): v = [r[k] / fr[n, r["res"]]["rate"] for r in w if r.get(k) is not None and r["result"] == "identical" and fr.get((n, r["res"]), {}).get("rate")]; return f"{med(v):.2g}" if v else "-"
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; f = [r for r in fresh if r["prog"] == n and not r["a512"]]
     gl = [r["good_lines"] for r in w]; print(f"| {n} | {min(gl)}, {med(gl):.0f} | {rel('rate')} | {rel('late_rate')} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+av = [m for m in dict.fromkeys(r["method"] for r in T) if m.startswith("transplant@")]
+if av:
+    print("\n## Builds compared, same snapshots\n\n| Program | Snapshot | " + " | ".join(["transplant"] + av) + " |"); print("|---|---|" + "---|" * (len(av) + 1))
+    for k in sorted({(r["prog"], r["artifact"], r["snap"]) for r in T if r["method"] in av}): print(f"| {k[0]} | {k[1]} snap{k[2]} | " + " | ".join(cell([r for r in T if r["method"] == m and (r["prog"], r["artifact"], r["snap"]) == k]) for m in ["transplant"] + av) + " |")
+print("\n## A fresh start on each CPU against the original run\n\nNo snapshot involved: does the program itself print the same on both machines?\n\n| Program | Original on | Fresh on | Same | Lines compared |\n|---|---|---|---|---:|")
+F = collections.defaultdict(list); [F[r["prog"], r.get("truth_from"), r["host"] + ("" if r["a512"] else " (no AVX-512)")].append(r) for r in fresh]
+for k in sorted(F, key=str): v = F[k]; b = [r["first_bad"]["line"] for r in v if r.get("first_bad")]; print(f"| {k[0]} | {k[1]} | {k[2]} | {sum(r['same_as_truth'] for r in v)}/{len(v)}{', first difference at line ' + str(min(b)) if b else ''} | {min(r.get('lines_checked') or 0 for r in v)} |")
 print("\n## Every failure of transplant\n")
 for r in T:
     if r["method"] == "transplant" and r["result"] != "identical": print(f"- **{r['prog']}** `{r['artifact']}/{r['prog']}.tar.zst` snap{r['snap']}, from {r['src']}, woken on {r['host']} (`{r['res']}`): {r['result']}" + (f" after {r['died_after']} s" if r.get("died_after") is not None else "") + f", {r.get('good_lines', 0)} good lines; first bad: {json.dumps(r.get('first_bad'))}; stats {json.dumps(r.get('stats'))}; kernel {r.get('kernel')}; {r.get('error') or ''} {r.get('complaints') or ''} tool: `{(r.get('tool') or '')[-300:]!r}` stderr: `{(r.get('err') or '')[-200:]!r}`")
@@ -45,6 +52,9 @@ for m in ("criu", "sde", "dravx"):
     for k, v in c.most_common(6): print(f"- {m}: {v} x {k}")
 print("\n## Self-test of the other tools on these machines\n"); 
 for k, v in collections.Counter(json.dumps({x: r.get(x) for x in ("method", "test", "alive", "first_line", "attach_exit", "tool_mapped")} | dict(output=bool(r.get("more_output") or r.get("lines")), said=r["tool"][-250:])) for r in selft).items(): print(f"- {v} x {k}")
+print("\n## Every wake\n\n<details><summary>All of them, with the number of lines checked</summary>\n\n| Program | Snapshot | From | To | Method | Outcome | Lines checked | Seconds | Died after |\n|---|---|---|---|---|---|---:|---:|---:|")
+for r in sorted(rows, key=lambda r: (r["a512"], r["prog"], r["artifact"], r["snap"], r["method"])): print(f"| {r['prog']} | {r['artifact']} {r['snap']} | {r['src']} | {r['host']} | {'control' if r['a512'] else r['method']} | {r['result']} | {r.get('good_lines', 0)} | {r.get('seconds', 0)} | {r.get('died_after') or ''} |")
+print("\n</details>")
 print("\n## Not captured, not woken\n"); [print(f"- {json.dumps(r)}") for r in list(cap) if r.get("error") or r.get("original_alive_at_end") is False]
 seen = {(r["artifact"], r["prog"], r["snap"], r["method"]) for r in T}
 for r in skipped: print(f"- time limit: {r['src']}/{r['prog']} {r['methods']} on {r['res']}")

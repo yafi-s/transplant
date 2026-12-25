@@ -10,6 +10,6 @@ if sys.argv[1] == "capture": print(" ".join(x for i, x in enumerate(names) if r 
 else:
     f = sorted(glob.glob(sys.argv[4] + "/*/*.tar.zst"), key=lambda x: (os.path.basename(x), x)); mine = []
     for i, x in enumerate(f):
-        if i % n == r and os.path.basename(x)[:-8] in names: mine.append(x)
+        if (i % n == r or q.get("every_machine")) and (not q.get("only") or any(o.startswith("/".join(x[:-8].split("/")[-2:]) + "/") for o in q["only"])) and os.path.basename(x)[:-8] in names: mine.append(x)
         else: os.unlink(x)
     print(" ".join("/".join(x[:-8].split("/")[-2:]) for x in mine))

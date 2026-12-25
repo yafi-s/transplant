@@ -106,12 +106,27 @@ def attach(method, pids, log):
         try: os.kill(p, signal.SIGCONT)
         except OSError: pass
     return ps, r
+def states(sid, tool):
+    """What every thread of a hung tree is doing, seen twice, half a second apart. `syscall` ends with stack pointer and instruction pointer."""
+    def at(ip, pid):
+        for l in read(f"/proc/{pid}/maps").decode(errors="replace").splitlines():
+            a, b = (int(x, 16) for x in l.split()[0].split("-"))
+            if a <= ip < b: return f"{l.split()[5] if len(l.split()) > 5 else 'anonymous'} {l.split()[1]}+{ip - a + int(l.split()[2], 16):#x}"
+    def look():
+        o = []
+        for pid in members(sid) + ([tool.pid] if tool else []):
+            for t in sorted(os.listdir(f"/proc/{pid}/task"), key=int):
+                b = f"/proc/{pid}/task/{t}"; q = read(b + "/syscall").decode().split(); st = read(b + "/status").decode(); v = lambda k: re.search(k + r":\s*(.*)", st); ip = int(q[-1], 16) if len(q) > 2 else None; x = (read(b + "/stat").decode().rsplit(")", 1)[1].split() or [""] * 20)
+                o.append(dict(pid=pid, tid=int(t), name=read(b + "/comm").decode().strip(), state=v("State")[1], tracer=v("TracerPid")[1], wchan=read(b + "/wchan").decode(), syscall=" ".join(q), ip=hex(ip) if ip else None, at=at(ip, pid) if ip else None, pending=v("SigPnd")[1], blocked=v("SigBlk")[1], cpu_ticks=int(x[11]) + int(x[12])))
+        return o
+    try: a = look(); time.sleep(0.5); return [a, look()]
+    except Exception as e: return repr(e)
 def tail(s, n=1200): return s[-n:].decode(errors="replace")
 def wake1(p, m, s, truth, method):
     name = p["name"]; pid = m["pid"]; live = f"{RUN}/{name}/live"; kill(pid); shutil.rmtree(live, ignore_errors=True); subprocess.run(["cp", "-a", f"{s}/live", live], check=True); subprocess.run(["dmesg", "-C"]); img = f"{s}/img"; r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"])
     log = open(f"{RUN}/{name}/tool.log", "wb+"); t0 = time.time(); tool = None; extra = []
-    if method == "transplant":
-        tool = subprocess.Popen(["transplant", "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1"}, start_new_session=True)
+    if method.startswith("transplant"):   # transplant@COMMIT is the build of that commit
+        tool = subprocess.Popen([method.replace("@", "-"), "wake", img, "--"] + CRIU, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "TRANSPLANT_STATS": "1"}, start_new_session=True)
         while time.time() - t0 < 120 and tool.poll() is None and b"transplant: woke" not in read(log.name): time.sleep(0.05)
         restored = b"transplant: woke" in read(log.name)
     else:
@@ -125,7 +140,9 @@ def wake1(p, m, s, truth, method):
         size.append((round(t, 2), os.path.getsize(f"{live}/log")))
         if not alive(pid): dead = round(t, 2); break
         time.sleep(0.25)
-    end = time.time() - t1; got = read(f"{live}/log"); kill(pid)
+    end = time.time() - t1; got = read(f"{live}/log")
+    if dead is None and got.count(b"\n", m["offset"]) < MIN_LINES: r["hang"] = states(pid, tool)
+    kill(pid)
     for q in extra:
         try: os.killpg(q.pid, signal.SIGKILL)
         except OSError: pass
@@ -135,28 +152,30 @@ def wake1(p, m, s, truth, method):
     r.update(compare(truth, got, m["offset"])); at5 = next((n for t, n in size if t >= 5), None); r.update(died_after=dead, seconds=round(end, 2), rate=round(got[m["offset"]:].count(b"\n") / end, 2), late_rate=round(got[at5:].count(b"\n") / (end - 5), 2) if at5 is not None and end > 6 else None)
     r["result"] = "different" if r["first_bad"] or not r["same_before"] else "dead" if dead is not None else "identical" if r["good_lines"] >= MIN_LINES else "stalled"
     r["kernel"] = [re.sub(r"^\[[^]]*\] *", "", l) for l in subprocess.run(["dmesg"], capture_output=True, text=True).stdout.splitlines() if "trap" in l or "segfault" in l][:3]; tl = read(log.name).decode(errors="replace")
-    if method == "transplant":
+    if tool:
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
         x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
-    if method not in ("transplant", "criu") or r["result"] != "identical": r["tool"] = tail(tl.encode()); r["err"] = tail(read(f"{live}/err"), 400)
+    if method in ("sde", "dravx") or r["result"] != "identical": r["tool"] = tail(tl.encode(), 6000 if "hang" in r else 1200); r["err"] = tail(read(f"{live}/err"), 400)
     return r
-def fresh(o, p, truth):
+def fresh(o, p, truth, src, cpu):
     """The same program started from scratch on this machine: its speed, and whether it even computes the same thing here."""
     if not p["fresh"]: return
     live = f"{RUN}/{p['name']}/live"; c = launch(p, live, p["fresh"]); time.sleep(p["warm"] + 5); a = os.path.getsize(f"{live}/log"); t = time.time(); time.sleep(10); g = read(f"{live}/log"); dt = time.time() - t; up = c.poll() is None; err = tail(read(f"{live}/err"), 300); kill(c.pid); c.wait()
-    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], alive=up, rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
+    x = compare(truth, g, 0) if truth else {}; out(o, "fresh", prog=p["name"], artifact=src, truth_from=cpu, alive=up, lines_checked=x.get("good_lines"), rate=round(g[a:].count(b"\n") / dt, 2), same_as_truth=not x.get("first_bad"), first_bad=x.get("first_bad"), err=err)
 def wake(snaps, o, methods, names):
     os.makedirs(o, exist_ok=True); json.dump(dict(host(), window=WINDOW, methods=methods), open(f"{o}/host.json", "w")); limit = time.time() + 60 * float(os.environ.get("EVAL_MINUTES", 60)); done = set(); items = []
     for a in names: src, name = a.split("/"); items.append((src, name))
-    for group in ([x for x in methods if x in ("criu", "transplant")], [x for x in methods if x not in ("criu", "transplant")]):   # rivals last: they may be cut short by the time limit, and that is reported
+    for group in ([x for x in methods if x not in ("sde", "dravx")], [x for x in methods if x in ("sde", "dravx")]):   # rivals last: they may be cut short by the time limit, and that is reported
         if not group: continue
         for src, name in items:
             if time.time() > limit: out(o, "skipped", src=src, prog=name, methods=group); continue
             p = BY[name]; d = f"{RUN}/{name}"; shutil.rmtree(d, ignore_errors=True); subprocess.run(["tar", "-C", "/", "--use-compress-program=zstd --long=27", "-xf", f"{snaps}/{src}/{name}.tar.zst"], check=True); truth = read(f"{d}/truth")
-            if name not in done and "transplant" in group: fresh(o, p, truth); done.add(name)
+            if (src, name) not in done and "criu" in group: fresh(o, p, truth, src, json.load(open(f"{d}/snap0/meta.json"))["src"]); done.add((src, name))
+            only = os.environ.get("EVAL_ONLY", "").split()
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
-                for method in [x for x in group for _ in range(int(os.environ.get("EVAL_REPEAT", 1)))]:
+                if only and f"{src}/{name}/{m['snap']}" not in only: continue
+                for method in group * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, result="harness_error", error=repr(e))
                     out(o, "wake", artifact=src, **r)

@@ -1,2 +1,2 @@
-{ "note": "the snapshots of run 51722178407 again: how often does torch_tf hang, and the first test of the attaching tools with SDE told to emulate everything (-future) and Dr.avx verbose. Not part of the full table",
-  "reuse_run": "51722178407", "programs": ["torch_tf", "np_blas"], "repeat": 3, "minutes": 50, "methods": "transplant,sde,dravx" }
+{ "note": "one snapshot, the hang of run 51722178407: 10 wakes with each of two builds on every waking machine",
+  "reuse_run": "51722178407", "programs": ["torch_tf"], "only": ["snap-7/torch_tf/1"], "every_machine": true, "repeat": 10, "minutes": 40, "methods": "transplant,transplant@5a9129d" }

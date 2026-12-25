@@ -1,0 +1,5 @@
+{"prog": "np_blas", "alive": true, "rate": 1301.62, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 e1912d68f81a7bbb", "want": "0 a2642ab9a8131c17"}, "err": ""}
+{"prog": "np_ufunc", "alive": true, "rate": 1317.67, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 62d748bfea01ccc6", "want": "0 fd29e2b75f6747a4"}, "err": ""}
+{"prog": "py_idle", "alive": true, "rate": 19.9, "same_as_truth": true, "first_bad": null, "err": ""}
+{"prog": "torch_conv", "alive": true, "rate": 114.7, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 15845554fe1a7387", "want": "0 148d768956224b24"}, "err": ""}
+{"prog": "torch_tf", "alive": true, "rate": 47.3, "same_as_truth": false, "first_bad": {"line": 0, "got": "0 df7996ac549b87a4", "want": "0 78f3a173d2160328"}, "err": ""}

@@ -1,0 +1,11 @@
+name: scout
+# Temporary: print the licence that comes inside the Intel SDE archive. Nothing from the archive is run, stored or uploaded.
+on: { push: { branches: ['dev/eval'], paths: ['.github/workflows/scout.yml'] } }
+jobs:
+  licence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          sudo apt-get install -y -qq poppler-utils >/dev/null; curl -fsSL -o s.txz https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz; mkdir s; tar -C s --strip-components=1 -xJf s.txz
+          echo "=== LICENSE.pdf"; pdftotext -layout s/Licenses/LICENSE.pdf - ; echo "=== README"; grep -n -i -B2 -A4 'licen\|terms' s/README.txt | head -60; echo "=== doc"; grep -rlis 'benchmark\|by downloading\|by using the software\|you agree' s/Licenses s/doc s/README.txt | head
