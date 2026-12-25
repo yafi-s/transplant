@@ -260,7 +260,7 @@ def wake(snaps, o, methods, names):
             for s in sorted(glob.glob(f"{d}/snap*")):
                 m = json.load(open(f"{s}/meta.json"))
                 if only and f"{src}/{name}/{m['snap']}" not in only: continue
-                turn = sorted(group, key=lambda x: "@" not in x) if m["snap"] % 2 else group   # at odd snapshots the older version goes first
+                turn = sorted(group, key=lambda x: "@" not in x) if (m["snap"] + ("AMD" in m["src"])) % 2 else group   # for half of a program's snapshots the older version goes first: 3 come from AMD, 3 from Intel
                 for method in [x for x in turn if x != "transplant+third" or m["snap"] == 0 if x not in ("transplant+trap", "transplant+soft") or m["snap"] == 0 and (not CONTROLS or name in CONTROLS)] * int(os.environ.get("EVAL_REPEAT", 1)):
                     try: r = wake1(p, m, s, truth, method)
                     except Exception as e: kill(m["pid"]); r = dict(prog=name, snap=m["snap"], src=m["src"], method=method, where=m["where"], result="harness_error", error=repr(e))
