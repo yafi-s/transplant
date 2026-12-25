@@ -11,13 +11,16 @@ same() { export TRANSPLANT_SOURCE=$1; want=$(TRANSPLANT_SOFT=1 timeout 60 "$T" r
 freeze() { rm -rf go load loaded result; setsid ./asleep "$1" result < /dev/null > /dev/null 2>&1 & P=$!; sleep 0.3; }
 dump() { mkdir -p "$1"; criu dump -t $P -D "$1" --cpu-cap=cpu -o dump.log $2 || { tail -3 "$1/dump.log"; exit 2; }; }
 wake() { rm -f result; touch go; timeout 60 "$1" wake "$2" > /dev/null 2> err; echo "exit $?" > code; cat result code 2> /dev/null; } # TRANSPLANT, directory
-for n in ${@:-barrier_powl endbr_rsqrt killed_children thread_local torn path_with_space jit_counted cache_without_model cache_of_older_snapshot}; do unset TRANSPLANT_SOURCE; case $n in
+for n in ${@:-barrier_powl endbr_rsqrt killed_children thread_local late_library torn path_with_space jit_counted cache_without_model cache_of_older_snapshot}; do unset TRANSPLANT_SOURCE; case $n in
     # linked statically: libraries that are loaded later are not searched
     barrier_powl) build -static; want=$(./$n; echo "exit $?"); why=ok; for i in 1 2 3 4 5; do got=$(TRANSPLANT_SOURCE=$other timeout 60 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$want" = "$got" ] || { why="time $i: $(echo $got)"; break; }; done; say $n "$why" ;;
     endbr_rsqrt) build; same $other 5 && say $n ok ;;
     killed_children) build; got=$(TRANSPLANT_SOURCE=$other timeout 100 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$got" = "done
 exit 0" ] && say $n ok || say $n "$(echo $got)" ;;
     thread_local) build; if same $other 1; then set -- $(traps); [ "${2:-0}" -lt 100 ] && say $n ok || say $n "$2 faults for 2000 instructions"; fi ;;
+    late_library) build; gcc -O2 -shared -fPIC -o libr.so "$S/libr.c" || exit 2; got=$(TRANSPLANT_SOURCE=$other timeout 60 "$T" run -- ./$n 2> err; echo "exit $?"); [ "$got" = "0 of 1000 differ
+0 of 1000 differ
+exit 0" ] && say $n ok || say $n "$(echo $got)" ;;
     torn) [ $has512 ] && { echo "skip  $n"; continue; }; build; got=$(timeout 100 "$T" run -- ./$n 2> err); [ "$got" = "whole, both seen" ] && say $n ok || say $n "$got" ;;
     path_with_space) [ $has512 ] && { echo "skip  $n"; continue; }; n=model; build; TRANSPLANT_STATS=1 timeout 60 "my tools/transplant" run -- ./model > /dev/null 2> err; set -- $(traps); [ "${1:-9999}" -lt 300 ] && say path_with_space ok || say path_with_space "${1:-no} traps for 3000 instructions" ;;
     jit_counted | cache_without_model | cache_of_older_snapshot) [ $criu ] || { echo "skip  $n"; continue; }; t=$n; n=asleep; build; gcc -O2 -shared -fPIC -o libr.so "$S/libr.c" || exit 2; export TRANSPLANT_SOURCE=$other; rm -rf s1 s2; case $t in
