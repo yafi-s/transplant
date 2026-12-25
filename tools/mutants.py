@@ -8,12 +8,12 @@ M = [
  ("pack: validity byte only for non-zero upper halves (2f869dd)", X, "b[V as usize..][..32].fill(1); for n in 0..8 {", "for n in 0..32 { b[V as usize + n] = (z[n][32..] != [0; 32]) as u8 } for n in 0..8 {", 1),
  ("pack: LOW not written", X, "b[LOW as usize + n * 32..][..32].copy_from_slice(&z[n][..32]); b[SPILL", "b[SPILL", 1),
  ("unpack: validity ignored for zmm16-31", X, "if b[V as usize + n] == 0 { z[n][32..].fill(0) } } for n in 0..8 { k[n]", "} for n in 0..8 { k[n]", 1),
- ("side entry: bytes assumed valid are not set", X, "g.valid(valid, 1)?; for h in homes", "for h in homes", 1),
+ ("guard does not mark what it has settled", X, "self.valid(set, 1)?; // the slots", "// the slots", 1),
  ("side entry: assumed-valid registers not guarded", X, "g.guard(live | valid, Some(free))?", "g.guard(live, Some(free))?", 1),
  ("side entry: settled registers not guarded", X, "(i.ip(), live[j] | exact[j])", "(i.ip(), live[j])", 1),
- ("known-zero survives a place where code is entered", X, "if needs_avx512(ins[j].code()) { b = 0 }", "", 1),
- ("known-one survives a call", X, "{ (x1, x0) = (0, 0) }", "{ x0 = 0 }", 1),
- ("known-zero survives a call", X, "{ (x1, x0) = (0, 0) }", "{ x1 = 0 }", 1),
+ ("known-zero survives a place where code is entered", X, "if foreign(ins[j].code()) { (b, c) = (0, 0) }", "", 1),
+ ("known-one survives a call", X, "if is_call(*p) { (live_out[*p] | both, 0, 0) }", "if is_call(*p) { (k1[*p] | live_out[*p] | both, 0, 0) }", 1),
+ ("known-zero survives a call", X, "if is_call(*p) { (live_out[*p] | both, 0, 0) }", "if is_call(*p) { (live_out[*p] | both, k0[*p], m0[*p]) }", 1),
  ("an SSE write counts as settling the upper half", X, "fx[j].sse |= m; fx[j].rd |= m }", "fx[j].sse |= m }", 1, ("a &= exact[*p] | f.wr | f.clr;", "a &= exact[*p] | f.wr | f.clr | f.sse;"), ("& !(exact[j] | f.wr | f.clr) }", "& !(exact[j] | f.wr | f.clr | f.sse) }")),
  ("leaving right after a call: LOW taken anew", X, "let after = if is_call(j) { 0 } else {", "let after = if false { 0 } else {", 1),
  ("SSE write does not dirty LOW", X, "d |= dirty[*p] | f.wr | f.clr | f.sse }", "d |= dirty[*p] | f.wr | f.clr }", 1),
@@ -30,8 +30,12 @@ M = [
  ("LOW taken before scratch registers are restored", X, "FlowControl::Return => { g.restore_free()?; g.lows(maybe)?;", "FlowControl::Return => { g.lows(maybe)?; g.restore_free()?;", 1),
  ("LOW taken for every register written anywhere", X, "let maybe = dirty[j] & !k0[j];", "let maybe = fx.iter().fold(0, |a, f| a | f.wr | f.sse) & 0xffff & !k0[j];", 1),
  ("cleared upper half: slot not zeroed", X, "g.clear(f.clr & live_out[j])?;", "", 1),
- ("cleared upper half: byte not cleared", X, "g.valid(f.clr & !k0[j], 0)?;", "", 1),
- ("written upper half: byte not set", X, "g.valid(f.wr & !k1[j], 1)?;", "", 1),
+ ("cleared upper half: byte not cleared", X, "g.valid(f.clr & !m0[j] & note[j], 0)?;", "", 1),
+ ("written upper half: byte not set", X, "g.valid(f.wr & !k1[j] & note[j], 1)?;", "", 1),
+ ("byte not written although a memory access may fault first", X, "| FlowControl::UnconditionalBranch) || reach[j];", "| FlowControl::UnconditionalBranch) || reach[j] && false;", 1),
+ ("byte not written although the model looks at it", X, "let watches = |j: usize| slow.contains_key(&j) ||", "let watches = |j: usize|", 1),
+ ("LOW not taken right after a change", X, "g.clear(f.clr & live_out[j])?; g.lows(now)?;", "g.clear(f.clr & live_out[j])?; let _ = now;", 1),
+ ("LOW not taken right after the model changed a register", X, "g.mark(mark::LOAD)?; g.lows(now)?; if ins.get", "g.mark(mark::LOAD)?; if ins.get", 1),
  ("vzeroupper forgets the registers in use here", O, "for r in &free { out.push(Instruction::with2(Code::VEX_Vmovdqu_xmmm128_xmm", "for r in &free[..0] { out.push(Instruction::with2(Code::VEX_Vmovdqu_xmmm128_xmm", 1),
  ("original address kept on copied instructions", X, "let mut i = *i; i.set_ip(0); self.a.add_instruction(i)", "self.a.add_instruction(*i)", 1),
  ("guard compares its scratch register with itself", O, "if i.code() == Code::VEX_Vpcmpeqb_ymm_ymm_ymmm256 && i.op2_kind()", "if false && i.op2_kind()", 1),
@@ -46,10 +50,10 @@ M = [
  ("rewind: scratch registers not recovered", X, "for v in self.free.iter().chain(&self.vec) {", "for v in self.vec.iter() {", 1),
  ("rsp moved while a lowering stores to memory", X, "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }", "self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; Ok(()) } // ", 1, ("fn restore_flags(&mut self) -> E { self.a.lea(rsp, rsp - 128)?;", "fn restore_flags(&mut self) -> E {")),
  ("red zone overwritten when flags are saved", X, "self.log.1 = true; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128)", "self.log.1 = true; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))", 1),
- ("red zone overwritten by the guard", X, "Register::RAX))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;\n", "Register::RAX))?; self.a.lea(rsp, rsp)?; self.a.pushfq()?;\n", 1, ("self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))", "self.a.popfq()?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))")),
+ ("red zone overwritten by the guard", X, "Register::RAX))?; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?;\n", "Register::RAX))?; self.a.pushfq()?;\n", 1, ("self.a.popfq()?; self.a.lea(rsp, rsp + 128)?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))", "self.a.popfq()?; self.i(Instruction::with2(Code::Mov_r64_rm64, Register::RAX, gs(GPR)))")),
  ("half of the result written before the operand is loaded", X, "if !wide { return Ok(t) }", "if true { return Ok(t) }", 1),
  ("borrowed general registers not given back", X, "for (s, r) in std::mem::take(&mut self.gp).into_iter().enumerate() {", "for (s, r) in std::mem::take(&mut self.gp).into_iter().enumerate().skip(1) {", 1),
- ("borrowed vector registers not given back", O, "if !vec.is_empty() { for r in &vec { out.push(ld(", "if !vec.is_empty() { for r in &vec[1..] { out.push(ld(", 1),
+ ("borrowed vector registers not given back", O, "if !vec.is_empty() { for r in &vec { out.push(fill(*r)) } }", "if !vec.is_empty() { for r in &vec[1..] { out.push(fill(*r)) } }", 1),
  ("scratch registers not restored before a software instruction", X, "or_default() += 1; g.restore_free()?; if dispatch", "or_default() += 1; if dispatch", 1),
  ("registers in use not saved after a software instruction", X, "else { g.same(i)? } g.save_free()?; g.mark(mark::LOAD)?;", "else { g.same(i)? } g.mark(mark::LOAD)?;", 1),
  ("scratch registers not saved after a call", X, "g.same(i)?; g.save_free()?; let lv", "g.same(i)?; let lv", 1),
@@ -61,7 +65,7 @@ M = [
  ("model: masks not written back", S, "for n in 0..8 { w(K + 8 * n as i64, c.k[n]) }", "", 1),
  ("model: flags not written back", S, " w(S_FLAGS, c.rflags);", "", 1),
  ("model: validity ignored for zmm0-15", S, "if b[V as usize + n] != 0 { c.z[n][32..].copy_from_slice(&b[UP as usize + 32 * n..][..32]) } else { c.z[n][32..].fill(0) }", "c.z[n][32..].copy_from_slice(&b[UP as usize + 32 * n..][..32]);", 1),
- ("model: rax not taken from its slot", S, '"mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]",', '"mov gs:[{REC}], rax",', 1),
+ ("model: rax not taken from its slot", S, '"transplant_soft_entry:",\n    "mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]",', '"transplant_soft_entry:",\n    "mov gs:[{REC}], rax", "mov rax, gs:[{RAX}]; mov rax, gs:[{REC}]",', 1),
  # the second pass, opt.rs
  ("home not stored when leaving", O, "for h in homes.iter().filter(|h| h.written) { out.push(st(h.slot, h.reg as usize)) }", "for h in homes.iter().filter(|h| h.written).skip(1) { out.push(st(h.slot, h.reg as usize)) }", 1),
  ("home not loaded when entering", O, "{ for h in &homes { out.push(ld(h.reg as usize, h.slot)) }", "{ for h in homes.iter().skip(1) { out.push(ld(h.reg as usize, h.slot)) }", 1),
@@ -77,13 +81,13 @@ M = [
  ("destination written between result and copy", O, "if u.w >> d & 1 != 0 || (u.r >> d & 1 != 0 && !begins) {", "if u.r >> d & 1 != 0 && !begins {", 1),
  ("result still wanted after the copy", O, "if wanted(f, &ops[k + 1..], v) { k += 1; continue }\n", "\n", 1),
  ("scratch registers share a number while both are needed", O, "if over == Some(*v) || !wanted(f, &ops[l + 1..], *v) {", "if over == Some(*v) || !wanted(f, &ops[(l + 2).min(ops.len())..], *v) {", 1),
- ("gather: destination and index share a number", O, "if spread { after.push(*k) } else { idle[*k] = true }", "idle[*k] = true", 1),
+ ("gather: destination and index share a number", O, "if spread { after.push(*k) } else { idle[*k] = true }", "if false { after.push(*k) } else { idle[*k] = true }", 1),
  ("fewer registers saved than used", O, "let mut free: Vec<usize> = temps[..most].to_vec();", "let mut free: Vec<usize> = temps[..most.saturating_sub(1)].to_vec();", 1),
  ("registers with homes not saved", O, "free.extend(homes.iter().map(|h| h.reg as usize));", "free.extend(homes.iter().skip(1).map(|h| h.reg as usize));", 1),
- ("borrowed register saved in the wrong place", O, "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * *r as i64, *r)) } }", "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * (*r as i64 ^ 1), *r)) } }", 1),
+ ("borrowed register saved in the wrong place", O, "if k == 1 && !vec.is_empty() { for r in &vec { out.push(spill(*r)) } }", "if k == 1 && !vec.is_empty() { for r in &vec { out.push(st(SPILL + 32 * (*r as i64 ^ 1), *r as usize)) } }", 1),
  ("borrowed registers not noted for the rewind", O, "segments.push(Segment { first: out.len(), ins, clean: false, vec: v8.clone() })", "segments.push(Segment { first: out.len(), ins, clean: false, vec: vec![] })", 1),
  ("lowering that goes outside does not return borrowed registers", O, "for r in free.iter().chain(if m == mark::OUT { &vec[..] } else { &[] })", "for r in free.iter()", 1),
- ("outside begins before the registers are restored", O, "out.push(ld(*r, SPILL + 32 * *r as i64)) } turn(&out, &mut segments, true); clean = true }", "out.push(ld(*r, SPILL + 32 * *r as i64)) } let n = out.len() - 1; turn(&out, &mut segments, true); if let Some(s) = segments.last_mut().filter(|_| real) { s.first = n } clean = true }", 1),
+ ("outside begins before the registers are restored", O, "out.push(fill(*r)) } turn(&out, &mut segments, true); clean = true }", "out.push(fill(*r)) } let n = out.len() - 1; turn(&out, &mut segments, true); if let Some(s) = segments.last_mut().filter(|_| real) { s.first = n } clean = true }", 1),
  ("outside noted as inside", O, "turn(&out, &mut segments, true); clean = true }", "clean = true }", 1),
  ("inside noted as outside", O, "if clean { turn(&out, &mut segments, false); clean = false }", "if false { turn(&out, &mut segments, false); clean = false }", 1),
  ("rewind: homes not taken from the registers", X, "for h in self.homes.iter() { let v: [u8; 32]", "for h in self.homes.iter().skip(1) { let v: [u8; 32]", 1),
@@ -92,8 +96,29 @@ M = [
  ("vzeroupper: homes not stored before", O, "if matches!(m, mark::LEAVE | mark::OUT | mark::CLEARING) { for h", "if matches!(m, mark::LEAVE | mark::OUT) { for h", 1),
  ("vzeroupper: homes not loaded after", O, "if matches!(m, mark::LOAD | mark::BACK | mark::CLEARED) { for h", "if matches!(m, mark::LOAD | mark::BACK) { for h", 1),
  ("constants taken for memory that never faults, and everything else too", O, "if i.segment_prefix() == Register::GS { return false } !(", "return false; #[allow(unreachable_code)] !(", 1),
+ # exception flags
+ ("masked arithmetic computes on masked-off elements", X, "let calm = masked && raises(m);", "let calm = false;", 1),
+ ("masked division divides by zero in masked-off elements", X, "let one = matches!(m, Vdivps | Vdivpd).then_some(es);", "let one: Option<usize> = None;", 1),
+ ("masked comparison looks at masked-off elements", X, "self.calm(t[0], t[4], a, None)?; self.calm(t[1], t[4], b, None)?; (t[0], t[1])", "(a, b)", 1),
+ ("{sae} leaves flags behind", X, "if r && quiet { self.i(Instruction::with1(Code::VEX_Vldmxcsr_m32, gs(BUF + 168)))? }", "", 1),
+ ("rewind: flags of the abandoned attempt stay", X, "if self.mx { c.mxcsr", "if false { c.mxcsr", 1),
+ ("widening: first half computed before the second is loaded", X, "if i.op1_kind() == OpKind::Memory && halves == 2 && raises(m) {", "if false {", 1),
+ ("model: flags raised in the program are lost", S, "b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());", "", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),
 ]
+# These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
+HARMLESS = {
+ "destination read between result and copy": "no lowering reads the destination there, except fma, which reads it before it writes",
+ "destination written between result and copy": "no lowering writes the destination twice",
+ "partial write of a slot does not reach its home": "slots are only written whole between LOAD and LEAVE",
+ "registers in use not saved after a software instruction": "their own values are still in the area from before it",
+ "inside noted as outside": "nothing behind LOAD in the same piece accesses the program's memory",
+ "copy removed although the copy is written in place": "the next test in the same loop refuses that too",
+ "home written while a lowering is outside": "between OUT and BACK no slot is touched",
+ "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
+ "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
+ "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
+}
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)
     env = dict(os.environ, CARGO_TARGET_DIR=work + "/target", PATH=os.path.expanduser("~/.cargo/bin:") + os.environ["PATH"], SEQ_FIRST="1", SEQ_STOP="0"); exe = work + "/target/x86_64-unknown-linux-musl/release/seqtest"; alive = 0; k, n = map(int, (sys.argv[5] if len(sys.argv) > 5 else "0/1").split("/"))
@@ -109,6 +134,7 @@ def main():
             t0 = time.time(); r = subprocess.run(["nice", "-n", "15", exe, "77", most], cwd=src, env=env, capture_output=True, text=True); m = re.search(r"caught after (\d+) programs: (.*)", r.stdout)
             if m: print(f"{int(m[1]):7}  {name}  [{m[2][:110]}]", flush=True)
             elif r.returncode: print(f"  crash  {name}  [exit {r.returncode}: {(r.stderr or r.stdout)[-120:].strip()}]", flush=True)
+            elif name in HARMLESS: print(f"  equal  {name}  [{HARMLESS[name]}]", flush=True)
             else: alive += 1; print(f"SURVIVED {name} after {most} programs", flush=True)
     print(f"{alive} survived")
 main()
