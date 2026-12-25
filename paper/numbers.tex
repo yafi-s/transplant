@@ -6,12 +6,14 @@
 \newcommand{\ModelForms}{1{,}532}          % hwtest, noon 2026-12-24, six server CPU models
 \newcommand{\FlagForms}{358}               % hwtest on dev/lower before the first fix, commit 1acb106
 \newcommand{\Lowered}{\pending{1{,}192}}   % HWTEST_JIT, seed 7, commit fd0ec33
-\newcommand{\SeqPrograms}{\pending{1{,}055{,}274}} % seqtest run 51767142646
-\newcommand{\WalkPlaces}{\pending{6.3 million}} % same run: 6,277,726
+\newcommand{\SeqPrograms}{\pending{1{,}054{,}934}} % seqtest run 51788724305, commit bcd32bc
+\newcommand{\WalkPlaces}{\pending{6.2 million}} % same run: 6,244,474
 \newcommand{\WalkVague}{\pending{4\,\%}}  % run 51768256547: 273,755 of 6,285,179
-\newcommand{\Mutants}{\pending{122}}       % tools/mutants.py
-\newcommand{\ArriveTests}{\pending{38}}    % tests/arrive.sh, vendor.sh and frozen.sh
-\newcommand{\ArriveFailed}{\pending{36}}   % seen to fail in runs 51786821491 and 51786824517
+\newcommand{\Mutants}{157}                 % tests/MUTANTS.md, run 51786817953
+\newcommand{\MutantsCaught}{141}           % same: 139 by random programs, 2 only by a recorded one
+\newcommand{\MutantsNone}{16}              % same: no visible effect, each with a reason
+\newcommand{\ArriveTests}{60}             % tests/arrive.sh, vendor.sh and frozen.sh
+\newcommand{\ArriveFailed}{56}            % seen to fail in runs 51786821491, 51786824517, 51789549508, 51790726032
 \newcommand{\Kernels}{16}                  % bench/kernels.c
 \newcommand{\KernelMean}{\pending{1.02}}   % bench/run.sh, workflow bench
 \newcommand{\KernelMin}{\pending{0.5}}     % same

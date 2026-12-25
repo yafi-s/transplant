@@ -197,7 +197,8 @@ state from our records as for a signal and compares all general registers, all \
 In a part of these programs every such state is put back and the program goes on from there, which also checks the upper halves; they still ended right. At \WalkVague{} of the
 places the state is not known, and a signal is held back until the next one.
 
-\paragraph{Does the test notice?} We inject \Mutants{} deliberate bugs into the translator, one at a time. \pending{Results.}
+\paragraph{Does the test notice?} We put \Mutants{} deliberate bugs into the translator, one at a time. The tests caught \MutantsCaught{}. The other \MutantsNone{} change nothing that a program could
+see, for reasons we checked one by one.
 
 \paragraph{The supervisor} is what \ins{seqtest} does not run. It is tested by \ArriveTests{} small programs that do one unkind thing each: throw exceptions, replace libraries, fork in handlers,
 die during a translation, use hundreds of threads. \ArriveFailed{} of them were seen to fail on a version before their fix; the others are kept although we could not make them fail.
