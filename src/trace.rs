@@ -168,14 +168,14 @@ impl Tracer {
             pt(libc::PTRACE_CONT, tid, 0, 0)?; let mut st = 0; if unsafe { libc::waitpid(tid, &mut st, libc::__WALL) } != tid || !libc::WIFSTOPPED(st) { return Err(Error::from_raw_os_error(libc::ESRCH)) } if st >> 16 != 0 { continue } let sig = libc::WSTOPSIG(st);
             pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; if sig == libc::SIGTRAP && r.rip == stop + 1 { r.rip = u64::from_le_bytes(back); r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; break }
             // A bad address: go back to before the instruction. It will fault again, by itself, once the signal has been dealt with.
-            if matches!(sig, libc::SIGSEGV | libc::SIGBUS) && self.in_blob(pid, r.rip) { let (i, c, _) = self.unmade(tid)?; let mut c = c; c.rip = i.ip(); self.store(tid, &mut r, &c)?; break } late.push(sig);
+            if matches!(sig, libc::SIGSEGV | libc::SIGBUS) && self.in_blob(pid, r.rip) { m.write(a + area::S_RET as u64, &back).map_err(dead)?; let (i, c, _) = self.unmade(tid)?; let mut c = c; c.rip = i.ip(); self.store(tid, &mut r, &c)?; break } late.push(sig);
         }
         for s in late { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, s) }; } Ok(())
     }
     /// The instruction the model is working on in this thread, the state before it, and where it was to return to.
     fn unmade(&mut self, tid: i32) -> Result<(iced_x86::Instruction, Cpu, u64)> {
         let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(self.th[&tid].pid); let mut b = vec![0u8; area::STATE]; m.read(self.th[&tid].area.unwrap(), &mut b).map_err(dead)?; let (_, mut c) = self.load(tid)?; soft::saved(&b, &mut c); let q = |o: i64| u64::from_le_bytes(b[o as usize..][..8].try_into().unwrap());
-        let mut rec = vec![0u8; std::mem::size_of::<soft::Record>()]; m.read(q(area::S_REC), &mut rec).map_err(dead)?; Ok((soft::Record::from(&rec).ins, c, q(area::S_RET)))
+        let mut rec = vec![0u8; std::mem::size_of::<soft::Record>()]; m.read(q(area::S_REC), &mut rec).map_err(dead)?; let back = q(area::S_RET); let i = soft::Record::from(&rec).ins; if let Some(k) = self.spaces[&self.th[&tid].pid].back.range(..=back).next_back() { k.1.settle(&mut c, &b) } Ok((i, c, back))
     }
     /// Does the process have a handler for this signal?
     fn handled(&self, tid: i32, sig: i32) -> bool { std::fs::read_to_string(format!("/proc/{tid}/status")).ok().and_then(|s| s.lines().find_map(|l| u64::from_str_radix(l.strip_prefix("SigCgt:")?.trim(), 16).ok())).is_some_and(|m| m >> (sig - 1) & 1 != 0) }
@@ -209,7 +209,7 @@ impl Tracer {
         }
         if !self.in_code(pid, r.rip) { return Ok(sig) }
         let Some(b) = self.spaces[&pid].back.range(..=r.rip).next_back().map(|x| x.1.clone()).filter(|b| r.rip < b.end) else { return Ok(sig) }; let a = self.th[&tid].area.unwrap(); let (mut r, mut c) = self.load(tid)?; let mut m = Remote(pid); let dead = |_| Error::from_raw_os_error(libc::ESRCH);
-        for v in b.free.iter().chain(&b.vec) { let mut x = [0u8; 32]; m.read(a + area::SPILL as u64 + 32 * *v as u64, &mut x).map_err(dead)?; c.z[*v as usize][..32].copy_from_slice(&x) } for (n, g) in b.gpr.iter().enumerate() { let mut x = [0u8; 8]; m.read(a + area::GPR as u64 + 8 + 8 * n as u64, &mut x).map_err(dead)?; c.gpr[*g as usize] = u64::from_le_bytes(x) }
+        let mut st = [0u8; area::USED]; m.read(a, &mut st).map_err(dead)?; b.recover(&mut c, &st);
         let mut code = [0u8; 15]; let mut n = 15; while n > 0 && m.read(b.ip, &mut code[..n]).is_err() { n -= 1 } let i = Decoder::with_ip(64, &code[..n], b.ip, DecoderOptions::NONE).decode(); self.stats.rewound += 1;
         if needs_avx512(i.code()) { if let Ok(true) = interp::step(&mut c, &i, &mut m) { c.rip = b.next; self.store(tid, &mut r, &c)?; return Ok(0) } }
         c.rip = b.ip; self.store(tid, &mut r, &c)?; Ok(sig)
@@ -225,6 +225,7 @@ impl Tracer {
     /// The thread hit an instruction this CPU lacks. Returns the signal to deliver, if any.
     fn illegal(&mut self, tid: i32) -> Result<i32> {
         let (mut r, mut c) = self.load(tid)?; let pid = self.th[&tid].pid; let inside = self.in_code(pid, c.rip); if !inside { self.sync(tid, &mut c); }
+        else if let Some(b) = self.spaces[&pid].back.range(..=c.rip).next_back().map(|x| x.1.clone()).filter(|b| c.rip < b.end) { let mut st = [0u8; area::USED]; Remote(pid).read(self.th[&tid].area.unwrap(), &mut st).map_err(|_| Error::from_raw_os_error(libc::ESRCH))?; b.recover(&mut c, &st) }
         if !inside { if let Some(a) = self.enter(tid, c.rip)? { self.stats.traps += 1; if self.verbose { *self.stats.by_form.entry(format!("enter at {:#x}", c.rip)).or_default() += 1 } if self.th[&tid].area.is_none() { let n = self.new_area(tid)?; self.th.get_mut(&tid).unwrap().area = Some(n) } r.gs_base = self.th[&tid].area.unwrap(); c.rip = a; self.store(tid, &mut r, &c)?; return Ok(0) } } let mut mem = Remote(pid); let mut n = 0; self.stats.traps += 1; let mut sig = libc::SIGILL;
         while n < 4096 {
             let mut b = [0u8; 15]; let mut len = 15; while len > 0 && mem.read(c.rip, &mut b[..len]).is_err() { len -= 1 }

@@ -1,3 +1,22 @@
 # Programs that once failed, one per line, as printed by seqtest. Run with: seqtest regress
 # SSE write in translated code refreshed LOW and hid that untranslated code had cleared the upper half
 init=57d221128e68 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c4627d2094d6aafdffff f=11,0,0,0:f3450f5accc3
+# leaving took LOW anew for a register that was only written on a path not taken
+init=a20c793ddb6c start=20000000 side=1 f=00,0,0,0:c4e2d945dae8f62f0000c5f917a17f000000 f=10,0,0,0:c3 f=10,0,0,0:c3 f=10,0,0,0:0f56d9c5fae6cb62f1640859c9c3
+# a lea of a place in the same function gave the translated address, and a jump there skipped the entry code
+init=ed62ab51a642 start=20000000 side=0 f=00,0,0,0:e8fb0f0000c3 f=11,0,0,0:488d0500000000c3
+# vzeroupper did not clear bits 128..255 of the registers used as scratch
+init=eb7ac215e62b start=20001000 side=0 f=00,0,0,0:c3 f=10,0,0,0:62614540f1d3c5f87762925d8b9fe0c3
+# entered after a VEX write of the same register: the validity byte was taken to be 0 already
+init=c584f73241b4 start=20001006 side=0 f=00,0,0,0:c3 f=11,0,0,0:62926528b7dc62b1552f63df62e13ddbef8c8643feffffc3
+# LOW of a scratch register was recorded before the register got its own value back
+init=69144b6ecd39 start=20001003 side=0 f=00,0,0,0:c3 f=11,0,0,0:c5f87762914dc9f8e1c3
+# guard compared the register it uses as scratch with itself, so a cleared upper half of that register was missed
+init=5b9ced150fc9 start=20000000 side=1 f=00,0,0,0:e8fb0f0000c3 f=10,0,0,0:6232ad5db8941679020000488d0502000000ffe0c3
+# code only reached from outside the listed instructions did not settle its registers
+init=3f0410da6f4b start=20000000 side=0 f=00,0,0,0:e8fb2f0000c3 f=10,0,0,0:c3 f=10,0,0,0:c3 f=10,1,2,0:4c8d4e0166410f383ab17f0000004c8da664ecffff62c1bd1e6d942430120000660f381dfe5562f2fe4829c74158c3
+# the second half of the operand faulted after the first half of the result was written; the instruction was then executed twice
+init=45836186a3b6 start=20000000 side=0 f=00,0,0,0:e8fb0f0000 f=11,0,0,0:62f28d489eb6d8070000
+# after a rewind the jump that leaves the function was skipped
+init=4201d7a0484d start=20001000 side=0 f=00,0,0,0:c3 f=10,1,1,0:62b2ad1d3784ce21fcffff66450f69d0c4c37915f80dc3
+init=85f513e9af1c start=20001000 side=0 f=00,0,0,0:c3 f=10,0,0,0:62122d502ccdc3
