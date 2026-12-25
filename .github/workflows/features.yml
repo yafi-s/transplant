@@ -1,0 +1,16 @@
+name: features
+# How far beyond AVX-512 does the problem go? See eval/scan/features.sh.
+on: { push: { paths: ['eval/scan/features.sh', '.github/workflows/features.yml'] } }
+permissions: { contents: read, actions: read }
+env: { GH_TOKEN: '${{ github.token }}' }
+jobs:
+  f:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { i: [1, 2, 3, 4, 5, 6] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download 51745540040 -n prefix && bash eval/scan/features.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'features-${{ matrix.i }}', path: res, retention-days: 90 }

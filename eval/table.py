@@ -31,7 +31,7 @@ print("| Constructed programs | " + " | ".join(ident([r for r in T if r["method"
 print("\nBrackets: 95 % Wilson interval, treating snapshots as independent although several come from one run.\n\n## transplant in detail\n")
 print("Speed: lines per second of a woken program, in the last third of the time watched, divided by the same of the same program started from scratch on the same machine in the same job. Wakes and fresh starts alternate; each pair gives one ratio. Median, and lowest to highest.\n")
 print("| Program | Lines checked (fewest, median) | Speed against a fresh start | Pairs | Woken, lines/s | Fresh, lines/s | Traps | Instructions in software | Ambiguous (runs) | Rewound | Fresh start prints the same as the original |"); print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
-g3 = lambda v: f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
+gm = []; g3 = lambda v: f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"; span = lambda v: f"**{g3(med(v))}** ({g3(min(v))} to {g3(max(v))})" if v else "-"
 for p in ALL:
     n = p["name"]; w = [r for r in T if r["method"] == "transplant" and r["prog"] == n and r["result"] != "restore_failed"]
     if not w: continue
@@ -39,8 +39,18 @@ for p in ALL:
     for r in w:
         a = r.get("late_rate"); b = pr.get((r["res"], r["artifact"], r["snap"]))
         if r["result"] == "identical" and a is not None and b: v.append((a / b, a, b))
+    if v and n in real: gm.append((med([x[0] for x in v]), n))
     st = [r["stats"] for r in w if r.get("stats")]; q = lambda k: f"{med([s[k] for s in st]):.0f}" if st else "-"; gl = [r.get("good_lines", 0) for r in w]
     print(f"| {n} | {min(gl)}, {med(gl):.0f} | {span([x[0] for x in v])} | {len(v)} | {span([x[1] for x in v])} | {span([x[2] for x in v])} | {q('traps')} | {q('executed')} | {sum(s['ambiguous'] > 0 for s in st)}/{len(st)} | {q('rewound')} | " + ("-" if not f else "crashed" if not all(r["alive"] for r in f) else "yes" if all(r["same_as_truth"] for r in f) else "no, from line " + str(min(r["first_bad"]["line"] for r in f if r["first_bad"]))) + " |")
+if gm:
+    where = " and ".join(sorted({r["host"] for r in T})); left = [p["name"] for p in ALL if not p["constructed"] and p["name"] not in {n for _, n in gm} and any(r["prog"] == p["name"] for r in T)]
+    print(f"\nGeometric mean of the medians of {len(gm)} real programs: **{math.exp(sum(math.log(x) for x, _ in gm) / len(gm)):.2f}**, on {where}. " + (f"Without a speed, because no wake passed: {', '.join(left)}." if left else ""))
+kd = [r for r in T if r["method"] == "transplant+cached"]
+if kd:
+    print("\n### Second wakes\n\nThe same snapshot again, with the translations of the first wake beside it.\n\n| Program | Wakes | Outcome | Lines checked (fewest) | Traps, first wake | Traps, second wake | Speed, second divided by first |\n|---|---:|---|---:|---:|---:|---:|"); one = {(r["res"], r["artifact"], r["prog"], r["snap"]): r for r in T if r["method"] == "transplant"}
+    for p in ALL:
+        w = [r for r in kd if r["prog"] == p["name"]]; f1 = [one.get((r["res"], r["artifact"], r["prog"], r["snap"])) for r in w]; tr = lambda l: span([r["stats"]["traps"] for r in l if r and r.get("stats")])
+        if w: print(f"| {p['name']} | {len(w)} | {cell(w)} | {min(r.get('good_lines', 0) for r in w)} | {tr(f1)} | {tr(w)} | {span([r['late_rate'] / o['late_rate'] for r, o in zip(w, f1) if o and r['result'] == o['result'] == 'identical' and o.get('late_rate')])} |")
 fs = {(f["res"], f.get("artifact"), f["prog"], f.get("pair")): f["start_up"] for f in fresh if f.get("start_up") and f["alive"]}; wc = {(r["res"], r["artifact"], r["prog"], r["snap"]): r["start_up"] for r in T if r["method"] == "transplant+cached" and r["result"] == "identical"}
 cs = [(r["prog"], r["start_up"], fs[k], wc.get(k)) for r in T if (k := (r["res"], r["artifact"], r["prog"], r["snap"])) in fs and r["method"] == "transplant" and r["result"] == "identical" and r.get("start_up")]
 if cs:
