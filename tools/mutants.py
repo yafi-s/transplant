@@ -96,6 +96,14 @@ M = [
  ("vzeroupper: homes not stored before", O, "if matches!(m, mark::LEAVE | mark::OUT | mark::CLEARING) { for h", "if matches!(m, mark::LEAVE | mark::OUT) { for h", 1),
  ("vzeroupper: homes not loaded after", O, "if matches!(m, mark::LOAD | mark::BACK | mark::CLEARED) { for h", "if matches!(m, mark::LOAD | mark::BACK) { for h", 1),
  ("constants taken for memory that never faults, and everything else too", O, "if i.segment_prefix() == Register::GS { return false } !(", "return false; #[allow(unreachable_code)] !(", 1),
+ # exception flags
+ ("masked arithmetic computes on masked-off elements", X, "let calm = masked && raises(m);", "let calm = false;", 1),
+ ("masked division divides by zero in masked-off elements", X, "let one = matches!(m, Vdivps | Vdivpd).then_some(es);", "let one: Option<usize> = None;", 1),
+ ("masked comparison looks at masked-off elements", X, "self.calm(t[0], t[4], a, None)?; self.calm(t[1], t[4], b, None)?; (t[0], t[1])", "(a, b)", 1),
+ ("{sae} leaves flags behind", X, "if r && quiet { self.i(Instruction::with1(Code::VEX_Vldmxcsr_m32, gs(BUF + 168)))? }", "", 1),
+ ("rewind: flags of the abandoned attempt stay", X, "if self.mx { c.mxcsr", "if false { c.mxcsr", 1),
+ ("widening: first half computed before the second is loaded", X, "if i.op1_kind() == OpKind::Memory && halves == 2 && raises(m) {", "if false {", 1),
+ ("model: flags raised in the program are lost", S, "b[S_MXCSR as usize..][..4].copy_from_slice(&c.mxcsr.to_le_bytes());", "", 1),
  ("model: MXCSR not restored", S, '"vldmxcsr dword ptr gs:[{MX}]; mov rax', '"mov rax', 1),
 ]
 # These change the text but nothing a program can observe. A survivor that is not listed here means that the test has a hole.
@@ -109,7 +117,7 @@ HARMLESS = {
  "home written while a lowering is outside": "between OUT and BACK no slot is touched",
  "outside begins before the registers are restored": "one instruction early: a load from the area, which cannot fault. It would matter if the supervisor recovered a thread stopped at an arbitrary place",
  "slow path of a lowering forgets the general registers it borrowed": "the saved values are still in the area",
- "model: MXCSR not restored": "differs in the sticky exception flags only, which are not modelled",
+ "gather: destination and index share a number": "a gather also reads its destination, so that has its number before the index is given up",
 }
 def main():
     repo, work = sys.argv[1], sys.argv[2]; part = sys.argv[3] if len(sys.argv) > 3 else ""; most = sys.argv[4] if len(sys.argv) > 4 else "40000"; src = work + "/src-copy"; os.makedirs(work, exist_ok=True)

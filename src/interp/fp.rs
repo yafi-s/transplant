@@ -102,7 +102,8 @@ impl F {
         let lz = q.leading_zeros(); (self.pack(neg, 63 - lz as i64 - m, q << lz, mx).0, f)
     }
     fn scalef(self, a: u64, b: u64, mx: u32) -> V {
-        let f = self.look2(a, b, mx); let (a, b, q) = (self.daz(a, mx), self.daz(b, mx), self.quiet()); let s = a & self.sign();
+        // a denormal `b` goes unnoticed on real CPUs
+        let f = self.look2(a, if self.nan(b) { b } else { 0 }, mx); let (a, b, q) = (self.daz(a, mx), self.daz(b, mx), self.quiet()); let s = a & self.sign();
         if self.nan(a) { return (if self.nan(b) || self.snan(a) || !self.is_inf(b) { a | q } else if self.neg(b) { 0 } else { self.inf() }, f) }
         if self.nan(b) { return (b | q, f) }
         if self.is_inf(b) { return match (self.neg(b), self.is_inf(a), self.zero(a)) { (true, true, _) | (false, _, true) => (self.indef(), IE), (true, ..) => (s, f), _ => (s | self.inf(), f) } }
@@ -298,8 +299,9 @@ pub fn step(x: &mut Ctx) -> R {
         Vrndscaleps | Vrndscalepd | Vrndscaless | Vrndscalesd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.rndscale(get(&v, es, j), imm, mx)); put(x, &r, es, scalar, 1) }
         Vreduceps | Vreducepd | Vreducess | Vreducesd => {
             let v = quiet(x.src(last, len, es, x.mask)?, es, n, x.mask, 0); let mx2 = mx & !0x6000 | imm_rc(imm, mx) << 13; let whole = gen(n, es, |j| f.rndscale(get(&v, es, j), imm, mx).0);
-            let r = if es == 4 { host!(mx2, "vsubps {d}, {p}, {q}", v, v, whole, 32, 32) } else { host!(mx2, "vsubpd {d}, {p}, {q}", v, v, whole, 32, 32) }.0;
-            let r = each(x, n, es, |j| { let e = get(&v, es, j); (if f.is_inf(e) { 0 } else { get(&r, es, j) }, f.rndscale(e, imm, mx).1) }); put(x, &r, es, scalar, 1)
+            // Being inexact counts for the subtraction, not for the rounding before it.
+            let (r, raised) = if es == 4 { host!(mx2, "vsubps {d}, {p}, {q}", v, v, whole, 32, 32) } else { host!(mx2, "vsubpd {d}, {p}, {q}", v, v, whole, 32, 32) }; if imm & 8 == 0 { x.flags |= raised & PE }
+            let r = each(x, n, es, |j| { let e = get(&v, es, j); (if f.is_inf(e) { 0 } else { get(&r, es, j) }, when(f.snan(e), IE)) }); put(x, &r, es, scalar, 1)
         }
         Vgetexpps | Vgetexppd | Vgetexpss | Vgetexpsd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.getexp(get(&v, es, j), mx)); put(x, &r, es, scalar, 1) }
         Vgetmantps | Vgetmantpd | Vgetmantss | Vgetmantsd => { let v = x.src(last, len, es, x.mask)?; let r = each(x, n, es, |j| f.getmant(get(&v, es, j), imm, mx)); put(x, &r, es, scalar, 1) }
