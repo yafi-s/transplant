@@ -179,7 +179,8 @@ struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the fun
     drop: Vec<(usize, usize)>, /// the current lowering may hand over to the model
     asked: bool, /// no byte of its second operand is above 128
     small: bool, /// second half of the memory operand, loaded before anything is written
-    early: Option<Register> }
+    early: Option<Register>, /// nothing looks at the flags this instruction leaves behind, see `flags_dead`
+    dead: bool }
 
 pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false, &Room::new(ins)) }
 /// `loose`: the code was generated at run time, and its generator may still change constants in it. `room`: where jumps may stand.
@@ -313,14 +314,14 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     if ins.iter().any(|i| i.segment_prefix() == Register::GS) { return Err(opt::refuse("the function uses gs itself")) }
     // Keeping registers for the whole function means saving them around every call. Where AVX-512 is rare, each instruction borrows its own.
     let own = (0..n).filter(|j| foreign(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
-    let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), loose, recs: vec![], drop: vec![], asked: false, small: false, early: None };
+    let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), loose, recs: vec![], drop: vec![], asked: false, small: false, early: None, dead: false };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
     let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, room); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { worth, copies: vec![], sites: vec![], stale: vec![], second: None, free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     let mut same = g.a.create_label(); let mut sites: Vec<(CodeLabel, u64)> = vec![]; g.a.set_label(&mut start)?; g.a.zero_bytes()?; if loose { sites.push((g.unchanged(same)?, entry)) } if let Some(q) = quick { g.unless_zero(q.other.entry)? } g.save_free()?; if quick.is_some() { g.settle_zero(live[ei] | both)? } else { g.guard(live[ei] | both, None)? } g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }
     for (j, i) in ins.iter().enumerate() {
-        starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); g.asked = false; g.small = quick.is_some() && small[j]; let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = if is_call(j) { 0 } else { (dirty[j] | f.wr | f.sse) & !f.clr & !(k0[j] & !f.wr) & !soon & 0xffff }; let now = (f.wr | f.clr | f.sse) & soon; // changed here, with upper halves that may be non-zero
+        starts.push((g.a.instructions().len(), j)); g.a.set_label(&mut lab[j])?; g.a.zero_bytes()?; marks.push((i.ip(), lab[j])); borrowed.push(Default::default()); g.log = Default::default(); g.asked = false; g.small = quick.is_some() && small[j]; g.dead = foreign(i.code()) && flags_dead(ins, j); let f = fx[j]; let maybe = dirty[j] & !k0[j]; let after = if is_call(j) { 0 } else { (dirty[j] | f.wr | f.sse) & !f.clr & !(k0[j] & !f.wr) & !soon & 0xffff }; let now = (f.wr | f.clr | f.sse) & soon; // changed here, with upper halves that may be non-zero
         match i.flow_control() {
             FlowControl::Next | FlowControl::Interrupt | FlowControl::XbeginXabortXend | FlowControl::Exception => {
                 if !foreign(i.code()) { let z = i.mnemonic() == Mnemonic::Vzeroupper; if z { g.mark(mark::CLEARING)? } g.same(i)?; if z { g.mark(mark::CLEARED)? } } else {
@@ -355,6 +356,18 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
         for i in iced_x86::Decoder::with_ip(64, &r.code_buffer, at, 0) { if place(data.min(o.code.len() - 1)) <= i.ip() && o.code.len() > data { break } while seg < o.segments.len() && place(o.segments[seg].first) <= i.ip() { if o.segments[seg].ins >= j { j = o.segments[seg].ins; t.clear(); f.format(&ins[j], &mut t); eprintln!("{:x}  {t}{}", ins[j].ip(), if o.segments[seg].clean { "   (outside)" } else { "" }); } seg += 1 } t.clear(); f.format(&i, &mut t); eprintln!("        {:x}  {t}", i.ip()) } }
     out.code = r.code_buffer; Ok((Some(out), met))
 }
+/// Is every status flag written again, after instruction `j`, before anything could see the old value? Only straight on, and nothing on the
+/// way may fault: at a fault the program's handler sees the flags. A signal that arrives in between sees flags nothing was going to use.
+fn flags_dead(ins: &[Instruction], j: usize) -> bool {
+    use iced_x86::RflagsBits as F; use Mnemonic::*; let all = F::OF | F::SF | F::ZF | F::AF | F::CF | F::PF; let mut at = ins[j].next_ip();
+    for i in &ins[j + 1..] {
+        if i.ip() != at || i.rflags_read() & all != 0 || i.flow_control() != FlowControl::Next || i.mnemonic() != Lea && touches_memory(i) || matches!(i.mnemonic(), Div | Idiv) { return false }
+        // these leave none of the flags as they were
+        if matches!(i.mnemonic(), Add | Sub | Cmp | Neg | And | Or | Xor | Test | Popcnt | Kortestb | Kortestw | Kortestd | Kortestq | Ktestb | Ktestw | Ktestd | Ktestq | Vcomiss | Vcomisd | Vucomiss | Vucomisd | Vptest) { return true }
+        at = i.next_ip();
+    }
+    false
+}
 /// For each `vpdpbusd`: is it certain that no byte of its unsigned operand is above 128? Quantized models feed it absolute values. Only paths
 /// inside the function count, so this holds in a version that has no other ways in.
 fn bounded(ins: &[Instruction], fx: &[Fx], pred: &[Vec<usize>], ei: usize, is_call: &impl Fn(usize) -> bool) -> Vec<bool> {
@@ -384,7 +397,7 @@ fn show() -> bool { static S: OnceLock<bool> = OnceLock::new(); *S.get_or_init(|
 
 /// Code that enters a translated function in the middle, coming from untranslated code.
 pub fn side_entry(free: &[usize], homes: &[Home], live: u32, valid: u32, target: u64, at: u64, pool: &mut Pool) -> Result<Vec<u8>, IcedError> {
-    let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: vec![], taken: 0, gp: vec![], log: (vec![], false, false), soft: false, loose: false, recs: vec![], drop: vec![], asked: false, small: false, early: None };
+    let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: vec![], taken: 0, gp: vec![], log: (vec![], false, false), soft: false, loose: false, recs: vec![], drop: vec![], asked: false, small: false, early: None, dead: false };
     for r in free { g.st(gs(SPILL + 32 * *r as i64), y(*r))? } g.guard(live | valid, Some(free))?; for h in homes { g.ld(y(h.reg as usize), gs(h.slot))? } g.a.jmp(target)?; g.a.assemble(at)
 }
 
@@ -406,8 +419,9 @@ impl Gen<'_> {
     fn save_free(&mut self) -> E { self.mark(mark::SAVE) }
     fn restore_free(&mut self) -> E { self.mark(mark::LEAVE) }
     fn valid(&mut self, set: u32, v: u32) -> E {
-        // A run of eight zero bytes at once covers vzeroupper.
-        for q in 0..4 { let b = set >> (q * 8) & 0xff; if b == 0xff && v == 0 { self.i(Instruction::with2(Code::Mov_rm64_imm32, gs(V + q as i64 * 8), 0))? } else { for n in 0..8 { if b >> n & 1 != 0 { self.i(Instruction::with2(Code::Mov_rm8_imm8, gs(V + q as i64 * 8 + n as i64), v))? } } } } Ok(())
+        // A run of eight zero bytes at once covers vzeroupper; full groups of four go together as well.
+        for q in 0..4 { let b = set >> (q * 8) & 0xff; let at = V + q as i64 * 8; if b == 0xff && v == 0 { self.i(Instruction::with2(Code::Mov_rm64_imm32, gs(at), 0))?; continue }
+            for h in 0..2 { let four = b >> (4 * h) & 0xf; if four == 0xf { self.i(Instruction::with2(Code::Mov_rm32_imm32, gs(at + 4 * h), v * 0x0101_0101))? } else { for n in 0..4 { if four >> n & 1 != 0 { self.i(Instruction::with2(Code::Mov_rm8_imm8, gs(at + 4 * h + n), v))? } } } } } Ok(())
     }
     fn zero_slots(&mut self, set: u32) -> E { for n in 0..32 { if set >> n & 1 != 0 { for q in 0..4 { self.i(Instruction::with2(Code::Mov_rm64_imm32, gs(half(n, 1) + q * 8), 0))? } } } Ok(()) }
     /// The same inside a function, where a slot may live in a register, unless there are none to spare.
@@ -487,7 +501,8 @@ impl Gen<'_> {
     /// Around code that changes the flags. If memory of the program is accessed in between, this must come before the first access, and rsp
     /// must be back in place: a fault there has to find everything (see `Back`).
     fn save_flags(&mut self) -> E { self.log.1 = true; self.a.lea(rsp, rsp - 128)?; self.a.pushfq()?; self.i(Instruction::with1(Code::Pop_rm64, gs(FLAGS)))?; self.a.lea(rsp, rsp + 128) }
-    fn restore_flags(&mut self) -> E { self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?; self.a.popfq()?; self.a.lea(rsp, rsp + 128) }
+    /// Left out where nothing looks: `popfq` is slow. The saving stays, for a fault inside the lowering.
+    fn restore_flags(&mut self) -> E { if self.dead { return Ok(()) } self.a.lea(rsp, rsp - 128)?; self.i(Instruction::with1(Code::Push_rm64, gs(FLAGS)))?; self.a.popfq()?; self.a.lea(rsp, rsp + 128) }
     /// A scratch general register, saved in the area. Its 64-bit name.
     fn gpr(&mut self, i: &Instruction) -> Result<Register, IcedError> {
         let mut inf = InstructionInfoFactory::new(); let info = inf.info(i); let used: Vec<Register> = info.used_registers().iter().map(|r| r.register().full_register()).chain(info.used_memory().iter().flat_map(|m| [m.base().full_register(), m.index().full_register()])).collect();
@@ -894,12 +909,14 @@ impl Gen<'_> {
     fn opmask(&mut self, i: &Instruction) -> Result<bool, IcedError> {
         use Code::*; use Mnemonic::*; let m = i.mnemonic(); let nm = format!("{m:?}"); let k = |r: Register| gs(K + 8 * r.number() as i64);
         let bits = match nm.as_bytes()[nm.len() - 1] { b'b' => 8u32, b'w' => 16, b'd' => 32, _ => 64 }; let full = if bits == 64 { !0u64 } else { (1 << bits) - 1 }; let keep = c64(|j| if j == 0 { full } else { 0 });
+        // A vector register for a few mask bits costs a spill and a reload where the function uses them all: then general registers.
+        let tight = self.low.is_empty();
         match m {
             Kmovb | Kmovw | Kmovd | Kmovq => {
                 let (d, s) = (i.op0_kind(), i.op1_kind());
                 if d == OpKind::Register && i.op0_register().is_gpr() { let (g, s) = (i.op0_register(), k(i.op1_register())); return self.i(match bits { 8 => Instruction::with2(Movzx_r32_rm8, g, s), 16 => Instruction::with2(Movzx_r32_rm16, g, s), 32 => Instruction::with2(Mov_r32_rm32, g, s), _ => Instruction::with2(Mov_r64_rm64, g, s) }).map(|_| true) }
                 if s == OpKind::Register && i.op1_register().is_gpr() && bits >= 32 { // the high half of the slot must be cleared for kmovd
-                    let (g, d) = (i.op1_register(), i.op0_register().number() as i64 * 8 + K); if bits == 64 { self.i(Instruction::with2(Mov_rm64_r64, gs(d), g))? } else { let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovd_xmm_rm32, w, g))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(d), w))? } return Ok(true) }
+                    let (g, d) = (i.op1_register(), i.op0_register().number() as i64 * 8 + K); if bits == 64 { self.i(Instruction::with2(Mov_rm64_r64, gs(d), g))? } else if tight { let e = self.gpr(i)?; self.i(Instruction::with2(Mov_r32_rm32, e.full_register32(), g))?; self.i(Instruction::with2(Mov_rm64_r64, gs(d), e))? } else { let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovd_xmm_rm32, w, g))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, gs(d), w))? } return Ok(true) }
                 let g = self.gpr(i)?; let e = g.full_register32();
                 if d == OpKind::Memory { self.i(Instruction::with2(Mov_r64_rm64, g, k(i.op1_register())))?; let mm = mem(i, 0).unwrap(); self.i(match bits { 8 => { if !matches!(g, Register::RAX | Register::RCX | Register::RDX) { return Ok(false) } Instruction::with2(Mov_rm8_r8, mm, Register::AL + (g.number() as u32)) } 16 => Instruction::with2(Mov_rm16_r16, mm, Register::AX + g.number() as u32), 32 => Instruction::with2(Mov_rm32_r32, mm, e), _ => Instruction::with2(Mov_rm64_r64, mm, g) })?; return Ok(true) }
                 let src: Src = if s == OpKind::Memory { mem(i, 0).unwrap().into() } else if i.op1_register().is_k() { k(i.op1_register()).into() } else { i.op1_register().into() };
@@ -907,12 +924,32 @@ impl Gen<'_> {
                     (16, Src::R(r)) => self.i(Instruction::with2(Movzx_r32_rm16, e, Register::AX + r.number() as u32))?, (_, Src::R(r)) => self.i(Instruction::with2(Movzx_r32_rm8, e, if r.number() < 4 { Register::AL + r.number() as u32 } else { [Register::SPL, Register::BPL, Register::SIL, Register::DIL, Register::R8L, Register::R9L, Register::R10L, Register::R11L, Register::R12L, Register::R13L, Register::R14L, Register::R15L][r.number() - 4] }))? }
                 self.i(Instruction::with2(Mov_rm64_r64, k(i.op0_register()), g))?; Ok(true)
             }
+            // whatever the register holds: zero, and all ones
+            Kxorb | Kxorw | Kxord | Kxorq | Kandnb | Kandnw | Kandnd | Kandnq if i.op1_register() == i.op2_register() => { self.i(Instruction::with2(Mov_rm64_imm32, k(i.op0_register()), 0))?; Ok(true) }
+            Kxnorb | Kxnorw | Kxnorq if i.op1_register() == i.op2_register() => { self.i(Instruction::with2(Mov_rm64_imm32, k(i.op0_register()), full as i32))?; Ok(true) }
+            // `not` leaves the flags alone, the others do not
+            Kandb | Kandw | Kandd | Kandq | Korb | Korw | Kord | Korq | Kxorb | Kxorw | Kxord | Kxorq | Kxnorb | Kxnorw | Kxnord | Kxnorq | Kandnb | Kandnw | Kandnd | Kandnq | Knotb | Knotw | Knotd | Knotq if tight && (self.dead || nm.starts_with("Knot")) => {
+                let g = self.gpr(i)?; self.i(Instruction::with2(Mov_r64_rm64, g, k(i.op1_register())))?; if nm.starts_with("Knot") || nm.starts_with("Kandn") { self.i(Instruction::with1(Not_rm64, g))? }
+                if !nm.starts_with("Knot") { let c = if nm.starts_with("Kand") { And_r64_rm64 } else if nm.starts_with("Kor") { Or_r64_rm64 } else { Xor_r64_rm64 }; self.i(Instruction::with2(c, g, k(i.op2_register())))?; if nm.starts_with("Kxnor") { self.i(Instruction::with1(Not_rm64, g))? } }
+                self.narrow_gpr(g, bits)?; self.i(Instruction::with2(Mov_rm64_r64, k(i.op0_register()), g))?; Ok(true)
+            }
             Kandb | Kandw | Kandd | Kandq | Korb | Korw | Kord | Korq | Kxorb | Kxorw | Kxord | Kxorq | Kxnorb | Kxnorw | Kxnord | Kxnorq | Kandnb | Kandnw | Kandnd | Kandnq | Knotb | Knotw | Knotd | Knotq => {
                 let t = self.take(i, 1)?; let w = x(t[0].number()); self.i(Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, k(i.op1_register())))?; let c = if nm.starts_with("Kandn") { VEX_Vpandn_xmm_xmm_xmmm128 } else if nm.starts_with("Kand") { VEX_Vpand_xmm_xmm_xmmm128 } else if nm.starts_with("Kor") { VEX_Vpor_xmm_xmm_xmmm128 } else { VEX_Vpxor_xmm_xmm_xmmm128 };
                 if !nm.starts_with("Knot") { self.i3(c, w, w, k(i.op2_register()))? } let kc = self.pool.at(keep); if nm.starts_with("Knot") || nm.starts_with("Kxnor") { self.i3(VEX_Vpxor_xmm_xmm_xmmm128, w, w, rip(kc))? } self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, k(i.op0_register()), w))?; Ok(true)
             }
+            Kshiftlb | Kshiftlw | Kshiftld | Kshiftlq | Kshiftrb | Kshiftrw | Kshiftrd | Kshiftrq if i.immediate8() as u32 >= bits => { self.i(Instruction::with2(Mov_rm64_imm32, k(i.op0_register()), 0))?; Ok(true) }
+            // `shlx` and `shrx` leave the flags alone
+            Kshiftlb | Kshiftlw | Kshiftld | Kshiftlq | Kshiftrb | Kshiftrw | Kshiftrd | Kshiftrq if tight => {
+                let g = self.gpr(i)?; let c = self.gpr(i)?; self.load_mask(g, k(i.op1_register()), bits)?; self.i(Instruction::with2(Mov_r32_imm32, c.full_register32(), i.immediate8() as u32))?;
+                self.i(Instruction::with3(if nm.starts_with("Kshiftl") { VEX_Shlx_r64_rm64_r64 } else { VEX_Shrx_r64_rm64_r64 }, g, g, c))?; self.narrow_gpr(g, bits)?; self.i(Instruction::with2(Mov_rm64_r64, k(i.op0_register()), g))?; Ok(true)
+            }
             Kshiftlb | Kshiftlw | Kshiftld | Kshiftlq | Kshiftrb | Kshiftrw | Kshiftrd | Kshiftrq => {
                 let t = self.take(i, 1)?; let w = x(t[0].number()); let kc = self.pool.at(keep); let n = i.immediate8() as u32; self.i(Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, k(i.op1_register())))?; self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; self.i(Instruction::with3(if nm.starts_with("Kshiftl") { VEX_Vpsllq_xmm_xmm_imm8 } else { VEX_Vpsrlq_xmm_xmm_imm8 }, w, w, n))?; self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(kc))?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, k(i.op0_register()), w))?; Ok(true)
+            }
+            // the two parts do not overlap, so `lea` adds them
+            Kunpckbw | Kunpckwd | Kunpckdq if tight => {
+                let n = bits / 2; let g = self.gpr(i)?; let c = self.gpr(i)?; self.load_mask(g, k(i.op1_register()), n)?; self.i(Instruction::with3(VEX_Rorx_r64_rm64_imm8, g, g, 64 - n))?; self.load_mask(c, k(i.op2_register()), n)?;
+                self.i(Instruction::with2(Lea_r64_m, g, MemoryOperand::with_base_index(g, c)))?; self.i(Instruction::with2(Mov_rm64_r64, k(i.op0_register()), g))?; Ok(true)
             }
             Kunpckbw | Kunpckwd | Kunpckdq => {
                 let n = bits / 2; let lo = self.pool.at(c64(|j| if j == 0 { (1 << n) - 1 } else { 0 })); let t = self.take(i, 2)?; let (w, v) = (x(t[0].number()), x(t[1].number())); self.i(Instruction::with2(VEX_Vmovq_xmm_xmmm64, w, k(i.op1_register())))?; self.i3(VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(lo))?; self.i(Instruction::with3(VEX_Vpsllq_xmm_xmm_imm8, w, w, n))?; self.i(Instruction::with2(VEX_Vmovq_xmm_xmmm64, v, k(i.op2_register())))?; self.i3(VEX_Vpand_xmm_xmm_xmmm128, v, v, rip(lo))?; self.i3(VEX_Vpor_xmm_xmm_xmmm128, w, w, v)?; self.i(Instruction::with2(VEX_Vmovq_xmmm64_xmm, k(i.op0_register()), w))?; Ok(true)
@@ -928,6 +965,17 @@ impl Gen<'_> {
             }
             _ => Ok(false),
         }
+    }
+}
+
+impl Gen<'_> {
+    /// The low `bits` of a general register, the rest zero. Flags are left alone.
+    fn narrow_gpr(&mut self, g: Register, bits: u32) -> E {
+        use Code::*; let e = g.full_register32(); match bits { 8 => self.i(Instruction::with2(Movzx_r32_rm8, e, low8(g))), 16 => self.i(Instruction::with2(Movzx_r32_rm16, e, Register::AX + g.number() as u32)), 32 => self.i(Instruction::with2(Mov_r32_rm32, e, e)), _ => Ok(()) }
+    }
+    /// The same of a mask register's slot.
+    fn load_mask(&mut self, g: Register, q: MemoryOperand, bits: u32) -> E {
+        use Code::*; let e = g.full_register32(); match bits { 8 => self.i(Instruction::with2(Movzx_r32_rm8, e, q)), 16 => self.i(Instruction::with2(Movzx_r32_rm16, e, q)), 32 => self.i(Instruction::with2(Mov_r32_rm32, e, q)), _ => self.i(Instruction::with2(Mov_r64_rm64, g, q)) }
     }
 }
 

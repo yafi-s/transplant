@@ -544,7 +544,13 @@ impl Gen<'_> {
         if bits < 64 { let a = self.pool.at(c64(|j| if j % 2 == 0 { (1 << bits) - 1 } else { 0 })); self.i3(Code::VEX_Vpand_xmm_xmm_xmmm128, w, w, rip(a))? } Ok(())
     }
     fn kadd_ktest(&mut self, i: &Instruction) -> R {
-        use Code::*; let nm = format!("{:?}", i.mnemonic()); let bits = match nm.as_bytes()[nm.len() - 1] { b'b' => 8u32, b'w' => 16, b'd' => 32, _ => 64 }; let t = self.take(i, 2)?; let (a, b) = (x(t[0].number()), x(t[1].number()));
+        use Code::*; let nm = format!("{:?}", i.mnemonic()); let bits = match nm.as_bytes()[nm.len() - 1] { b'b' => 8u32, b'w' => 16, b'd' => 32, _ => 64 };
+        // without a vector register to spare, `lea` adds in general registers
+        if nm.starts_with("Kadd") && self.low.is_empty() {
+            let slot = |r: Register| gs(K + 8 * r.number() as i64); let g = self.gpr(i)?; let c = self.gpr(i)?; self.load_mask(g, slot(i.op1_register()), bits)?; self.load_mask(c, slot(i.op2_register()), bits)?;
+            self.i(Instruction::with2(Lea_r64_m, g, MemoryOperand::with_base_index(g, c)))?; self.narrow_gpr(g, bits)?; self.i(Instruction::with2(Mov_rm64_r64, slot(i.op0_register()), g))?; return Ok(true)
+        }
+        let t = self.take(i, 2)?; let (a, b) = (x(t[0].number()), x(t[1].number()));
         if nm.starts_with("Kadd") {
             self.kload(t[0], i.op1_register(), bits)?; self.kload(t[1], i.op2_register(), bits)?; self.i3(VEX_Vpaddq_xmm_xmm_xmmm128, a, a, b)?;
             if bits < 64 { let m = self.pool.at(c64(|j| if j % 2 == 0 { (1 << bits) - 1 } else { 0 })); self.i3(VEX_Vpand_xmm_xmm_xmmm128, a, a, rip(m))? }
