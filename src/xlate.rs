@@ -166,11 +166,11 @@ struct Gen<'a> { a: CodeAssembler, pool: &'a mut Pool, /// low registers the fun
     asked: bool, /// second half of the memory operand, loaded before anything is written
     early: Option<Register> }
 
-pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false) }
-/// `loose`: the code was generated at run time, and its generator may still change constants in it.
-pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool) -> Result<Translation, IcedError> {
+pub fn translate(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool) -> Result<Translation, IcedError> { translate_as(ins, entry, at, pool, dispatch, false, &Room::new(ins)) }
+/// `loose`: the code was generated at run time, and its generator may still change constants in it. `room`: where jumps may stand.
+pub fn translate_as(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: impl Fn(u64) -> bool, loose: bool, room: &Room) -> Result<Translation, IcedError> {
     // Which instructions need the model shows only when they are translated, but the analysis depends on it.
-    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose)?; if let Some(t) = t { return Ok(t) } slow = met }
+    let mut slow = Set::new(); loop { let (t, met) = attempt(ins, entry, at, pool, &dispatch, &slow, loose, room)?; if let Some(t) = t { return Ok(t) } slow = met }
 }
 fn touches_memory(i: &Instruction) -> bool { thread_local! { static F: std::cell::RefCell<InstructionInfoFactory> = std::cell::RefCell::new(InstructionInfoFactory::new()) } F.with(|f| !f.borrow_mut().info(i).used_memory().is_empty()) }
 /// Instructions that need the model: always (`true`), or for some operand values.
@@ -209,7 +209,7 @@ pub fn clash<T>(jumps: &BTreeMap<u64, T>, at: u64) -> bool { jumps.range(at.satu
 pub fn covering<T>(jumps: &BTreeMap<u64, T>, ip: u64) -> Vec<u64> { jumps.range(ip.saturating_sub(4)..ip).map(|x| *x.0).collect() }
 /// Calls after which translated code can go on at once: there is a next instruction, and room for a jump at it.
 pub fn returns(ins: &[Instruction], room: &Room) -> Vec<usize> { (0..ins.len()).filter(|j| matches!(ins[*j].flow_control(), FlowControl::Call | FlowControl::IndirectCall) && ins.get(j + 1).is_some_and(|x| x.ip() == ins[*j].next_ip()) && room.fits(ins[*j].next_ip())).collect() }
-fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool) -> Result<(Option<Translation>, Set), IcedError> {
+fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: &impl Fn(u64) -> bool, slow: &Set, loose: bool, room: &Room) -> Result<(Option<Translation>, Set), IcedError> {
     let mut recs: Vec<(CodeLabel, Vec<u8>)> = vec![]; let mut inf = InstructionInfoFactory::new(); let n = ins.len();  let idx: HashMap<u64, usize> = ins.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
     let mut used = 0u32; let mut fx = vec![Fx::default(); n];
     for (j, i) in ins.iter().enumerate() {
@@ -266,7 +266,7 @@ fn attempt(ins: &[Instruction], entry: u64, at: u64, pool: &mut Pool, dispatch: 
     let own = (0..n).filter(|j| foreign(ins[*j].code())).map(freq).sum::<f64>() >= 1.0 + (0..n).filter(|j| is_call(*j) || slow.get(j) == Some(&true) || matches!(ins[*j].flow_control(), FlowControl::Return | FlowControl::IndirectBranch)).map(freq).sum::<f64>();
     let low: Vec<usize> = (0..16).rev().filter(|r| own && used >> r & 1 == 0).collect(); let mut g = Gen { a: CodeAssembler::new(64)?, pool, low: low.clone(), taken: 0, gp: vec![], log: (vec![], false, false), soft: dispatch(entry), loose, recs: vec![], drop: vec![], asked: false, early: None };
     let mut lab: Vec<CodeLabel> = (0..n).map(|_| g.a.create_label()).collect(); let mut start = g.a.create_label(); let mut marks: Vec<(u64, CodeLabel)> = vec![]; let mut exits: Vec<(CodeLabel, u64, u32)> = vec![];
-    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, &Room::new(ins)); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
+    let mut borrowed: Vec<(Vec<u8>, bool, bool)> = vec![]; let mut starts = vec![]; let mut met = Set::new(); let back_in = returns(ins, room); let mut landing: Vec<(u64, CodeLabel)> = vec![]; let mut out = Translation { free: vec![], homes: Default::default(), returns: vec![], live: ins.iter().enumerate().filter(|(_, i)| foreign(i.code())).map(|(j, i)| (i.ip(), live[j] | exact[j])).collect(), valid: ins.iter().enumerate().map(|(j, i)| (i.ip(), k1[j])).collect(), back: BTreeMap::new(), code: vec![], map: BTreeMap::new(), entry: 0, fast: 0, slow: 0, slow_forms: BTreeMap::new() };
     let mut leave: HashMap<usize, CodeLabel> = HashMap::new(); // where an instruction whose successor is not in the list goes on
     // Function entry: save scratch registers, bring live upper halves up to date.
     g.a.set_label(&mut start)?; g.a.zero_bytes()?; g.save_free()?; g.guard(live[ei] | both, None)?; g.mark(mark::LOAD)?; { let l = lab[ei]; g.a.jmp(l)? }

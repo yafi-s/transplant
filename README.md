@@ -37,7 +37,8 @@ error, even if both CPUs have AVX-512. We measured it on PyTorch training a smal
 printed what the original went on to print; every other direction was right, 52 of 52. The cause is one kernel that Intel MKL picks on AMD CPUs
 ([how we know](https://github.com/yafi-s/transplant/blob/dev/eval/eval/vendor/README.md)).
 
-`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. The tables agree with the hardware on all
+`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. With it, 16 of 16 such moves of
+two PyTorch programs went on exactly as on the source machine; with plain CRIU, 0 of 16 of the same snapshots did. The tables agree with the hardware on all
 2<sup>32</sup> inputs of both instructions, on every Intel and AMD CPU we could test. The idea is not new: Robert O'Callahan described the difference and this
 remedy for recorded programs in [2021](https://robert.ocallahan.org/2021/09/emulating-amd-rsqrtss-etc-on-intel.html). Here it is applied to live ones.
 The x87 functions (`fsin`, `fpatan`, ...) differ too, in the last of 64 bits; there is no table for those, so the tool says when a program uses one.
