@@ -1,6 +1,7 @@
 name: arrive
 # Without AVX-512: ways of arriving in translated code that random programs do not try. With it, the same programs without the tool.
 # By hand: `commit` is a list of commits to build the tool from (does a new test fail there?), `tests` and `vendor` choose from arrive.sh and vendor.sh.
+# A green run may have tested nothing: the head of tests/frozen.sh says how to tell.
 # `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
   workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' }, mutant: { default: '' } } }

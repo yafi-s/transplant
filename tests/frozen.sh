@@ -2,6 +2,13 @@
 # Snapshots that have to be made on a CPU with AVX-512 and woken on one without it. As root, with CRIU; everything is in /tmp/frozen-test on both
 # (or FROZEN_DIR, the same for all three steps). `freeze` only clears that directory if it has made it itself.
 # usage: frozen.sh build DIR | freeze DIR | wake TRANSPLANT [NAME...]
+#
+# When does a green run on GitHub show something? Only about one machine in six there has no AVX-512, and on the others the tool has nothing to translate:
+# the jobs end at once, or run the programs without the tool, and are green as well. So look into the logs before believing a run of the workflow `arrive`:
+#  - Tests of the tool: start it with `commit=here` (or a commit) and with names in `tests` and `vendor`. That makes 16 tries. With `commit` left empty there are
+#    only four, and often none of them counts. A job counts if its log has a line `===== COMMIT` and `ok` lines behind it; `skip` is not `ok`.
+#  - Snapshots: start it with `frozen=here`. At least one `freeze` job has to have made snapshots, and at least one `wake` job has to have the line `===== COMMIT`.
+#  - A new test has to fail once: name an older commit beside `here`. If it passes with both, it does not test what has changed.
 W=${FROZEN_DIR:-/tmp/frozen-test}; S=$(cd "$(dirname "$0")/c/frozen" && pwd); ALL="pending_signal library_choices choices_by_linker"; N=6; KEPT="$(cd "$(dirname "$0")" && pwd)/kept.py"
 wants() { case $1 in pending_signal) echo "wrong: 0, enough rounds: yes" ;; *) echo "wrong: 0, changed values: 0" ;; esac; }
 # The same program, started as `ld.so PROGRAM`: then the kernel does not tell where the dynamic linker is.
