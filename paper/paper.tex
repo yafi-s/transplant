@@ -313,7 +313,8 @@ RISC-V extensions so that threads can move between unequal cores, with registers
 is prepared ahead of time. Emulating missing instructions on a fault is old~\cite{opemu_linux,arm64_legacy,georgakoudis2014}; others move the thread to a
 capable core instead~\cite{li2010,brantsch2019}.
 \paragraph{Migration.} A patent describes trapping and emulating AVX-512 instructions after the migration of a virtual machine~\cite{montage_patent}, one
-instruction at a time. Undo replays recordings whose AVX-512 use comes from the C library~\cite{undo_avx512}. Dapper~\cite{bapat2024dapper} and
+instruction at a time. Two others ask again after a restore, as we do for the C library: one chooses an application's CPU-specific functions anew, at call sites that the process
+recorded before the checkpoint~\cite{redhat_functions_patent}; in the other, a Java machine sets such code aside before the checkpoint and compiles it again~\cite{redhat_patent}. Undo replays recordings whose AVX-512 use comes from the C library~\cite{undo_avx512}. Dapper~\cite{bapat2024dapper} and
 Popcorn~\cite{barbalace2015popcorn,barbalace2017} move processes between instruction sets with help from the compiler. A study of migration between unequal
 x86 processors~\cite{ishiguro2026migcheck} shows that masking a feature does not stop programs from using it.
 \paragraph{Approximations.} O'Callahan described the vendors' different \ins{rsqrtss} when a recording diverged, and corrected it with difference tables for
