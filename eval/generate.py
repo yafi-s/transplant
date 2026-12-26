@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""generate.py first|second|third [--check]    write RESULTS.md's sections of the registered runs, and paper/eval-numbers.tex, from the records of the runs listed in runs.json
+"""generate.py first|second|third|fourth [--check]    write RESULTS.md's sections of the registered runs, and paper/eval-numbers.tex, from the records of the runs listed in runs.json
 generate.py --check RUN...                  a look at any runs, as if they were the main runs of a registered one
 
 The run that is named gives the macros \\EvalPass, \\EvalSpeed and so on, and \\EvalTable. Every other registered run that has been made gives the same macros with its name in
@@ -17,10 +17,11 @@ runs.json, for each registered run:
 Every number comes from the records through table.py. A macro without a value is written as \\pending{?}, so that nothing old stays behind."""
 import json, math, os, re, subprocess, sys, tempfile
 H = os.path.dirname(os.path.abspath(__file__)); check = "--check" in sys.argv; args = [x for x in sys.argv[1:] if x != "--check"]; REG = json.load(open(f"{H}/runs.json"))
-NAMES = ["first", "second", "third"]
+NAMES = ["first", "second", "third", "fourth"]
 if len(args) == 1 and args[0] in NAMES: which = args[0]
-elif check and args and all(x.isdigit() for x in args): which = "first"; REG = {"first": dict(main=args, rivals=[], vendor=[]), "second": dict(main=[]), "third": dict(main=[])}
+elif check and args and all(x.isdigit() for x in args): which = "first"; REG = {"first": dict(main=args, rivals=[], vendor=[]), "second": dict(main=[]), "third": dict(main=[]), "fourth": dict(main=[])}
 else: sys.exit(__doc__)
+for name in NAMES: REG.setdefault(name, dict(main=[], rivals=[], vendor=[]))
 for name, spec in REG.items():
     for r in sum(spec.values(), []):
         if not os.path.isdir(f"{H}/records/{r}"): sys.exit(f"no records of run {r}: save.sh {r}")
@@ -62,7 +63,7 @@ class Run:
         st = {n: P[n]["start"] for n in real if P[n].get("start")}; mean = lambda l: math.exp(sum(map(math.log, l)) / len(l)) if l else None
         if st:
             for k, i, t in (("Woken", 0, "first wake"), ("Again", 1, "second wake")):
-                o += [(f"Old{k}", num(median([x["old"][i] for x in st.values() if x["old"][i]])), f"the version of the second run in the same jobs, {t}: s to the first new line, median over real programs"), (f"Gain{k}", num(mean([x["gain"][i] for x in st.values() if x["gain"][i]])), f"how many times as long it takes, {t}: geometric mean over real programs of the median over pairs")]
+                o += [(f"Old{k}", num(median([x["old"][i] for x in st.values() if x["old"][i]])), f"the older version in the same jobs, {t}: s to the first new line, median over real programs"), (f"Gain{k}", num(mean([x["gain"][i] for x in st.values() if x["gain"][i]])), f"how many times as long it takes, {t}: geometric mean over real programs of the median over pairs")]
         return o + [(f"{k}{w}{t}", of(self.move(p, d, m)), f"{p}, {d}, both with AVX-512, {m}") for k, p in (("Drift", "torch_tf"), ("Frame", "in_handler frozen inside")) for w, d in (("AmdIntel", "AMD to Intel"), ("IntelAmd", "Intel to AMD"), ("IntelIntel", "Intel to Intel"), ("AmdAmd", "AMD to AMD")) for t, m in (("Criu", "criu"), ("Ours", "transplant"))]
     def tex(self, prefix):
         P = self.P; row = lambda n: f"{texname(n)} & {P[n]['criu'][0]}/{P[n]['criu'][1]} & {P[n]['outcomes'].get('identical', 0)}/{sum(P[n]['outcomes'].values())} & {P[n]['lines'][0]:,} & {num(P[n]['speed'][0]) if P[n]['speed'] else '--'} \\\\\n"
@@ -101,11 +102,12 @@ if "second" in R:
     tex += "\\newcommand{\\EvalCompareTable}{%\n\\begin{tabular}{lrr}\\toprule\nProgram & First run & Second run \\\\ \\midrule\n" + "".join(f"{texname(n)} & {num(x) or '--'} & {num(y) or '--'} \\\\\n" for n, x, y, _ in c) + f"\\midrule\nGeometric mean & {num(first.j['geomean'])} & {num(second.j['geomean'])} \\\\\n\\bottomrule\\end{{tabular}}}}\n"
     both = lambda n: f"{texname(n)} & {second.P[n]['criu'][0]}/{second.P[n]['criu'][1]} & {second.P[n]['outcomes'].get('identical', 0)}/{sum(second.P[n]['outcomes'].values())} & {second.P[n]['lines'][0]:,} & " + " & ".join(num((r.P.get(n, {}).get("speed") or [None])[0]) or "--" for r in (first, second)) + " \\\\\n"
     tex += "\\newcommand{\\EvalBothTable}{%\n\\begin{tabular}{lrrrrr}\\toprule\n & & & & \\multicolumn{2}{c}{Speed} \\\\\nProgram & CRIU & \\sys & Lines & first & now \\\\ \\midrule\n" + "".join(map(both, second.real)) + f"\\midrule\nGeometric mean & & & & {num(first.j['geomean'])} & {num(second.j['geomean'])} \\\\\n\\midrule\n" + "".join(both(n) for n in second.P if second.P[n]["constructed"]) + "\\bottomrule\\end{tabular}}\n"
-if "third" in R:
-    second, third = R["second"], R["third"]; c = list(starts(second, third)); d = {k: v for k, v, _ in third.macros()}; ms = lambda x: "-" if x is None else f"{1000 * x:.0f}"
-    s = place(s, "third registered run", third.md() + "\n\n### Time to the first new line\n\nMilliseconds, medians. \"Older version\" is that of the second run, woken in the same jobs on the same snapshots; it is the comparison that counts. The published numbers of the second run come from other machines and were taken with a coarser clock, which made some of them up to 50 ms too long.\n\n| Program | Fresh start | First wake: second run | older version | **this version** | older / this | Second wake: second run | older version | **this version** | older / this | Third wake |\n|---|" + "---:|" * 10 + "\n" + "\n".join(f"| {n} | {ms(f)} | {ms(p[0])} | {ms(o[0])} | {ms(t[0])} | {num(g[0]) or '-'} | {ms(p[1])} | {ms(o[1])} | {ms(t[1])} | {num(g[1]) or '-'} | {ms(t[2])} |" for n, f, p, o, t, g in c)
+for before, this in (("second", "third"), ("third", "fourth")):
+    if this not in R: continue
+    second, third = R[before], R[this]; c = list(starts(second, third)); d = {k: v for k, v, _ in third.macros()}; ms = lambda x: "-" if x is None else f"{1000 * x:.0f}"
+    s = place(s, f"{this} registered run", third.md() + f"\n\n### Time to the first new line{' in the fourth run' if this == 'fourth' else ''}\n\nMilliseconds, medians. \"Older version\" is that of the {before} run, woken in the same jobs on the same snapshots; it is the comparison that counts. The published numbers of the {before} run come from other machines" + (" and were taken with a coarser clock, which made some of them up to 50 ms too long." if before == "second" else ".") + "\n\n| Program | Fresh start | First wake: " + before + " run | older version | **this version** | older / this | Second wake: " + before + " run | older version | **this version** | older / this | Third wake |\n|---|" + "---:|" * 10 + "\n" + "\n".join(f"| {n} | {ms(f)} | {ms(p[0])} | {ms(o[0])} | {ms(t[0])} | {num(g[0]) or '-'} | {ms(p[1])} | {ms(o[1])} | {ms(t[1])} | {num(g[1]) or '-'} | {ms(t[2])} |" for n, f, p, o, t, g in c)
               + f"\n\nOver the real programs: median of the first wakes {d.get('OldWoken')} s with the older version and {d['FirstLine']} s with this one, of the second wakes {d.get('OldAgain')} s and {d['FirstLineAgain']} s. \"older / this\" is the median over pairs from the same snapshot; its geometric mean over the programs is {d.get('GainWoken')} for first and {d.get('GainAgain')} for second wakes. Third wakes were made for one snapshot in three.")
-    tex += "\\newcommand{\\EvalStartTable}{%\n\\begin{tabular}{lrrrrr}\\toprule\nProgram & Fresh & \\multicolumn{2}{c}{First wake} & \\multicolumn{2}{c}{Second wake} \\\\ & & older & newer & older & newer \\\\ \\midrule\n" + "".join(f"{texname(n)} & {ms(f)} & {ms(o[0])} & {ms(t[0])} & {ms(o[1])} & {ms(t[1])} \\\\\n" for n, f, p, o, t, g in c) + "\\bottomrule\\end{tabular}}\n"
+    if this == "third": tex += "\\newcommand{\\EvalStartTable}{%\n\\begin{tabular}{lrrrrr}\\toprule\nProgram & Fresh & \\multicolumn{2}{c}{First wake} & \\multicolumn{2}{c}{Second wake} \\\\ & & older & newer & older & newer \\\\ \\midrule\n" + "".join(f"{texname(n)} & {ms(f)} & {ms(o[0])} & {ms(t[0])} & {ms(o[1])} & {ms(t[1])} \\\\\n" for n, f, p, o, t, g in c) + "\\bottomrule\\end{tabular}}\n"
 for k, r in R.items():
     if k != which: tex += r.tex("Eval" + k.capitalize())
 tex += main.tex("Eval"); names = re.findall(r"^\\newcommand\{\\(\w+)\}", tex, re.M); assert len(names) == len(set(names)) and all(n.isalpha() for n in names), "two macros have the same name, or TeX would not take one"

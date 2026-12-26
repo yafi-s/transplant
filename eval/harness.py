@@ -227,7 +227,7 @@ def wake1(p, m, s, truth, method):
         x = re.search(r"(\d+) traps, (\d+) instructions executed, (\d+) upper halves cleared, (\d+) ambiguous, (\d+) rewound", tl); r["stats"] = dict(zip(("traps", "executed", "cleared", "ambiguous", "rewound"), map(int, x.groups()))) if x else None
         e = re.search(r"^transplant: ms after the start: (.*)$", tl, re.M); r["steps"] = {k: int(v) for k, v in re.findall(r"([^,]+?) (\d+)(?:, |$)", e[1])} if e else None
         e = re.search(r"^transplant: events (\[.*\])$", tl, re.M); r["events"] = e[1] if e else None   # where the time of a wake goes
-        r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) places)?", tl)]
+        r["approximations"] = [dict(places=int(a), ms=float(b), unsure=int(c or 0)) for a, b, c in re.findall(r"keeping the approximations of the CPU before: (\d+) instructions in process \d+, ([\d.]+) ms(?:; (\d+) (?:possible )?places outside)?", tl)]
         r["cache"] = sorted((os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f"{img}/transplant*.cache")); x = re.search(r"(\d+) functions translated", tl); r["functions"] = int(x[1]) if x else None; r["complaints"] = [l[:300] for l in tl.splitlines() if re.search("not modelled|cannot|panick|Error|error", l)][:5]
     if method == "sde":   # its messages may also end up in the program's output
         r["tool"] = QUIET; r.pop("after_first_bad", None); r.pop("crash_report", None)

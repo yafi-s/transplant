@@ -317,7 +317,7 @@ Written by hand.
 ## The third registered run
 
 <!-- third registered run: begin -->
-Tool: e36101c. Written by `generate.py` from the records of [51847946336](records/51847946336/table.md), [51850381439](records/51850381439/table.md); the plan is [`PLAN.md`](PLAN.md).
+Tool: e36101c, src/ as in main at e36101c. Written by `generate.py` from the records of [51847946336](records/51847946336/table.md), [51850381439](records/51850381439/table.md); the plan is [`PLAN.md`](PLAN.md).
 
 154 snapshots of 26 real programs and 24 of 4 constructed ones, frozen on AMD EPYC 9V45, Intel Xeon Platinum 8573C, Intel Xeon 6973P-C, Intel Xeon 6975P-C, woken on AMD EPYC 7763, AMD EPYC 9V74 with AVX-512 hidden (11 machines), watched for 30 s.
 
@@ -422,6 +422,14 @@ Milliseconds, medians. "Older version" is that of the second run, woken in the s
 
 Over the real programs: median of the first wakes 0.18 s with the older version and 0.13 s with this one, of the second wakes 0.15 s and 0.065 s. "older / this" is the median over pairs from the same snapshot; its geometric mean over the programs is 1.33 for first and 1.82 for second wakes. Third wakes were made for one snapshot in three.
 <!-- third registered run: end -->
+
+## The fourth registered run
+
+@NOTE4@
+
+<!-- fourth registered run: begin -->
+Not finished.
+<!-- fourth registered run: end -->
 
 ### What these numbers do and do not say
 
@@ -562,7 +570,7 @@ the tool is told nothing. The same wakes with plain CRIU: 0 of 30 from AMD to In
 
 The price from AMD to Intel, in the fourth run: `torch_tf` ran at 0.78 (0.71 to 0.86) of its speed under plain CRIU, and each start took 0.47 s longer to find and replace 946 instructions. 1,293 more places could not be
 judged and were left alone; if the program executes one of them, its results can still differ. In the third run it was 0.76, 1.4 s and 7,026 places. `torch_ops`, a diagnostic that hashes one PyTorch operation after
-another, showed the same picture (AMD to Intel: plain CRIU 0 of 3, transplant 3 of 3, run 51749962414) and is not counted.
+another, showed the same picture (AMD to Intel: plain CRIU 0 of 3, transplant 3 of 3, run 51749962414) and is not counted. (From commit 3a82c9e on the tool words this number differently and the harness did not read it: `unsure` is 0 in those records although places were left alone.)
 
 **2. Signal frames differ, between vendors and between Intel models.** The kernel stores the registers of an interrupted program on its stack, in the layout of the CPU it runs on. `in_handler` is a program frozen
 inside a signal handler; when the handler returns on another CPU, the kernel reads the frame there. Run [51752251449](records/51752251449/table.md), main at f622d90, 16 snapshots frozen inside the handler. Plain CRIU and
