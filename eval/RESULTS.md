@@ -425,10 +425,138 @@ Over the real programs: median of the first wakes 0.18 s with the older version 
 
 ## The fourth registered run
 
-@NOTE4@
+Written by hand. After the third run, three reviews and the tests between them found 27 faults of the supervisor, each shown with a program; 25 were corrected (see [`PLAN.md`](PLAN.md)). This run asks whether the corrected version still does what the third run showed. It does: the same snapshots
+pass and the same one fails, in first, second and third wakes, and the start takes as long as with the version before. None of the 27 faults had shown in any of the registered runs, because the programs here start no processes after they are woken, and do not wait with time
+limits or transfer much at once to a slow reader in a way that would change their output. So these runs could not have found them, and what they say about other programs is limited in the same way.
+
+The run was started once before, with 34cd368 (51869003143), and stopped when the second review showed that this was not the version to publish. Its records were not looked at.
 
 <!-- fourth registered run: begin -->
-Not finished.
+Tool: 7be7fd4. Written by `generate.py` from the records of [51882691441](records/51882691441/table.md), [51884583887](records/51884583887/table.md); the plan is [`PLAN.md`](PLAN.md).
+
+154 snapshots of 26 real programs and 24 of 4 constructed ones, frozen on AMD EPYC 9V45, Intel Xeon Platinum 8573C, Intel Xeon 6973P-C, Intel Xeon 6975P-C, woken on AMD EPYC 7763 (9 machines), watched for 30 s.
+
+| First wakes that pass | criu | transplant | transplant+cached | transplant+third | transplant@e36101c4bd8b | transplant@e36101c4bd8b+cached | control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| real programs | 0 of 154 | 153 of 154 | 153 of 154 | 51 of 52 | 153 of 154 | 153 of 154 | 150 of 154 |
+| constructed programs | 0 of 24 | 24 of 24 | 24 of 24 | 8 of 8 | 24 of 24 | 24 of 24 | 22 of 24 |
+
+`transplant+cached` are second wakes. Failures of transplant among real programs: 0 with a wrong line, 1 dead, 0 hung, 0 not restored.
+
+Speed against a fresh start on the same machine: geometric mean of the medians of 26 real programs **0.71**, from 0.25 to 1.00. Programs without a passing wake have none.
+
+The last three columns: seconds from starting the program, or the wake with CRIU's restore included, to its first whole new line. Medians.
+
+| Program | Snapshots | Plain CRIU | transplant | Other outcomes | Second wakes | Lines checked, fewest | Speed (lowest to highest) | Start: fresh | first wake | second wake |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| bash_loop | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 679,936 | 0.98 (0.96 to 0.99) | 0.00 | 0.04 | 0.02 |
+| perl_text | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 265,072 | 1.00 (0.98 to 1.00) | 0.00 | 0.04 | 0.02 |
+| py_idle | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 598 | 1.00 (1.00 to 1.00) | 0.01 | 0.05 | 0.02 |
+| py_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 61,807 | 0.96 (0.95 to 0.97) | 0.02 | 0.05 | 0.04 |
+| py_sqlite | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 81,340 | 0.69 (0.69 to 0.70) | 0.02 | 0.06 | 0.04 |
+| np_blas | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 30,199 | 0.78 (0.77 to 0.79) | 0.08 | 0.13 | 0.07 |
+| np_blas_mt | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 818 | 0.46 (0.45 to 0.57) | 0.12 | 0.20 | 0.10 |
+| np_sort | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 7,143 | 0.25 (0.25 to 0.26) | 0.08 | 0.46 | 0.10 |
+| np_ufunc | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 13,728 | 0.35 (0.35 to 0.36) | 0.08 | 0.09 | 0.07 |
+| torch_mlp | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 30,842 | 0.64 (0.34 to 0.98) | 1.09 | 0.38 | 0.15 |
+| torch_tf | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 750 | 0.78 (0.55 to 1.02) | 4.06 | 0.53 | 0.24 |
+| torch_conv | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 1,623 | 0.47 (0.43 to 0.48) | 1.13 | 0.50 | 0.18 |
+| node_json | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 129,029 | 0.78 (0.78 to 0.79) | 0.02 | 0.12 | 0.06 |
+| java | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 103,561 | 0.81 (0.79 to 0.81) | 0.11 | 0.28 | 0.15 |
+| redis | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 244,443 | 0.97 (0.91 to 1.02) | 0.13 | 0.10 | 0.07 |
+| sqlite_cli | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 92,666 | 0.94 (0.91 to 0.99) | 0.01 | 0.09 | 0.04 |
+| gzip | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 6,795 | 1.00 (0.99 to 1.00) | 0.07 | 0.11 | 0.04 |
+| zstd | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 9,660 | 1.00 (0.98 to 1.01) | 0.06 | 0.13 | 0.06 |
+| xz | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 10,346 | 0.78 (0.78 to 0.79) | 0.12 | 0.14 | 0.07 |
+| openssl | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 15,985 | 0.55 (0.54 to 0.55) | 0.01 | 0.06 | 0.04 |
+| x264 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 3,338 | 0.55 (0.54 to 0.57) | 0.19 | 0.42 | 0.20 |
+| x265 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 1,573 | 0.46 (0.45 to 0.47) | 0.23 | 0.66 | 0.20 |
+| ffmpeg_av1 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 11,014 | 0.86 (0.85 to 0.87) | 0.06 | 0.26 | 0.22 |
+| llama | 4 | 0 of 4 | 3 of 4 | 1 dead | 3 of 4 | 0 | 0.69 (0.69 to 0.71) | 0.28 | 0.20 | 0.13 |
+| llama_avx512 | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 105 | 0.73 (0.71 to 0.75) | 0.29 | 0.40 | 0.29 |
+| go_hash | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 131,305 | 0.97 (0.96 to 0.99) | 0.00 | 0.04 | 0.04 |
+| regs (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 15,618 | - | - | 0.04 | 0.03 |
+| regs_vex (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 31,079 | - | - | 0.04 | 0.03 |
+| in_handler (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 40,013 | - | - | 0.04 | 0.03 |
+| throw (constructed) | 6 | 0 of 6 | 6 of 6 |  | 6 of 6 | 111,785 | 0.63 (0.62 to 0.64) | 0.00 | 0.05 | 0.03 |
+
+First wakes start at very different times depending on where the program was frozen (on AMD, on Intel): `np_sort` 0.31 s, 0.55 s; `np_ufunc` 0.07 s, 0.12 s; `torch_mlp` 0.25 s, 0.51 s; `torch_tf` 0.41 s, 1.02 s; `torch_conv` 0.36 s, 0.55 s; `java` 0.15 s, 0.31 s; `gzip` 0.09 s, 0.14 s; `xz` 0.11 s, 0.17 s; `x264` 0.32 s, 0.51 s; `ffmpeg_av1` 0.20 s, 0.33 s.
+
+### Failures of transplant (first and second wakes, third ones): 3
+
+- `transplant`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 7763 64-Core Processor (`51882691441/res-tgt-4`): dead after 0.16 s, 0 good lines; first bad: null; stats {"traps": 27, "executed": 0, "cleared": 0, "ambiguous": 0, "rewound": 0}
+- `transplant+cached`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 7763 64-Core Processor (`51882691441/res-tgt-4`): dead after 0.04 s, 0 good lines; first bad: null; stats {"traps": 2, "executed": 0, "cleared": 0, "ambiguous": 0, "rewound": 0}
+- `transplant+third`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 7763 64-Core Processor (`51882691441/res-tgt-4`): dead after 0.04 s, 0 good lines; first bad: null; stats {"traps": 2, "executed": 0, "cleared": 0, "ambiguous": 0, "rewound": 0}
+
+### Failures of the older version that is woken for comparison: 2
+
+- `transplant@e36101c4bd8b`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 7763 64-Core Processor (`51882691441/res-tgt-4`): dead after 0.15 s, 0 good lines; first bad: null; stats {"traps": 27, "executed": 0, "cleared": 0, "ambiguous": 0, "rewound": 0}
+- `transplant@e36101c4bd8b+cached`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 7763 64-Core Processor (`51882691441/res-tgt-4`): dead after 0.04 s, 0 good lines; first bad: null; stats {"traps": 2, "executed": 0, "cleared": 0, "ambiguous": 0, "rewound": 0}
+
+### Failures of plain CRIU between machines that both have AVX-512: 6
+
+- `criu`: **java** `snap-3/java/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`51882691441/res-ctl-15`): wrong line after 0.35 s, 1568 good lines; first bad: {"line": 1568, "got": "#", "want": "59596 b46fd291ea099c0b"}
+- `criu`: **java** `snap-3/java/1`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`51882691441/res-ctl-15`): wrong line after 0.23 s, 779 good lines; first bad: {"line": 779, "got": "#", "want": "68145 c580476801641ed8"}
+- `criu`: **java** `snap-3/java/2`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`51882691441/res-ctl-15`): wrong line after 0.31 s, 1261 good lines; first bad: {"line": 1261, "got": "#", "want": "74555 7e9ee97956bd1d7e"}
+- `criu`: **llama** `snap-4/llama/0`, from Intel(R) Xeon(R) 6975P-C, woken on AMD EPYC 9V45 96-Core Processor with AVX-512 (`51882691441/res-ctl-16`): dead after 0.0 s, 0 good lines; first bad: null; kernel ['llm[1460943]: segfault at 100000070 ip 00007f8cfe38bfd4 sp 00007ffdb588bed8 error 4 in libggml-base.so[29fd4,7f8cfe373000+6a000] likely on CPU 3 (core 1, socket 0)']
+- `criu`: **in_handler** `snap-11/in_handler/0`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`51884583887/res-ctl-2`): wrong line, 17741 good lines; first bad: {"line": 0, "got": "m 2098 9d15926cfce10469", "want": "m 2098 0796e8761444edc2", "stream": "m"}
+- `criu`: **in_handler** `snap-11/in_handler/2`, from INTEL(R) XEON(R) PLATINUM 8573C, woken on AMD EPYC 9V74 80-Core Processor with AVX-512 (`51884583887/res-ctl-2`): wrong line, 17731 good lines; first bad: {"line": 0, "got": "m 5150 78627ca1bf12a53d", "want": "m 5150 913dc1343ed7cbff", "stream": "m"}
+
+Not captured: 2. Program and machine pairs not reached before the time limit: 0. See the tables of the runs.
+
+### Moves between two CPUs that both have AVX-512
+
+Watched for 15 s after each wake, not 30 s as in the main runs.
+
+| Run | Program | Direction | Plain CRIU | transplant |
+|---|---|---|---:|---:|
+| [51889974351](records/51889974351/table.md) | in_handler frozen inside | AMD to AMD | 12 of 12 | 12 of 12 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen inside | AMD to Intel | 0 of 14 | 14 of 14 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen inside | Intel to AMD | 0 of 12 | 12 of 12 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen inside | Intel to Intel | 14 of 14 | 14 of 14 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen outside | AMD to AMD | 6 of 6 | 6 of 6 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen outside | AMD to Intel | 7 of 7 | 7 of 7 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen outside | Intel to AMD | 6 of 6 | 6 of 6 |
+| [51889974351](records/51889974351/table.md) | in_handler frozen outside | Intel to Intel | 7 of 7 | 7 of 7 |
+| [51889974351](records/51889974351/table.md) | torch_tf | AMD to AMD | 18 of 18 | 18 of 18 |
+| [51889974351](records/51889974351/table.md) | torch_tf | AMD to Intel | 0 of 21 | 21 of 21 |
+| [51889974351](records/51889974351/table.md) | torch_tf | Intel to AMD | 18 of 18 | 18 of 18 |
+| [51889974351](records/51889974351/table.md) | torch_tf | Intel to Intel | 21 of 21 | 21 of 21 |
+
+### Time to the first new line in the fourth run
+
+Milliseconds, medians. "Older version" is that of the third run, woken in the same jobs on the same snapshots; it is the comparison that counts. The published numbers of the third run come from other machines.
+
+| Program | Fresh start | First wake: third run | older version | **this version** | older / this | Second wake: third run | older version | **this version** | older / this | Third wake |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bash_loop | 2 | 36 | 38 | 38 | 1.03 | 20 | 21 | 22 | 0.96 | 21 |
+| perl_text | 2 | 37 | 38 | 38 | 1.01 | 20 | 20 | 21 | 0.98 | 20 |
+| py_idle | 13 | 54 | 50 | 52 | 0.97 | 25 | 22 | 22 | 1.00 | 24 |
+| py_json | 21 | 51 | 53 | 52 | 1.01 | 38 | 37 | 38 | 0.97 | 37 |
+| py_sqlite | 17 | 61 | 62 | 62 | 0.99 | 38 | 38 | 40 | 0.96 | 41 |
+| np_blas | 80 | 128 | 130 | 126 | 1.02 | 66 | 66 | 68 | 0.98 | 69 |
+| np_blas_mt | 124 | 192 | 190 | 196 | 1.00 | 102 | 100 | 102 | 0.99 | 93 |
+| np_sort | 77 | 468 | 448 | 459 | 0.98 | 100 | 98 | 98 | 1.00 | 98 |
+| np_ufunc | 76 | 90 | 90 | 90 | 1.00 | 68 | 68 | 68 | 0.99 | 68 |
+| torch_mlp | 1094 | 376 | 382 | 378 | 1.00 | 148 | 151 | 153 | 1.01 | 151 |
+| torch_tf | 4059 | 539 | 804 | 531 | 1.01 | 248 | 248 | 245 | 1.00 | 254 |
+| torch_conv | 1127 | 502 | 490 | 502 | 1.00 | 179 | 174 | 176 | 0.99 | 176 |
+| node_json | 23 | 116 | 117 | 118 | 0.99 | 60 | 61 | 63 | 0.99 | 56 |
+| java | 111 | 273 | 267 | 277 | 0.98 | 152 | 150 | 152 | 0.98 | 158 |
+| redis | 127 | 93 | 94 | 96 | 0.97 | 64 | 65 | 65 | 1.01 | 64 |
+| sqlite_cli | 13 | 85 | 84 | 85 | 1.00 | 36 | 35 | 36 | 0.97 | 36 |
+| gzip | 67 | 118 | 128 | 112 | 0.99 | 44 | 43 | 42 | 0.98 | 41 |
+| zstd | 61 | 130 | 130 | 132 | 0.98 | 58 | 58 | 58 | 1.02 | 58 |
+| xz | 115 | 137 | 140 | 139 | 1.01 | 64 | 61 | 66 | 0.95 | 64 |
+| openssl | 7 | 54 | 56 | 57 | 0.98 | 42 | 42 | 43 | 0.97 | 41 |
+| x264 | 194 | 425 | 424 | 424 | 1.00 | 194 | 194 | 198 | 0.96 | 200 |
+| x265 | 226 | 660 | 656 | 660 | 0.99 | 207 | 201 | 203 | 0.99 | 204 |
+| ffmpeg_av1 | 55 | 267 | 320 | 264 | 1.01 | 213 | 214 | 217 | 0.99 | 221 |
+| llama | 278 | 195 | 195 | 202 | 1.03 | 129 | 131 | 127 | 0.99 | 129 |
+| llama_avx512 | 292 | 398 | 379 | 398 | 0.97 | 304 | 292 | 289 | 1.00 | 302 |
+| go_hash | 2 | 44 | 47 | 44 | 1.04 | 40 | 38 | 40 | 0.96 | 38 |
+
+Over the real programs: median of the first wakes 0.13 s with the older version and 0.13 s with this one, of the second wakes 0.066 s and 0.067 s. "older / this" is the median over pairs from the same snapshot; its geometric mean over the programs is 1.00 for first and 0.98 for second wakes. Third wakes were made for one snapshot in three.
 <!-- fourth registered run: end -->
 
 ### What these numbers do and do not say

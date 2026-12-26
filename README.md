@@ -13,12 +13,12 @@ program anyway. It goes on where it stopped, with the same output.
 In [evaluations registered beforehand](eval/RESULTS.md), 26 real programs (among them Redis, Node.js, Java, SQLite, ffmpeg, PyTorch training and a language model) were
 frozen 310 times on servers with AVX-512 and woken on machines without:
 
-| Went on with exactly the output of the original | first run | second run | third run: today's version, same snapshots |
-|---|---:|---:|---:|
-| `transplant` | **156 of 156** | **153 of 154** | **153 of 154** |
-| CRIU alone | 0 of 156 | 0 of 154 | 0 of 154 |
+| Went on with exactly the output of the original | first run | second run | third run, same snapshots | fourth run, same snapshots: today's version |
+|---|---:|---:|---:|---:|
+| `transplant` | **156 of 156** | **153 of 154** | **153 of 154** | **153 of 154** |
+| CRIU alone | 0 of 156 | 0 of 154 | 0 of 154 | 0 of 154 |
 
-The one failure is a snapshot that CRIU had already damaged: it does not save the state of Intel's matrix unit (AMX). The price of a wake is speed: 0.72 times that of the same program
+The one failure is a snapshot that CRIU had already damaged: it does not save the state of Intel's matrix unit (AMX). The price of a wake is speed: 0.71 times that of the same program
 started fresh on the new CPU, on average; many run at full speed, the slowest at a quarter. A program that has been woken before is back in 0.02 to 0.3 seconds: PyTorch training
 in 0.25 s instead of 4.2 s from scratch.
 
@@ -33,6 +33,8 @@ Signals sent to `transplant` go to the program, and its exit code comes back, so
 
 Build: `rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl`. The static build matters: the
 tool maps itself into the program it helps. The CPU needs AVX2, FMA and BMI2.
+
+How and why, in eight pages: [the paper](paper/paper.pdf) (a draft).
 
 ## How it works
 
@@ -53,11 +55,11 @@ and does not trap. `src/xlate.rs` explains how the translation finds out.
 ## Same features, other numbers
 
 `rcpps` and `rsqrtps` return approximations, and AMD and Intel use different tables. A program moved between them goes on with other numbers, without any
-error, even if both CPUs have AVX-512. We measured it on PyTorch training a small transformer: moved from AMD to Intel with plain CRIU, 0 of 45 wakes
-printed what the original went on to print; every other direction was right, 141 of 141. The cause is one kernel that Intel MKL picks on AMD CPUs
+error, even if both CPUs have AVX-512. We measured it on PyTorch training a small transformer: moved from AMD to Intel with plain CRIU, 0 of 66 wakes
+printed what the original went on to print; every other direction was right, 198 of 198. The cause is one kernel that Intel MKL picks on AMD CPUs
 ([how we know](eval/vendor/README.md)).
 
-`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. With it, 45 of 45 wakes
+`transplant wake` therefore replaces these instructions by the exact table of the CPU the snapshot comes from. With it, 66 of 66 wakes
 of the same snapshots went on exactly as on the source machine. The tables agree with the hardware on all
 2<sup>32</sup> inputs of both instructions, on every Intel and AMD CPU we could test. The idea is not new: Robert O'Callahan described the difference and this
 remedy for recorded programs in [2021](https://robert.ocallahan.org/2021/09/emulating-amd-rsqrtss-etc-on-intel.html). Here it is applied to live ones.
@@ -69,15 +71,15 @@ Everything ran on GitHub's free machines and can be repeated from the workflows.
 [registered](eval/PLAN.md) before each run. [`eval/RESULTS.md`](eval/RESULTS.md) has the result for each program, and `eval/records` the raw records. A wake passes if the program is
 alive after 30 seconds (15 for the moves between machines with AVX-512) and every line it has printed equals what the original went on to print.
 
-| Snapshots woken | first run (18f6a0c) | second run (de3feb8) | third run (e36101c), snapshots of the second | CRIU alone |
-|---|---:|---:|---:|---:|
-| 26 real programs, on CPUs without AVX-512 | 156 of 156 | 153 of 154 | 153 of 154 | 0 |
-| 4 programs built to be difficult | 24 of 24 | 24 of 24 | 24 of 24 | 0 |
-| the same a second time, with the translations kept from the first | 180 of 180 | 177 of 178 | 177 of 178 | |
-| PyTorch training, moved from AMD to Intel, both with AVX-512 | 30 of 30 | 15 of 15 | | 0 of 45 |
-| frozen inside a signal handler, moved between AMD and Intel, both with AVX-512 | 30 of 30 | 32 of 32 | | 0 of 62 |
+| Snapshots woken | first run (18f6a0c) | second run (de3feb8) | third run (e36101c), snapshots of the second | fourth run (7be7fd4), the same snapshots | CRIU alone |
+|---|---:|---:|---:|---:|---:|
+| 26 real programs, on CPUs without AVX-512 | 156 of 156 | 153 of 154 | 153 of 154 | 153 of 154 | 0 |
+| 4 programs built to be difficult | 24 of 24 | 24 of 24 | 24 of 24 | 24 of 24 | 0 |
+| the same a second time, with the translations kept from the first | 180 of 180 | 177 of 178 | 177 of 178 | 177 of 178 | |
+| PyTorch training, moved from AMD to Intel, both with AVX-512 | 30 of 30 | 15 of 15 | | 21 of 21 | 0 of 66 |
+| frozen inside a signal handler, moved between AMD and Intel, both with AVX-512 | 30 of 30 | 32 of 32 | | 26 of 26 | 0 of 88 |
 
-**Speed** against a fresh start of the same program on the same machine, which then uses its own AVX2 code: 0.72 on average (geometric mean) in the third run, 0.71 in the second, 0.50 in the first. By program, second run:
+**Speed** against a fresh start of the same program on the same machine, which then uses its own AVX2 code: 0.71 on average (geometric mean) in the fourth run, 0.72 in the third, 0.71 in the second, 0.50 in the first. By program, second run:
 
 | | |
 |---|---|
@@ -86,12 +88,14 @@ alive after 30 seconds (15 for the moves between machines with AVX-512) and ever
 | 0.45 to 0.7 | SQLite in Python, PyTorch MLP (0.96 if frozen on AMD, 0.34 on Intel), x264, OpenSSL, PyTorch convolutions, x265, NumPy products with several threads |
 | 0.25 to 0.35 | NumPy functions, NumPy sorting |
 
-**Start-up**, third run: time from starting the wake, CRIU's restore included, to the first new line of output, beside the version before on the same snapshots and machines. Files were in memory.
+**Start-up**, third run: time from starting the wake, CRIU's restore included, to the first new line of output, beside the version of the second run on the same snapshots and machines. Files were in memory.
 
-| Median over 26 programs | version before | today |
+| Median over 26 programs | second run's version | third run's |
 |---|---:|---:|
 | first wake of a snapshot | 0.18 s | 0.13 s |
 | later wakes | 0.15 s | **0.065 s** |
+
+Today's version, beside the third run's in the same way, starts as fast: 0.13 and 0.067 s.
 
 A snapshot pays off for programs that start slowly: PyTorch training a transformer needs 4.2 s from scratch, 0.54 s for its first wake and 0.25 s for later ones. Later wakes are ahead of a fresh start
 in 13 of the 26 programs; those that start within a few milliseconds are faster from scratch.

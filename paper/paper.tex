@@ -29,7 +29,7 @@ went on to print exactly what the original printed; the one that did not had bee
 \EvalSpeedMin{} and \EvalSpeedMax{} times the speed of a fresh start on the new CPU, \EvalSpeed{} on average.
 
 The same work exposed two quieter failures between CPUs that both have AVX-512. AMD and Intel return different approximations for two old instructions, so a
-restored PyTorch training run silently goes on with other numbers: none of 45 wakes from AMD on Intel kept its results. And a process frozen
+restored PyTorch training run silently goes on with other numbers: none of 66 wakes from AMD on Intel kept its results. And a process frozen
 inside a signal handler carries registers in a format that differs even between models of one vendor. \sys{} repairs both.
 \end{abstract}
 
@@ -204,7 +204,7 @@ comes from the other vendor, \sys{} finds these instructions in the functions of
 on each, and translates the functions that are reached, with a table lookup in place of the instruction. In our PyTorch process these are \TorchApprox{} instructions; another
 \TorchUnsure{} places have the right bytes but lie outside known functions, and are counted and left alone. This works on CPUs with AVX-512 as well, where
 everything else runs natively. The tables agree with the hardware for all $2^{32}$ inputs on both vendors. With them, \EvalDriftAmdIntelOurs{} wakes from AMD on Intel
-went on exactly as on the source machine. In the first evaluation it was \EvalFirstDriftAmdIntelOurs, with CRIU alone \EvalFirstDriftAmdIntelCriu. These wakes, and those of the next paragraph, were watched for 15 seconds.
+went on exactly as on the source machine. In the first evaluation it was \EvalFirstDriftAmdIntelOurs, in the fourth \EvalFourthDriftAmdIntelOurs. With CRIU alone it was none of 66 in the three together. These wakes, and those of the next paragraph, were watched for 15 seconds.
 
 The goal is that a program goes on as it would have on the CPU it came from, not that it equals a fresh start on the new one: MKL's choice was made and stays.
 The x87 functions also differ between vendors, by one unit in the last of 64 places. There is no table for those; \sys{} says when it meets one.
@@ -280,7 +280,7 @@ then notices: what \S\ref{sec:state} is about.
 
 \begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4pt}
 \EvalStartTable
-\caption{Third evaluation: milliseconds to the first new line of output, medians, for a fresh start and for wakes with the version of the second evaluation (older) and today's (newer), on the same snapshots and machines.}\label{tab:start}
+\caption{Third evaluation: milliseconds to the first new line of output, medians, for a fresh start and for wakes with the version of the second evaluation (older) and that of the third (newer), on the same snapshots and machines.}\label{tab:start}
 \end{table}
 
 The third evaluation, with a faster start, on the snapshots of the second, had the same result: \EvalThirdPass{} and \EvalThirdPassConstructed, the same snapshot failed, and speed was \EvalThirdSpeed{} of a fresh start.
@@ -304,7 +304,7 @@ whose state CRIU does not save. Programs that use \ins{gs} themselves are only i
 \textbf{Interrupted system calls} are continued, but a wait with a time limit may last up to twice as long, and calls with lists of buffers may return early.
 \textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s in a virtual machine.
 \textbf{Rewriting} relies on finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
-\textbf{Evidence.} Of 26 machines without AVX-512 in the three evaluations, 24 were of one model; the other two hide the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
+\textbf{Evidence.} Of 35 machines without AVX-512 in the four evaluations, 33 were of one model; the other two hide the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.
 
 \section{Related work}
 \paragraph{Translating vector extensions.} Dr.avx~\cite{tang2026dravx} translates AVX-512 to AVX2 in DynamoRIO~\cite{bruening2003},
