@@ -34,7 +34,7 @@ Signals sent to `transplant` go to the program, and its exit code comes back, so
 Build: `rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl`. The static build matters: the
 tool maps itself into the program it helps. The CPU needs AVX2, FMA and BMI2.
 
-How and why, in eight pages: [the paper](paper/paper.pdf) (a draft).
+How and why, in eight pages and a list of sources: [the paper](paper/paper.pdf) (a draft).
 
 ## How it works
 
@@ -64,6 +64,9 @@ of the same snapshots went on exactly as on the source machine. The tables agree
 2<sup>32</sup> inputs of both instructions, on every Intel and AMD CPU we could test. The idea is not new: Robert O'Callahan described the difference and this
 remedy for recorded programs in [2021](https://robert.ocallahan.org/2021/09/emulating-amd-rsqrtss-etc-on-intel.html). Here it is applied to live ones.
 The x87 functions (`fsin`, `fpatan`, ...) differ too, in the last of 64 bits; there is no table for those, so the tool says when a program uses one.
+
+A program that is frozen inside a signal handler has a second problem between such machines: the registers on its stack are in a format that differs between CPUs. This is known as well; Andrei Vagin describes it
+and is [working on it in the Linux kernel](https://lwn.net/Articles/1096704/), for CPUs of one vendor. `transplant` handles it from outside, between vendors too.
 
 ## Measured
 
@@ -98,20 +101,21 @@ alive after 30 seconds (15 for the moves between machines with AVX-512) and ever
 Today's version, beside the third run's in the same way, starts as fast: 0.13 and 0.067 s.
 
 A snapshot pays off for programs that start slowly: PyTorch training a transformer needs 4.2 s from scratch, 0.54 s for its first wake and 0.25 s for later ones. Later wakes are ahead of a fresh start
-in 13 of the 26 programs; those that start within a few milliseconds are faster from scratch.
+in 13 of the 26 programs, first wakes in 5; most of these programs start in less than 0.1 s, which a wake can hardly beat.
 
 **Other tools**, attached to the restored programs, on the 156 snapshots of the first run. Neither was made for this.
 - Intel's emulator [SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) got 132 through; in those wakes it printed an eighth as many lines per second as `transplant` (first version). If no thread
   had been frozen at or near AVX-512 code, that was 120 of 124. If one had, it was 12 of 32, and most of the others went on with wrong output, probably because CRIU cannot bring back registers the CPU does not have.
-- [Dr.avx](https://github.com/solecnugit/Dr.avx), which translates AVX-512 to AVX2 for programs it accompanies from their start, got 5 through. In 58 of all 180 wakes it could not attach to every process.
+- [Dr.avx](https://github.com/solecnugit/Dr.avx), which translates AVX-512 to AVX2 for programs it accompanies from their start, got 5 through. In 58 of all 180 wakes it could not attach to every process, and 106 left a report of a crash inside DynamoRIO, whose attaching is experimental.
 
-**Language model.** SmolLM2-360M in llama.cpp, frozen in mid-sentence on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
+**Language model.** SmolLM2-360M in llama.cpp, frozen while it was writing on two CPU models: 12 of 12 wakes finished the text exactly. Its AVX-512 build writes 56 tokens a second under `transplant`, a build for AVX2 70
 ([run](https://github.com/yafi-s/transplant/actions/runs/51824521210)).
 
 **Loops.** 16 numerical loops, compiled for AVX-512 and translated, take as long as the same loops compiled for AVX2 (1.00 times on average, 0.53 to 1.71 for single loops); 1.14 times if the AVX2 build
 unrolls its loops, which compilers do not do by default ([`bench`](bench), [run](https://github.com/yafi-s/transplant/actions/runs/51837697999)).
 
-**What this does not show.** Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each of the first two runs. Thirty correct seconds
+**What this does not show.** We developed `transplant` with the same 26 programs, most of them running short loops that we wrote, so other programs may still show faults. We did not compare it with the simplest alternatives, one snapshot
+for each type of CPU or a start with AVX-512 masked; if you can choose those beforehand, do. Nearly all wakes on CPUs without AVX-512 were on one model, the AMD EPYC 7763; none was on an Intel CPU. The snapshots come from 60 starts of 30 programs in each of the first two runs. Thirty correct seconds
 are thirty correct seconds. Earlier versions did fail, with wrong results as well; [`eval/RESULTS.md`](eval/RESULTS.md) lists those runs too.
 
 ## Tested
@@ -126,7 +130,7 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
 - 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
 - What random programs cannot see has 98 tests of its own (`tests/arrive.sh`, `vendor.sh`, `wakes.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
-  translation, threads that end, code that changes, libraries that replace each other, later wakes in which a program does something else than in the first. 93 of them were seen to fail on a version before their fix.
+  translation, threads that end, code that changes, libraries that replace each other, later wakes in which a program does something else than in the first. 92 of them were seen to fail on a version before their fix.
 - 13 checks from outside (`outside.sh`): signals sent to the tool reach the program, its exit code comes back, and it inherits what it would inherit without the tool.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; for

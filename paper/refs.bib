@@ -68,7 +68,6 @@
 @misc{crac_cpu, author={{CRaC project}}, title={{CPU} features}, url={https://github.com/CRaC/docs/blob/master/cpu-features.md}}
 @misc{azul_cpu, author={{Azul}}, title={{CRaC} {CPU} features}, url={https://docs.azul.com/core/crac/cpu-features}}
 @misc{modal_docs, author={{Modal}}, title={Memory Snapshots}, url={https://modal.com/docs/guide/memory-snapshots}}
-@misc{modal_blog, author={Belotti, Jonathon}, title={Modal blog on memory snapshots}, year={2025}, url={https://modal.com/blog/mem-snapshots}}
 @misc{modal_gpu, author={Frye, Charles and Belotti, Jonathon and Bernhardsson, Erik and Bubna, Akshat}, title={Modal blog on serverless {GPUs}}, year={2026}, url={https://modal.com/blog/truly-serverless-gpus}}
 @misc{cerebrium, author={Hamdulay, Yaseen}, title={Reducing {GPU} Cold Starts with Memory Snapshots}, year={2026}, url={https://cerebrium.ai/blog/reducing-gpu-cold-starts-with-memory-snapshots-restoring-cuda-workloads-in-second}}
 @misc{gke_snap, author={{Google Cloud}}, title={{GKE} Pod snapshots}, url={https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots}}
@@ -103,3 +102,12 @@
 @misc{numpy_simd, author={{NumPy}}, title={{CPU} build options}, url={https://numpy.org/doc/stable/reference/simd/build-options.html}}
 @misc{pytorch_dispatch, author={{PyTorch}}, title={{ATen} DispatchStub.cpp}, url={https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/DispatchStub.cpp}}
 @misc{onednn_isa, author={{oneDNN}}, title={{CPU} dispatcher control}, url={https://github.com/uxlfoundation/oneDNN/blob/main/doc/performance/dispatcher_control.md}}
+@inproceedings{du2020catalyzer, author={Du, Dong and Yu, Tianyi and Xia, Yubin and Zang, Binyu and Yan, Guanglu and Qin, Chenggang and Wu, Qixuan and Chen, Haibo}, title={Catalyzer: Sub-millisecond Startup for Serverless Computing with Initialization-less Booting}, booktitle={ASPLOS}, pages={467--481}, year={2020}, url={https://doi.org/10.1145/3373376.3378512}}
+@inproceedings{silva2020prebaking, author={Silva, Paulo and Fireman, Daniel and Pereira, Thiago Emmanuel}, title={Prebaking Functions to Warm the Serverless Cold Start}, booktitle={Middleware}, pages={1--13}, year={2020}, url={https://doi.org/10.1145/3423211.3425682}}
+@inproceedings{ustiugov2021reap, author={Ustiugov, Dmitrii and Petrov, Plamen and Kogias, Marios and Bugnion, Edouard and Grot, Boris}, title={Benchmarking, Analysis, and Optimization of Serverless Function Snapshots}, booktitle={ASPLOS}, year={2021}, url={https://doi.org/10.1145/3445814.3446714}}
+@inproceedings{ao2022faasnap, author={Ao, Lixiang and Porter, George and Voelker, Geoffrey M.}, title={{FaaSnap}: {FaaS} Made Fast Using Snapshot-based {VMs}}, booktitle={EuroSys}, pages={730--746}, year={2022}, url={https://doi.org/10.1145/3492321.3524270}}
+@inproceedings{holmes2026spice, author={Holmes, Ben and Dinis, Baltasar and Honcharuk, Lana and Fried, Joshua and Belay, Adam}, title={Rethinking Process Snapshots for Near-Warm Serverless Cold Starts}, booktitle={OSDI}, pages={2007--2025}, year={2026}, url={https://www.usenix.org/conference/osdi26/presentation/holmes}}
+@misc{modal_blog, author={Belotti, Jonathon}, title={Memory snapshots: Checkpoint/restore for sub-second startup}, howpublished={Modal blog}, year={2025}, url={https://modal.com/blog/mem-snapshots}}
+@misc{kratochvil2023ifunc, author={Kratochvil, Jan}, title={{RFC}: Provide a function to reset {IFUNC} {PLTs}}, howpublished={libc-alpha mailing list}, year={2023}, url={https://sourceware.org/pipermail/libc-alpha/2023-March/146076.html}}
+@misc{vagin2026reply, author={Vagin, Andrei}, title={Re: x86/fpu: Allow restoring signal frames with larger xstate\_size}, howpublished={Linux kernel mailing list, 30 June}, year={2026}, url={https://lkml.iu.edu/2606.3/12838.html}}
+@misc{vagin2026frames, author={Vagin, Andrei}, title={x86/fpu: Restore and reinforce signal frame portability}, howpublished={Linux kernel mailing list, version 7, 24 September}, year={2026}, url={https://lwn.net/Articles/1096704/}}

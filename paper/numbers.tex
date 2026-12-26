@@ -15,7 +15,8 @@
 \newcommand{\MutantsNone}{18}    % same: no visible effect, each with a reason
 \newcommand{\StressRuns}{7{,}244}    % run 51877998004, 7be7fd4: 71 programs of arrive.sh once and 24 times more with ten at a time, 23 of vendor.sh, 13 checks of outside.sh, on four EPYC 7763
 \newcommand{\ArriveTests}{98}    % tests/arrive.sh (71), vendor.sh with wakes.sh (23) and frozen.sh (4)
-\newcommand{\ArriveFailed}{93}    % seen to fail before a fix: 66, 23 and 4 (runs 51863274514, 51872310405 and 51878009641 for the last 22)
+\newcommand{\ArriveMany}{71}    % tests/arrive.sh
+\newcommand{\ArriveFailed}{92}    % seen to fail before a fix: 66, 22 and 4 (runs 51863274514, 51872310405 and 51878009641 for the last 21; no record of a failure of children_again was kept)
 \newcommand{\Kernels}{16}                  % bench/kernels.c
 \newcommand{\KernelMean}{1.00}    % workflow bench, run 51837697999, code of de3feb8, four machines without AVX-512, three rounds each: 0.99 to 1.00
 \newcommand{\KernelMin}{0.53}    % same, single loops, median of the twelve rounds; single rounds from 0.51
