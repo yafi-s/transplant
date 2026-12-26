@@ -36,10 +36,13 @@ case $1 in
         for p in $ALL; do (touch go; $(how_to_start $p); echo "$p by itself: $(cat result)"; cat detail 2> /dev/null; rm -f go result detail)
             for i in $(seq $N); do rm -f values; at=$((${at:-300000} + 200)); echo $at > /proc/sys/kernel/ns_last_pid; # numbers that are free on the other machine
                  setsid $(how_to_start $p) < /dev/null > /dev/null 2>&1 & P=$!; [ $p != pending_signal ] && until [ -s values ]; do sleep 0.05; done; sleep 0.$((i * 13 % 70 + 20)); [ $p = pending_signal ] && { kill -STOP $P; kill -USR1 $P; }; mkdir $p.$i
-                criu dump -t $P -D $p.$i --cpu-cap=cpu -o dump.log && echo "$p, snapshot $i" || { tail -3 $p.$i/dump.log; kill -9 $P; rm -rf $p.$i; }; done; done; mv values values.before ;;
+                criu dump -t $P -D $p.$i --cpu-cap=cpu -o dump.log && echo "$p, snapshot $i" && echo $P > $p.$i/pid || { tail -3 $p.$i/dump.log; kill -9 $P; rm -rf $p.$i; }; done; done; mv values values.before ;;
     wake) T=$(realpath "$2"); shift 2; cd $W || exit 2; touch go; bad=0
         for p in ${@:-$ALL second_wakes}; do [ $p = second_wakes ] && { second_wakes; continue; }; for how in on off; do [ $how = off ] && [ $p != library_choices ] && continue; n=0; b=0
-            for d in $p.*/; do rm -f result detail $d/transplant*cache; TRANSPLANT_REDISPATCH=$how TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout 90 "$T" wake $d > /dev/null 2> err; e=$?; n=$((n + 1)); got="$(cat result 2> /dev/null), exit $e"
+            for d in $p.*/; do rm -f result detail $d/transplant*cache
+                # It was stopped when it was frozen, and stays so until somebody lets it go on. Not at once: that has to be so after a while, too.
+                [ $p = pending_signal ] && { sleep 1; grep -q "^State:.[Tt]" /proc/$(cat $d/pid)/status && touch stood; for i in 1 2 3 4 5 6; do kill -CONT $(cat $d/pid); sleep 1; done; } 2> /dev/null &
+                rm -f stood; TRANSPLANT_REDISPATCH=$how TRANSPLANT_STATS=1 TRANSPLANT_SOURCE=none timeout -k 5 90 "$T" wake $d > /dev/null 2> err; e=$?; n=$((n + 1)); got="$(cat result 2> /dev/null), exit $e"; [ $p = pending_signal ] && [ ! -e stood ] && got="$got, and it did not stay stopped"
                 k=$(sed -n 's/^transplant: \([0-9]*\) functions of the C library replaced.*/\1/p' err); [ $p != pending_signal ] && { [ $how = on ] && [ "${k:-0}" -lt 20 ] && got="$got, only ${k:-0} functions replaced"; [ $how = off ] && [ -n "$k" ] && got="$got, replaced although switched off"
                     # Are they the ones that a program started here gets?
                     [ $how = on ] && { fresh=$(./fresh_choice $(sed -n 's/^transplant:   \([^ ]*\) 0x[0-9a-f]* -> \(0x[0-9a-f]*\) in .*libc\.so.*/\1 \2/p' err)); f=$(echo "$fresh" | tail -1); [ "${f%% *}" -ge 20 ] && [ "${f%% *}" = "$(echo "$f" | cut -d' ' -f3)" ] || got="$got, $(echo $fresh | cut -c1-300)"; }; }

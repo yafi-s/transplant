@@ -184,14 +184,16 @@ the other runs, and they are reported whatever comes out.
 
 ## Fourth registered run
 
-Written before it started, and after the results of the first three were known. After the third run two reviews of the supervisor found more faults, each shown with a program: eight in e36101c, and, when the corrections were reviewed in their turn, eight more, nearly all of
-them old; one came up in the tests between the two (commits b15c835, 34cd368 and @TOOL7@ list them). Correcting them changed how the supervisor reaches a program's memory, what it does when a system call is interrupted, and what a wake keeps for the next one and when it puts that in
-place. So the results of the third run do not hold for the corrected version, which is the one we publish. The question is whether it does as well. Its results are not added to those of the other runs, and they are reported whatever comes out.
+Written before it started, and after the results of the first three were known. After the third run, reviewers looked for faults of the supervisor three times. A fault counted only if a program showed it. They found eight in e36101c, ten when the corrections of those
+were reviewed in their turn, and eight more with real programs; one came up in the tests in between. Nearly all were old. 25 are corrected (commits b15c835, 34cd368, 97a4289 and 7be7fd4 list them), two are limits that the README names. This changed how the supervisor reaches a
+program's memory, what it does when a system call is interrupted, what a wake keeps for the next one, when it puts that in place, and how restored processes are made to go on. So the results of the third run do not hold for the corrected version, which is the one we publish. The
+question is whether it does as well. Its results are not added to those of the other runs, and they are reported whatever comes out.
 
 - **Started once and stopped.** This run was first named with 34cd368 and started (51869003143, step 1). While it ran, the second review ended, and showed that 34cd368 was not the version to publish. We stopped the run with 16 of 21 jobs done and have not looked at
   what those had recorded. The plan is otherwise the same.
-- **The tool:** commit `@TOOL@`, on `dev/start`. Named on 2026-12-25, before the run started. Every step uses it, and it does not change.
-- **Its tests:** @TESTS@
+- **The tool:** commit `7be7fd45ffcffb41a6da21b974838eac797e29c2`, on `dev/start`. Named on 2026-12-25, before the run started. Every step uses it, and it does not change.
+- **Its tests:** we read the logs. `arrive`, `vendor` and the new `outside.sh`, 51877998004: all 71, 23 and 13 tests passed on four EPYC 7763, those of `arrive` 24 times more with ten at a time; 7,244 runs, no failure. 51878009641, on four more: 444 runs of 36 tests, no failure, where
+  e36101c failed in 376. `arrive` with frozen programs 51878021117: @FROZEN@. `native` 51878032736 passed. The translator is that of the third run; what has changed is the supervisor and what surrounds it (`src/trace.rs`, `main.rs`, `cache.rs`, `criu.rs`).
 - **What the faults mean for the earlier runs.** They concern programs that call `execve` from a thread, share memory between processes, wait with a time limit, transfer much at once to a slow reader, load other libraries in a later wake, or start processes after a wake that has
   the numbers of processes in an earlier one. The last kind could go on with wrong numbers and no message. The programs of this evaluation start processes only before they are frozen, if at all, and their output does not depend on the rest. We do not expect the other results to change.
 - **Snapshots, wakes, machines and the definition of success** are those of the third run, `criu`, `transplant`, a fresh start, `transplant+cached`, and `transplant+third` for one snapshot in three. The older version in the same jobs is now e36101c.
