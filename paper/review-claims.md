@@ -1,6 +1,6 @@
 # What a hostile reviewer found in README, paper and evaluation texts (2026-12-25)
 
-Not yet checked by a second reader. README has been corrected since; the paper has not.
+A record of what these texts looked like at the time (commit f622d90). README and the paper have been rewritten since, so the quotes and line numbers below no longer match them.
 
 ## The known silent corruption of upper halves is described as harmless, left out of the limits, and removed from the random test
 `paper/paper.tex` line 91, wrong result
