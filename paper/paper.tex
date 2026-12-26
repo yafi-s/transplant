@@ -247,8 +247,14 @@ what NumPy reads; a build that silently used the wrong vendor's table because CR
 adversarial review, in which a reviewer had to show each fault with a program, found more than fifty others, nearly all in the supervisor: hangs when a process ends during a translation, two threads on one breakpoint, a stale cache,
 children born while their parent's code was being changed. After the second evaluation, one of these small programs hung once on one cloud machine. We had run each of them once, on an idle machine. Running
 all of them dozens of times with ten at a time showed the cause and three more races within hours, all four of them old: a thread that calls \ins{execve} and changes its number, a system call that was to be repeated when the thread was stopped
-again, an event dropped because the process whose memory the thread shares had just ended, and a timer that rang while nobody was waiting. After these were fixed, \StressRuns{} runs passed.
-A trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
+again, an event dropped because the process whose memory the thread shares had just ended, and a timer that rang while nobody was waiting. 
+
+\paragraph{What the evaluations did not show.} After the third evaluation, which had gone as well as the second, reviewers looked for faults of the supervisor three more times, the last time with shells, compilers, NumPy and PyTorch. They showed 26, nearly all of them old.
+The worst gave wrong numbers without a message: in a later wake, a program started by the woken one had the process number of one in an earlier wake, and what had been kept for that number was put in place while the process was in the middle of \ins{execve}.
+Others cut a large \ins{write} short when a child process ended, or killed the program when the tool was asked to stop. The programs of our evaluation do none of this: they start processes only before they are frozen. A list of real programs that pass
+says little about what else programs do. We corrected 24 of the 26, name the others in \S\ref{sec:limits}, and evaluated again. Under load, \StressRuns{} runs of all tests passed.
+
+\paragraph{} A trial run before the first evaluation killed three PyTorch snapshots out of 36, because one thread of eight had not been told where its area was. Random
 tests check the state we thought of comparing.
 
 \section{Evaluation}\label{sec:eval}
@@ -277,7 +283,8 @@ then notices: what \S\ref{sec:state} is about.
 \caption{Third evaluation: milliseconds to the first new line of output, medians, for a fresh start and for wakes with the version of the second evaluation (older) and today's (newer), on the same snapshots and machines.}\label{tab:start}
 \end{table}
 
-The third evaluation, with today's version on the snapshots of the second, had the same result: \EvalThirdPass{} and \EvalThirdPassConstructed, the same snapshot failed, and speed was \EvalThirdSpeed{} of a fresh start.
+The third evaluation, with a faster start, on the snapshots of the second, had the same result: \EvalThirdPass{} and \EvalThirdPassConstructed, the same snapshot failed, and speed was \EvalThirdSpeed{} of a fresh start.
+The fourth, with the version corrected after that (\S\ref{sec:test}), again on these snapshots: \EvalFourthPass{} and \EvalFourthPassConstructed, speed \EvalFourthSpeed, first line after \EvalFourthFirstLine{} and \EvalFourthFirstLineAgain\,s (version before, beside it: \EvalFourthOldWoken{} and \EvalFourthOldAgain\,s).
 
 \paragraph{Rivals} ran beside the first version, on its snapshots. Intel's emulator SDE~\cite{intel_sde}, attached to the restored process, is the serious one: it passed \EvalFirstSde{} wakes of real programs,
 where \sys{} passed \EvalFirstSdeBeside. If no thread had been frozen at or near AVX-512 code, 120 of 124 passed. If one had, 12 of 32 did, and most others went on with wrong lines and no message. The likely reason, which
@@ -288,12 +295,13 @@ starting programs, not attaching to them, and we found nothing in its code that 
 \paragraph{A language model} (SmolLM2-360M in llama.cpp), frozen on two CPU models in the middle of a sentence and woken on an EPYC 7763, wrote the rest of the text exactly as the original did
 in 12 of 12 wakes. Started there under \sys{}, its AVX-512 build writes 56 tokens a second, against 70 for a build that uses AVX2.
 
-\section{Limits}
+\section{Limits}\label{sec:limits}
 \textbf{Upper halves} written by code outside translated functions are followed by evidence, not by observation (\S\ref{sec:state}).
 \textbf{Other extensions.} Only AVX-512 without its half-precision part is replaced, and \ins{serialize}. A program that uses any other instruction the new CPU lacks dies as before, and so does one that uses AMX,
 whose state CRIU does not save. Programs that use \ins{gs} themselves are only interpreted.
 \textbf{Handlers} that read the AVX-512 part of the saved registers find none. One that changes a lower half there changes only that.
 \textbf{Approximations} are replaced in functions with known bounds; elsewhere they are counted, not replaced.
+\textbf{Interrupted system calls} are continued, but a wait with a time limit may last up to twice as long, and calls with lists of buffers may return early.
 \textbf{Attached.} The supervisor stays, so the process cannot be debugged at the same time. A signal with a handler costs about \SignalCost\,\textmu s in a virtual machine.
 \textbf{Rewriting} relies on finding instruction boundaries; where function bounds are unknown we follow the code, and refuse if two paths disagree.
 \textbf{Evidence.} Of 26 machines without AVX-512 in the three evaluations, 24 were of one model; the other two hide the feature. None was from Intel. Thirty seconds show that a program goes on correctly for thirty seconds.

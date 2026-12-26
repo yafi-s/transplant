@@ -13,9 +13,9 @@
 \newcommand{\Mutants}{185}    % tests/MUTANTS.md, runs 51824544695, 51827068354, 51830495586, 51833207215
 \newcommand{\MutantsCaught}{167}    % same: 165 by random programs, 2 only by a recorded one
 \newcommand{\MutantsNone}{18}    % same: no visible effect, each with a reason
-\newcommand{\StressRuns}{4{,}320}    % workflow arrive, run 51846802459: 60 programs, 24 times each with ten at a time, on three EPYC 7763; 2,520 more on a Ryzen 7 5800X
-\newcommand{\ArriveTests}{76}    % tests/arrive.sh (60), vendor.sh (12) and frozen.sh (4)
-\newcommand{\ArriveFailed}{71}    % seen to fail before a fix: 55, 12 and 4
+\newcommand{\StressRuns}{7{,}244}    % run 51877998004, 7be7fd4: 71 programs of arrive.sh once and 24 times more with ten at a time, 23 of vendor.sh, 13 checks of outside.sh, on four EPYC 7763
+\newcommand{\ArriveTests}{98}    % tests/arrive.sh (71), vendor.sh with wakes.sh (23) and frozen.sh (4)
+\newcommand{\ArriveFailed}{93}    % seen to fail before a fix: 66, 23 and 4 (runs 51863274514, 51872310405 and 51878009641 for the last 22)
 \newcommand{\Kernels}{16}                  % bench/kernels.c
 \newcommand{\KernelMean}{1.00}    % workflow bench, run 51837697999, code of de3feb8, four machines without AVX-512, three rounds each: 0.99 to 1.00
 \newcommand{\KernelMin}{0.53}    % same, single loops, median of the twelve rounds; single rounds from 0.51
@@ -23,4 +23,4 @@
 \newcommand{\KernelUnrolled}{1.14}    % same: against the build with -funroll-loops -fvariable-expansion-in-unroller, 1.14 to 1.15
 \newcommand{\TorchApprox}{946}             % instructions given a breakpoint in a woken PyTorch process, eval run 51752251449
 \newcommand{\TorchUnsure}{1{,}293}         % same run
-\newcommand{\SignalCost}{300}    % bench/signals.c, e36101c, Ryzen 7 5800X under WSL 2: 230 to 337, medians of nine rounds, three runs; 372 to 497 with 18f6a0c
+\newcommand{\SignalCost}{300}    % bench/signals.c, 7be7fd4, Ryzen 7 5800X under WSL 2: 225 to 333, medians of nine rounds, three runs; the same with e36101c; 372 to 497 with 18f6a0c

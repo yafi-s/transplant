@@ -29,6 +29,8 @@ transplant run -- PROGRAM ARGS                       # start a program that cont
 transplant inspect SNAPSHOT                          # the AVX-512 state a snapshot holds
 ```
 
+Signals sent to `transplant` go to the program, and its exit code comes back, so it can stand where the program stood. A program that was stopped when it was frozen stays stopped until somebody continues it.
+
 Build: `rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl`. The static build matters: the
 tool maps itself into the program it helps. The CPU needs AVX2, FMA and BMI2.
 
@@ -119,12 +121,15 @@ are thirty correct seconds. Earlier versions did fail, with wrong results as wel
   program's code while it runs; all 35,693 changes were noticed.
 - 185 deliberate bugs in the translator (`tools/mutants.py`): 167 were caught, the other 18 have no visible effect, each for a reason that is written down
   ([tests/MUTANTS.md](tests/MUTANTS.md)).
-- What random programs cannot see has 76 tests of its own (`tests/arrive.sh`, `vendor.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
-  translation, threads that end, code that changes, libraries that replace each other. 71 of them were seen to fail on a version before their fix.
+- What random programs cannot see has 98 tests of its own (`tests/arrive.sh`, `vendor.sh`, `wakes.sh`, `frozen.sh`): C++ exceptions, signals at bad moments, `fork` and `execve` during a
+  translation, threads that end, code that changes, libraries that replace each other, later wakes in which a program does something else than in the first. 93 of them were seen to fail on a version before their fix.
+- 13 checks from outside (`outside.sh`): signals sent to the tool reach the program, its exit code comes back, and it inherits what it would inherit without the tool.
 
 It has been wrong before. A woken model once wrote "able" where the original wrote "unable"; a program that threw a C++ exception was aborted; for
 some hours the tool silently used the wrong vendor's table; and four races, which had survived everything else, showed when each of these tests ran dozens of times with ten at a time (one had shown before, as a single hang).
-Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times under load on each of three machines ([4,320 of 4,320](https://github.com/yafi-s/transplant/actions/runs/51846802459)).
+After the third run, reviewers who had to show each fault with a program found 26 more in the supervisor, nearly all of them old. The worst: a program that a woken shell starts, in a later wake of the same snapshot, could go on with wrong numbers and no message.
+All but two are corrected (those are under Limits), and that is why there is a fourth run.
+Each of these is now a test. The 71 programs of `arrive.sh` run 24 times under load, on each of four machines; with the other tests that made [7,244 runs without a failure](https://github.com/yafi-s/transplant/actions/runs/51877998004).
 
 ## Limits
 
@@ -135,7 +140,9 @@ Each of these is now a test, and the 60 programs of `arrive.sh` run 24 times und
   freeze it), a program that may not map any more memory. A signal with a handler costs about 0.3 ms
   ([`bench/signals.c`](bench/signals.c), Ryzen 7 5800X in a virtual machine), so a timer faster than about 3 kHz leaves no time for the program.
 - Code without unwind information or symbols is followed from where it is entered. `rcpps` in such code is not found; the tool counts the places it left alone.
-- It needs root, because CRIU does, and it stays attached to the program.
+- System calls that the tool has to interrupt are continued so that the program does not notice. Two exceptions: a wait with a time limit may last up to twice as long, and calls with a list of buffers (`writev`, `sendmsg`) or for
+  `io_uring` may return early, as they would after a signal.
+- It needs root, because CRIU does. It stays attached to the program, which cannot be debugged at the same time. Without root, programs that gain privileges (`sudo`, `ping`) or hide their memory (`ssh-agent`) do not run under `transplant run`.
 
 ## Related work
 
