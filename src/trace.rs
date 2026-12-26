@@ -22,7 +22,7 @@ const NEW_PROGRAM: i32 = libc::SIGTRAP | libc::PTRACE_EVENT_EXEC << 8;
 fn replaced(t: i32) -> bool { EXECING.load(std::sync::atomic::Ordering::Relaxed) != t && why(t) == Ok(NEW_PROGRAM) }
 /// Is the memory we reach under this number no longer the one we mean? The thread we work for stands still. If it does not, it has been swept away by an `execve`.
 fn left(t: i32) -> bool { EXECING.load(std::sync::atomic::Ordering::Relaxed) != t && matches!(why(t), Ok(NEW_PROGRAM) | Err(libc::ESRCH)) }
-/// Threads that repeat a wait with a time limit. They are to stop when the system call ends, see `Wait`.
+/// Threads that repeat a system call. They are to stop when it ends, see `Wait`.
 static WATCHED: std::sync::Mutex<std::collections::BTreeSet<i32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 fn pt(req: Req, tid: i32, addr: usize, data: usize) -> Result<i64> { pt1(if req == libc::PTRACE_CONT && WATCHED.lock().unwrap().contains(&tid) { libc::PTRACE_SYSCALL } else { req }, tid, addr, data) }
 /// What changes a thread or lets it run is for the thread we know, not for the new program under its number.
@@ -64,12 +64,13 @@ struct Thread { pid: i32, sh: Shadow, started: bool, /// address of this thread'
     entering: bool, /// a fault has just put it back in front of the instruction
     back: bool, /// the system call that `again` has let it repeat: where, and its number
     repeats: Option<(u64, u64)>, /// asleep in `vfork` until its child, which borrows the memory, has ended or become another program; it will go on here
-    waits: Option<u64>, /// a wait with a time limit that it repeats
+    waits: Option<u64>, /// what it knows about the system call that it repeats
     wait: Option<Wait> }
-/// A system call with a time limit that has been interrupted by us and not by the program's doing: since when it has been repeated, the limit, and what it
-/// returns when that has passed. Every repetition begins with the whole limit, so one that is interrupted again and again would never end.
+/// A system call that has been interrupted by us and not by the program's doing: since when it has been repeated, its time limit, and what it returns when that
+/// has passed. Every repetition begins with the whole limit, so one that is interrupted again and again would never end.
 #[derive(Clone)]
-struct Wait { since: std::time::Instant, limit: std::time::Duration, over: i64 }
+struct Wait { since: std::time::Instant, limit: Option<(std::time::Duration, i64)>, /// so many bytes have been transferred. The call is to go on with the rest, and the program to see the sum; where they are and how many there are, says the program
+    done: u64, was: (u64, u64) }
 
 /// State set aside while a signal handler runs. On the source CPU the kernel keeps all of it in the signal frame; here it can only keep the part this CPU has.
 #[derive(Clone)]
@@ -219,17 +220,25 @@ impl Tracer {
     fn at_ours(&self, tid: i32) -> bool { let a = ip(tid) - 1; self.spaces.get(&self.th[&tid].pid).is_some_and(|s| s.returns.contains_key(&a) || s.linker.is_some_and(|l| l.0 == a) || s.covered.contains_key(&a) || s.stops.get(&a).is_some_and(|x| x.1 == 0xcc)) }
     /// A thread we had stopped is about to go on. If that has ended a wait, let it wait again. It may have been stopped once more before it could.
     fn repeat(&mut self, t: i32) {
-        if self.repeating(t) { return } let at = again(t); let Some(x) = self.th.get_mut(&t) else { return }; x.repeats = at; if at.is_none() { return } let Some(mut r) = regs(t) else { return };
+        if self.repeating(t) { return } let Some(mut r) = regs(t) else { return }; let part = cut_short(t, &r); let Some(x) = self.th.get_mut(&t) else { return }; x.repeats = None; let known = x.wait.take(); let since = known.as_ref().map_or_else(std::time::Instant::now, |w| w.since);
+        if part {
+            let limit = known.map_or_else(|| limit(t, r.orig_rax, &r), |w| w.limit); if limit.is_some_and(|l| since.elapsed() >= l.0) { return self.unwatch(t) }
+            let w = Wait { since, limit, done: r.rax, was: (r.rsi, r.rdx) }; (r.rsi, r.rdx) = (r.rsi + w.done, r.rdx - w.done); r.rax = r.orig_rax; r.orig_rax = !0; r.rip -= 2; if pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize).is_err() { return }
+            x.repeats = Some((r.rip, r.rax)); x.wait = Some(w); WATCHED.lock().unwrap().insert(t); return
+        }
+        x.wait = known; let at = again(t); x.repeats = at; if at.is_none() { return } let Some(mut r) = regs(t) else { return };
         match &x.wait {
-            Some(w) if w.since.elapsed() >= w.limit => { r.rip += 2; r.rax = w.over as u64; if pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize).is_ok() { x.repeats = None; self.unwatch(t) } }
+            Some(Wait { since, limit: Some((limit, over)), .. }) if since.elapsed() >= *limit => { r.rip += 2; r.rax = *over as u64; if pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize).is_ok() { x.repeats = None; self.unwatch(t) } }
             Some(_) => {}
-            None => if let Some((limit, over)) = limit(t, &r) { x.wait = Some(Wait { since: std::time::Instant::now(), limit, over }); WATCHED.lock().unwrap().insert(t); }
+            // Watch it also if it has no limit: the kernel may wake a thread for a signal that another one then takes, and of that we are not told.
+            None => { x.wait = Some(Wait { since, limit: limit(t, r.rax, &r), done: 0, was: (r.rsi, r.rdx) }); WATCHED.lock().unwrap().insert(t); }
         }
     }
     /// What the thread waits for in a system call that ends with EINTR has been interrupted for the program as well: by a signal with a handler, or because the
     /// process has been stopped. Nothing is to repeat it.
     fn stays_interrupted(&mut self, tid: i32) -> Result<()> {
-        const EINTR: u64 = -(libc::EINTR as i64) as u64; let again = self.repeating(tid); let mut r = regs(tid).ok_or(Error::from_raw_os_error(libc::ESRCH))?; if again { r.rip += 2; r.rax = EINTR } else if r.rax != EINTR || (r.orig_rax as i64) < 0 { return Ok(()) }
+        let again = self.repeating(tid); let mut r = regs(tid).ok_or(Error::from_raw_os_error(libc::ESRCH))?;
+        if again { r.rip += 2; r.rax = match &self.th[&tid].wait { Some(w) if w.done > 0 => { (r.rsi, r.rdx) = w.was; w.done } _ => -(libc::EINTR as i64) as u64 } } else if (r.orig_rax as i64) < 0 || RESTART.contains(&(r.rax as i64)) { return Ok(()) }
         r.orig_rax = !0; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; self.th.get_mut(&tid).unwrap().repeats = None; self.unwatch(tid); Ok(())
     }
     /// The wait is over, one way or another.
@@ -238,7 +247,10 @@ impl Tracer {
     fn passed(&mut self, tid: i32) -> Result<()> {
         let mut b = [0u8; 88]; pt(0x420e, tid, b.len(), b.as_mut_ptr() as usize)?;
         match b[0] { 1 => if self.th.get_mut(&tid).unwrap().repeats.take().is_none() { self.unwatch(tid) } /* not the one we let it repeat: that has returned EINTR to the program */
-            2 => if regs(tid).is_some_and(|r| r.rax as i64 == -(libc::EINTR as i64)) { self.repeat(tid) } else { self.unwatch(tid) } _ => {} }
+            2 => { let mut r = regs(tid).ok_or(Error::from_raw_os_error(libc::ESRCH))?; let v = r.rax as i64; let mut more = v == -(libc::EINTR as i64);
+                if let Some(w) = self.th[&tid].wait.as_ref().filter(|w| w.done > 0) { r.rax = w.done + v.max(0) as u64; (r.rsi, r.rdx) = w.was; more = r.rax < w.was.1 && (more || RESTART.contains(&v) || v > 0); pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; }
+                else if r.orig_rax as i64 == libc::SYS_connect && v == -(libc::EALREADY as i64) { r.rax = -(libc::EINPROGRESS as i64) as u64; pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; } // what a first call returns at its limit
+                if more { self.repeat(tid) } else { self.unwatch(tid) } } _ => {} }
         pt(libc::PTRACE_CONT, tid, 0, 0).map(|_| ())
     }
     /// Does it still stand in front of the system call that it is to repeat?
@@ -711,7 +723,7 @@ impl Tracer {
             // A stop of a thread that is no more, because another one has called `execve` since. That will be reported under the same number.
             if libc::WIFSTOPPED(st) { let new = st >> 16 == libc::PTRACE_EVENT_EXEC; EXECING.store(if new { tid } else { 0 }, std::sync::atomic::Ordering::Relaxed); if !new && replaced(tid) { continue } if let Some(t) = self.th.get(&tid) { VIA.lock().unwrap().insert(t.pid, tid); /* it stands still, and has the right memory in any case */ } }
             // (A child that has the number of one in an earlier wake has to have begun: before its first stop is dealt with it has no area for its registers.)
-            if let Some(p) = self.th.get(&tid).filter(|t| t.started && t.waits.is_none()).map(|t| t.pid).filter(|p| libc::WIFSTOPPED(st) && (self.old.contains_key(p) || self.asleep.contains(p))) { let new = self.asleep.remove(&p); if let Some(k) = self.old.remove(&p) { if let Err(e) = self.install(tid, p, k) { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(e) } } } if new && !self.native { if let Err(e) = self.ahead(tid, p) { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(e) } } } if st >> 16 == libc::PTRACE_EVENT_STOP { let _ = pt(libc::PTRACE_CONT, tid, 0, 0); continue } }
+            if let Some(p) = self.th.get(&tid).filter(|t| t.started && t.waits.is_none()).map(|t| t.pid).filter(|p| libc::WIFSTOPPED(st) && !(1..=6).contains(&(st >> 16)) /* in the middle of `fork`, `clone` or `execve` it cannot do anything for us, and has the wrong program */ && (self.old.contains_key(p) || self.asleep.contains(p))) { let mut si: libc::siginfo_t = unsafe { std::mem::zeroed() }; let told = st >> 16 == 0 && pt(libc::PTRACE_GETSIGINFO, tid, 0, &mut si as *mut _ as usize).is_ok(); let new = self.asleep.remove(&p); if let Some(k) = self.old.remove(&p) { if let Err(e) = self.install(tid, p, k) { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(e) } } } if new && !self.native { if let Err(e) = self.ahead(tid, p) { if e.raw_os_error() != Some(libc::ESRCH) && !dying(tid) { return Err(e) } } } if told { let _ = pt(libc::PTRACE_SETSIGINFO, tid, 0, &si as *const _ as usize); /* it has been made to do things since, and stopped with other signals */ } if st >> 16 == libc::PTRACE_EVENT_STOP { let _ = pt(libc::PTRACE_CONT, tid, 0, 0); continue } }
             if libc::WIFEXITED(st) || libc::WIFSIGNALED(st) { forget_via(tid); self.unwatch(tid); if let Some(t) = self.th.remove(&tid) { if let Some(s) = self.spaces.get_mut(&t.pid) { s.areas.extend(t.area.into_iter().chain(t.frames.iter().filter_map(|f| f.area))) } if tid == t.pid {
                 if self.inherit(tid) {}
                 else { if self.store.is_some() { if let Some(k) = self.keep(tid) { self.gone.insert(tid, k); } } self.ended.retain(|e| e.0.elapsed().as_secs() < 5); if let Some(s) = self.spaces.remove(&tid) { if self.ended.len() < 16 { self.ended.push((std::time::Instant::now(), s)) } } } } } if tid == self.main { self.exit = Some(if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 128 + libc::WTERMSIG(st) }) } if self.th.is_empty() { return Ok(()) } continue }
@@ -765,7 +777,12 @@ impl Tracer {
     /// Put them in place, before the process runs. `tid` is stopped.
     fn install(&mut self, tid: i32, pid: i32, k: Kept) -> Result<()> {
         if !self.only_soft && self.spaces.get(&pid).is_none_or(|s| s.regions.is_empty()) { let s = self.spaces.entry(pid).or_default(); s.kept.exchanged = k.exchanged.clone(); /* a process with this number was another program in the earlier wake? */ if k.place != 0 && mapped(pid).is_ok_and(|m| place(&m) == k.place) { let s = self.spaces.get_mut(&pid).unwrap(); (s.kept.plain, s.kept.known, s.kept.place) = (k.plain.clone(), k.known.clone(), k.place) } }
-        let t0 = std::time::Instant::now(); if k.regions.is_empty() || self.only_soft || self.uses_gs(tid, pid) || self.spaces.get(&pid).is_some_and(|s| !s.regions.is_empty()) { return Ok(()) /* a child that has inherited everything already */ } let held = self.stop_others(tid); let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(pid); let mut at: Vec<u64> = vec![]; let mut sure = true;
+        let t0 = std::time::Instant::now(); if k.regions.is_empty() || self.only_soft || self.uses_gs(tid, pid) || self.spaces.get(&pid).is_some_and(|s| !s.regions.is_empty()) { return Ok(()) /* a child that has inherited everything already */ } let held = self.stop_others(tid); self.still = Some(pid); let r = self.install1(tid, pid, k); self.still = None; self.release(pid, held);
+        let (good, later) = r?; self.stats.recalled += good; self.patch(tid, pid, &later)?; if self.verbose { eprintln!("transplant: {good} translations from earlier wakes in place after {:.1} ms", t0.elapsed().as_secs_f64() * 1e3) } Ok(())
+    }
+    /// Returns how many, and the jumps that lead there.
+    fn install1(&mut self, tid: i32, pid: i32, k: Kept) -> Result<(u64, Vec<(u64, u64, u8)>)> {
+        let dead = |_| Error::from_raw_os_error(libc::ESRCH); let mut m = Remote(pid); let mut at: Vec<u64> = vec![]; let mut sure = true;
         for t in self.th.iter().filter(|(_, x)| x.pid == pid).map(|(t, _)| *t) { let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_ok() { at.push(r.rip) } else { sure = false } }
         let mut good = 0; let mut later: Vec<(u64, u64, u8)> = vec![]; if sure {
             let mut placed = vec![]; for (base, used, pool) in &k.regions { if !matches!(self.syscall(tid, 9, [*base, REGION, 7, 0x100022, !0, 0]), Ok(a) if a == *base) { continue } m.write(*base, pool).map_err(dead)?; let mut p = Pool::new(*base); p.fill(pool); self.spaces.entry(pid).or_default().regions.push(Region { base: *base, used: *used, pool: std::sync::Arc::new(std::sync::Mutex::new(p)) }); placed.push(*base..*base + REGION) }
@@ -776,8 +793,7 @@ impl Tracer {
                 for (a, (l, v, room)) in &u.side { s.side.insert(*a, (f.clone(), *l, if u.jumps.iter().any(|j| j.0 == *a) { 4 } else { 0 }, *v, *room)); } u.jumps.retain(|j| has(j.1) && !at.iter().any(|r| (j.0 + 1..j.0 + 5).contains(r))); jumps.extend(u.jumps.iter().copied()); s.kept.units.push(u); good += 1 }
             self.spaces.get_mut(&pid).unwrap().back.append(&mut records.into_iter().collect()); { let s = self.spaces.get_mut(&pid).unwrap(); s.kept.extra = extra; } if good > 0 { self.equip(tid, pid)?; let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; pt(libc::PTRACE_GETREGS, tid, 0, &mut r as *mut _ as usize)?; r.gs_base = self.th[&tid].area.unwrap(); pt(libc::PTRACE_SETREGS, tid, 0, &r as *const _ as usize)?; later = jumps; }
         }
-        self.release(pid, held);
-        self.stats.recalled += good; self.patch(tid, pid, &later)?; if self.verbose { eprintln!("transplant: {good} translations from earlier wakes in place after {:.1} ms", t0.elapsed().as_secs_f64() * 1e3) } Ok(())
+        Ok((good, later))
     }
     /// Let threads go on that were stopped right after the restore.
     fn release(&mut self, pid: i32, held: Vec<i32>) {
@@ -932,21 +948,37 @@ fn place(maps: &[elf::Map]) -> u64 { layout(&maps.iter().filter(|x| x.name.start
 fn layout(maps: &[elf::Map]) -> u64 {
     use std::os::unix::fs::MetadataExt; maps.iter().filter(|x| x.exec).fold(cache::START, |h, x| { let f = std::fs::metadata(&x.name).map_or([0; 3], |m| [m.len(), m.mtime() as u64, m.mtime_nsec() as u64]); let h = [x.start, x.end, x.off, f[0], f[1], f[2]].iter().fold(h, |h, v| cache::hash(h, &v.to_le_bytes())); cache::hash(h, x.name.as_bytes()) }).max(1)
 }
+/// What the kernel returns to itself where it is going to repeat a system call.
+const RESTART: std::ops::RangeInclusive<i64> = -516..=-512;
 /// Some waits end with EINTR although no handler has run: because we have stopped the thread (signal(7), "Interruption of system calls by stop signals"), or
-/// because of a signal that is ignored, which a program without a tracer would not even notice. Repeat them. `close` and `connect` have done their part.
+/// because of a signal that is ignored, which a program without a tracer would not even notice, or that another thread has taken. Repeat them. `close` has done
+/// its part. If a signal is on its way that the program handles, `event` will take this back.
 fn again(t: i32) -> Option<(u64, u64)> {
-    let mut r: libc::user_regs_struct = unsafe { std::mem::zeroed() }; if pt(libc::PTRACE_GETREGS, t, 0, &mut r as *mut _ as usize).is_err() || r.rax as i64 != -(libc::EINTR as i64) || (r.orig_rax as i64) < 0 || matches!(r.orig_rax as i64, libc::SYS_close | libc::SYS_connect | libc::SYS_close_range | libc::SYS_dup2 | libc::SYS_dup3) { return None }
-    if (status(t, "SigPnd:").unwrap_or(0) | status(t, "ShdPnd:").unwrap_or(0)) & !status(t, "SigBlk:").unwrap_or(0) != 0 { return None } r.rax = r.orig_rax; r.orig_rax = !0; r.rip -= 2; pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize).ok().map(|_| (r.rip, r.rax))
+    let mut r = regs(t)?; if r.rax as i64 != -(libc::EINTR as i64) || (r.orig_rax as i64) < 0 || matches!(r.orig_rax as i64, libc::SYS_close | libc::SYS_close_range | libc::SYS_dup2 | libc::SYS_dup3) { return None }
+    r.rax = r.orig_rax; r.orig_rax = !0; r.rip -= 2; pt(libc::PTRACE_SETREGS, t, 0, &r as *const _ as usize).ok().map(|_| (r.rip, r.rax))
+}
+/// A descriptor of another thread, for us to ask about.
+fn descriptor(t: i32, fd: i32) -> Option<std::os::fd::OwnedFd> { use std::os::fd::FromRawFd; unsafe {
+    let mut p = libc::syscall(libc::SYS_pidfd_open, t, libc::O_EXCL /* PIDFD_THREAD, Linux 6.9 */) as i32; if p < 0 { p = libc::syscall(libc::SYS_pidfd_open, tgid(t)?, 0) as i32 } if p < 0 { return None }
+    let f = libc::syscall(libc::SYS_pidfd_getfd, p, fd, 0) as i32; libc::close(p); (f >= 0).then(|| std::os::fd::OwnedFd::from_raw_fd(f)) } }
+fn option<T>(f: &std::os::fd::OwnedFd, which: i32) -> Option<T> { use std::os::fd::AsRawFd; let mut v: T = unsafe { std::mem::zeroed() }; let mut n = std::mem::size_of::<T>() as libc::socklen_t; (unsafe { libc::getsockopt(f.as_raw_fd(), libc::SOL_SOCKET, which, &mut v as *mut _ as _, &mut n) } == 0).then_some(v) }
+/// Has a transfer ended before it was complete, which a blocking `write` to a pipe, a stream or a terminal does only if it is interrupted, and `recv` with
+/// MSG_WAITALL as well? (Or at the end of a stream; then the rest will be nothing.)
+fn cut_short(t: i32, r: &libc::user_regs_struct) -> bool {
+    use std::os::fd::AsRawFd; let flags = r.r10 as i32; let sends = match r.orig_rax as i64 { libc::SYS_write => true, libc::SYS_sendto => flags & libc::MSG_DONTWAIT == 0, libc::SYS_recvfrom if flags & (libc::MSG_WAITALL | libc::MSG_DONTWAIT | libc::MSG_PEEK) == libc::MSG_WAITALL => false, _ => return false };
+    if r.rax as i64 <= 0 || r.rax >= r.rdx { return false } let Some(f) = descriptor(t, r.rdi as i32) else { return false }; let n = f.as_raw_fd(); if unsafe { libc::fcntl(n, libc::F_GETFL) } & libc::O_NONBLOCK != 0 { return false }
+    if let Some(k) = option::<i32>(&f, libc::SO_TYPE) { return k == libc::SOCK_STREAM } let mut st: libc::stat = unsafe { std::mem::zeroed() }; sends && unsafe { libc::fstat(n, &mut st) == 0 && (st.st_mode & libc::S_IFMT == libc::S_IFIFO || libc::isatty(n) == 1) }
 }
 /// The time limit of the system call this thread stands in front of, and what the call returns when it has passed. Only those that end with EINTR when a thread
 /// is stopped: the kernel repeats the others by itself, with the time that is left. A socket may have a limit of its own.
-fn limit(t: i32, r: &libc::user_regs_struct) -> Option<(std::time::Duration, i64)> {
+fn limit(t: i32, nr: u64, r: &libc::user_regs_struct) -> Option<(std::time::Duration, i64)> {
     use std::time::Duration; const AGAIN: i64 = -(libc::EAGAIN as i64); let time = |a: u64| { let mut b = [0u8; 16]; (a != 0 && Remote(t).read(a, &mut b).is_ok()).then(|| Duration::new(u64::from_le_bytes(b[..8].try_into().unwrap()), u32::from_le_bytes(b[8..12].try_into().unwrap()).min(999_999_999))) };
-    let socket = |which: i32| { let get = || unsafe { let p = libc::syscall(libc::SYS_pidfd_open, tgid(t)?, 0) as i32; if p < 0 { return None } let f = libc::syscall(libc::SYS_pidfd_getfd, p, r.rdi as i32, 0) as i32; libc::close(p); if f < 0 { return None } let mut t: libc::timeval = std::mem::zeroed(); let mut n = std::mem::size_of_val(&t) as libc::socklen_t; let e = libc::getsockopt(f, libc::SOL_SOCKET, which, &mut t as *mut _ as _, &mut n); libc::close(f); (e == 0).then(|| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000)) }; get().filter(|t| !t.is_zero()).map(|t| (t, AGAIN)) };
-    match r.rax as i64 {
+    let socket = |which: i32| { let v: libc::timeval = option(&descriptor(t, r.rdi as i32)?, which)?; let d = Duration::new(v.tv_sec as u64, v.tv_usec as u32 * 1000); (!d.is_zero()).then_some((d, AGAIN)) };
+    match nr as i64 {
+        libc::SYS_connect => { let mut b = [0u8; 2]; let unix = Remote(t).read(r.rsi, &mut b).is_ok() && u16::from_le_bytes(b) as i32 == libc::AF_UNIX; socket(libc::SO_SNDTIMEO).map(|l| (l.0, if unix { AGAIN } else { -(libc::EINPROGRESS as i64) })) }
         libc::SYS_epoll_wait | libc::SYS_epoll_pwait => (r.r10 as i32 >= 0).then(|| (Duration::from_millis(r.r10 as u32 as u64), 0)), libc::SYS_epoll_pwait2 => time(r.r10).map(|t| (t, 0)), libc::SYS_io_getevents | libc::SYS_io_pgetevents => time(r.r8).map(|t| (t, 0)),
         libc::SYS_semtimedop => time(r.r10).map(|t| (t, AGAIN)), libc::SYS_rt_sigtimedwait => time(r.rdx).map(|t| (t, AGAIN)),
-        libc::SYS_read | libc::SYS_readv | libc::SYS_recvfrom | libc::SYS_recvmsg | libc::SYS_accept | libc::SYS_accept4 => socket(libc::SO_RCVTIMEO), libc::SYS_write | libc::SYS_writev | libc::SYS_sendto | libc::SYS_sendmsg => socket(libc::SO_SNDTIMEO), _ => None }
+        libc::SYS_read | libc::SYS_readv | libc::SYS_recvfrom | libc::SYS_recvmsg | libc::SYS_recvmmsg | libc::SYS_accept | libc::SYS_accept4 => socket(libc::SO_RCVTIMEO), libc::SYS_write | libc::SYS_writev | libc::SYS_sendto | libc::SYS_sendmsg => socket(libc::SO_SNDTIMEO), _ => None }
 }
 /// A line of `/proc/T/status` that holds a hexadecimal number.
 fn status(t: i32, key: &str) -> Option<u64> { std::fs::read_to_string(format!("/proc/{t}/status")).ok()?.lines().find_map(|l| u64::from_str_radix(l.strip_prefix(key)?.trim(), 16).ok()) }
