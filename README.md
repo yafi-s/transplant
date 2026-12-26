@@ -153,3 +153,9 @@ Each of these is now a test. The 71 programs of `arrive.sh` run 24 times under l
 [Dr.avx](https://github.com/solecnugit/Dr.avx) (CGO 2026) translates AVX-512 to AVX2 for programs it starts, on DynamoRIO. A patent of Montage Technology
 (US 12817653) emulates missing instructions after moving a whole virtual machine. Chimera (EuroSys 2026) rewrites RISC-V extensions between unequal cores.
 `rr` replays recordings across vendors. A longer, checked list with what we read of each: [paper/related.md](paper/related.md).
+
+## Licence
+
+The code is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. The paper in `paper/` is not covered by them.
+
+Unless you say otherwise, anything you contribute to the code is under both, as the Apache licence describes, without further conditions.
