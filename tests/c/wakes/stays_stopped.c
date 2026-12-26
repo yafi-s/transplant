@@ -1,0 +1,7 @@
+// A parent with two children, one of which was stopped (kill -STOP) before the freeze. After the wake that one is still stopped until the parent lets it go on, and nobody gets a SIGCONT that no one has sent
+#include "../arrive/many.h"
+static volatile struct { int conts, work, wrong; } *m; static int me; static void h(int s) { m[me].conts++; }
+static void child(int k) { me = k; signal(SIGCONT, h); for (int i = 0;; i++) { if (!access("go", F_OK)) /* before the wake there is no AVX-512 here */ m[k].wrong |= !good(i & 7, i); m[k].work++; usleep(1000); } }
+int main(void) { int f = open("shared", O_RDWR | O_CREAT, 0600); ftruncate(f, 4096); m = mmap(0, 4096, 3, MAP_SHARED, f, 0); close(f); /* CRIU without root does not keep anonymous memory shared */ signal(SIGCONT, h); int p[3]; for (int k = 1; k < 3; k++) if (!(p[k] = fork())) child(k); ms(50); int st; memset((void *)m, 0, 4096); kill(p[1], SIGSTOP); waitpid(p[1], &st, WUNTRACED);
+    while (access("go", F_OK)) usleep(20000); ms(200); int a = m[1].work, b = m[2].work; ms(200); FILE *o = fopen("out", "w"); fprintf(o, "one %s, the other %s, SIGCONT %d %d %d; ", m[1].work == a ? "stands still" : "RUNS", m[2].work != b ? "runs" : "STANDS STILL", m[0].conts, m[1].conts, m[2].conts);
+    a = m[1].work; kill(p[1], SIGCONT); ms(300); fprintf(o, "then it %s, SIGCONT %d, %s\n", m[1].work != a ? "runs" : "STANDS STILL", m[1].conts, m[1].wrong | m[2].wrong ? "WRONG" : "right"); fclose(o); for (int k = 1; k < 3; k++) { kill(p[k], SIGKILL); waitpid(p[k], &st, 0); } return 0; }

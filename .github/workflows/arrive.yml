@@ -5,7 +5,7 @@ name: arrive
 # `frozen` is a list of commits (or `here`): snapshots made with AVX-512 are woken without it by the tool of each, see frozen.sh.
 on:
   workflow_dispatch: { inputs: { commit: { default: '' }, tests: { default: '' }, vendor: { default: '' }, frozen: { default: '' }, mutant: { default: '' }, repeat: { default: '24' }, at_once: { default: '10' } } }
-  push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
+  push: { branches: [main, dev/next], paths: ['src/**', 'tests/arrive.sh', 'tests/outside.sh', 'tests/c/arrive/**', '.github/workflows/arrive.yml'] }
 jobs:
   a:
     if: ${{ !inputs.frozen && !inputs.commit }}
@@ -18,6 +18,7 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo; rustup target add x86_64-unknown-linux-musl; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1
       - run: bash tests/arrive.sh target/x86_64-unknown-linux-musl/release/transplant $TESTS
+      - run: bash tests/outside.sh target/x86_64-unknown-linux-musl/release/transplant
       - if: ${{ !cancelled() && inputs.vendor }}
         run: |
           bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; criu --version
@@ -39,7 +40,7 @@ jobs:
           if [ -n "$VENDOR" ]; then bash tools/fetch_criu.sh > fetch.log 2>&1 && sudo apt-get install -y -qq ./criu/*.deb > /dev/null; fi
           grep -m1 'model name' /proc/cpuinfo > took-part.txt; failed=0
           for c in $COMMITS; do now=0; if [ $c = here ]; then c=$GITHUB_SHA; now=1; fi; echo "===== $(git log -1 --oneline $c)"; rm -rf src; git checkout -q $c -- src Cargo.toml Cargo.lock; cargo build --release --target x86_64-unknown-linux-musl --bin transplant 2>&1 | tail -1; B=target/x86_64-unknown-linux-musl/release/transplant
-            if [ -n "$TESTS" ]; then bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); if [ "${AGAIN:-1}" -gt 1 ]; then echo "--- again, under load"; REPEAT=$AGAIN JOBS=$AT_ONCE bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); fi; fi
+            if [ -n "$TESTS" ]; then bash tests/outside.sh $B || failed=$((failed + now)); bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); if [ "${AGAIN:-1}" -gt 1 ]; then echo "--- again, under load"; REPEAT=$AGAIN JOBS=$AT_ONCE bash tests/arrive.sh $B $TESTS || failed=$((failed + now)); fi; fi
             if [ -n "$VENDOR" ]; then sudo bash tests/vendor.sh $B $VENDOR || failed=$((failed + now)); fi; done; [ $failed = 0 ]
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

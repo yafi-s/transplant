@@ -82,9 +82,11 @@ fn key() -> u64 { static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new(
 
 pub fn save(path: &std::path::Path, k: &[(u32, &Kept)]) -> std::io::Result<()> {
     let mut o = b"transplant cache\n".to_vec(); key().put(&mut o); k.len().put(&mut o); for (p, x) in k { p.put(&mut o); x.put(&mut o) } let h = hash(START, &o); h.put(&mut o);
-    let t = path.with_extension(format!("tmp{}", std::process::id())); { use std::io::Write; use std::os::unix::fs::OpenOptionsExt; let _ = std::fs::remove_file(&t); std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&t)?.write_all(&o)? } std::fs::rename(&t, path)?;
-    // Other builds and other CPUs leave files as well. Eight are enough.
-    let Some(d) = path.parent() else { return Ok(()) }; let mut v: Vec<_> = std::fs::read_dir(d)?.flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); n.starts_with("transplant-") && n.ends_with(".cache") && n.len() == 33 }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect(); v.sort(); for (_, p) in v.iter().take(v.len().saturating_sub(8)) { let _ = std::fs::remove_file(p); } Ok(())
+    let t = path.with_extension(format!("tmp{}", std::process::id())); let _ = std::fs::remove_file(&t); let put = || { use std::io::Write; use std::os::unix::fs::OpenOptionsExt; std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&t)?.write_all(&o)?; std::fs::rename(&t, path) };
+    if let Err(e) = put() { let _ = std::fs::remove_file(&t); return Err(e) } // the disk may be full
+    // Other builds and other CPUs leave files as well. Eight are enough. And a wake that was killed while it wrote has left half of one.
+    let Some(d) = path.parent() else { return Ok(()) }; for e in std::fs::read_dir(d)?.flatten() { let n = e.file_name(); let n = n.to_string_lossy(); if n.starts_with("transplant-") && n.contains(".tmp") && e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|x| x.as_secs() > 600)) { let _ = std::fs::remove_file(e.path()); } }
+    let mut v: Vec<_> = std::fs::read_dir(d)?.flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); n.starts_with("transplant-") && n.ends_with(".cache") && n.len() == 33 }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect(); v.sort(); for (_, p) in v.iter().take(v.len().saturating_sub(8)) { let _ = std::fs::remove_file(p); } Ok(())
 }
 /// The bytes of a file that only root or the user could have written: they are going to be executed.
 fn trusted(path: &std::path::Path) -> Option<Vec<u8>> {

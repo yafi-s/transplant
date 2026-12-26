@@ -42,6 +42,8 @@ pub fn pstree(dir: &Path) -> std::io::Result<Vec<Task>> {
     Ok(entries(&dir.join("pstree.img"))?.iter().filter_map(|e| { let f = fields(e)?; Some(Task { pid: int(&f, 1)? as i32, threads: ints(&f, 5).into_iter().map(|x| x as i32).collect() }) }).collect())
 }
 
+/// Was it stopped when it was frozen, as by `kill -STOP`?
+pub fn stopped(dir: &Path, pid: i32) -> bool { (|| { let e = entries(&dir.join(format!("core-{pid}.img"))).ok()?; int(&fields(msg(&fields(e.first()?)?, 3)?)?, 1) })() == Some(3) }
 /// Where the signal handlers of a process return to (`sa_restorer`).
 pub fn restorers(dir: &Path, pid: i32) -> Vec<u64> {
     (|| { let e = entries(&dir.join(format!("core-{pid}.img"))).ok()?; let f = fields(e.first()?)?; let t = fields(msg(&f, 3)?)?; let mut v: Vec<u64> = t.iter().filter_map(|(k, v)| match v { Val::Bytes(b) if *k == 15 => { let s = fields(b)?; (int(&s, 1)? > 1).then(|| int(&s, 3)).flatten() } _ => None }).filter(|a| *a != 0).collect(); v.sort(); v.dedup(); Some(v) })().unwrap_or_default()
