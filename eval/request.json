@@ -1,12 +1,15 @@
 {
- "note": "fourth registered run, step 2",
+ "note": "fourth registered run, step vendor",
  "tool": "7be7fd45ffcffb41a6da21b974838eac797e29c2",
  "reuse_run": "51818996226",
- "window": 30,
- "minutes": 150,
- "methods": "criu,transplant,transplant+cached,transplant+third,transplant@e36101c4bd8b,transplant@e36101c4bd8b+cached",
- "part": [
-  2,
-  2
- ]
+ "window": 15,
+ "minutes": 60,
+ "methods": "criu,transplant",
+ "fresh": false,
+ "programs": [
+  "torch_tf",
+  "in_handler"
+ ],
+ "every_machine": true,
+ "control_methods": "criu,transplant"
 }
