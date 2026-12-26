@@ -317,7 +317,7 @@ Written by hand.
 ## The third registered run
 
 <!-- third registered run: begin -->
-Tool: e36101c. Written by `generate.py` from the records of [51847946336](records/51847946336/table.md), [51850381439](records/51850381439/table.md); the plan is [`PLAN.md`](PLAN.md).
+Tool: e36101c, src/ as in main at e36101c. Written by `generate.py` from the records of [51847946336](records/51847946336/table.md), [51850381439](records/51850381439/table.md); the plan is [`PLAN.md`](PLAN.md).
 
 154 snapshots of 26 real programs and 24 of 4 constructed ones, frozen on AMD EPYC 9V45, Intel Xeon Platinum 8573C, Intel Xeon 6973P-C, Intel Xeon 6975P-C, woken on AMD EPYC 7763, AMD EPYC 9V74 with AVX-512 hidden (11 machines), watched for 30 s.
 
@@ -422,6 +422,14 @@ Milliseconds, medians. "Older version" is that of the second run, woken in the s
 
 Over the real programs: median of the first wakes 0.18 s with the older version and 0.13 s with this one, of the second wakes 0.15 s and 0.065 s. "older / this" is the median over pairs from the same snapshot; its geometric mean over the programs is 1.33 for first and 1.82 for second wakes. Third wakes were made for one snapshot in three.
 <!-- third registered run: end -->
+
+## The fourth registered run
+
+@NOTE4@
+
+<!-- fourth registered run: begin -->
+Not finished.
+<!-- fourth registered run: end -->
 
 ### What these numbers do and do not say
 
