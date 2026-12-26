@@ -1,6 +1,6 @@
 # Where this stands (2026-12-25, night)
 
-**`main` is the final state of the day:** tool code 7be7fd4, four registered evaluations (`eval/PLAN.md`, `eval/RESULTS.md`, raw records in `eval/records`), README, paper (`paper/paper.tex` and `paper/paper.pdf`,
+**`main` is the final state of the day:** tool code 7be7fd4 (one constant is spelled as a number since, because the test programs did not compile without musl any more; the executable code is the same, byte for byte), four registered evaluations (`eval/PLAN.md`, `eval/RESULTS.md`, raw records in `eval/records`), README, paper (`paper/paper.tex` and `paper/paper.pdf`,
 compiles with tectonic), the picture of a recorded wake (`demo/`).
 
 | | first run, 18f6a0c | second, de3feb8 | third, e36101c, snapshots of the second | fourth, 7be7fd4, the same |

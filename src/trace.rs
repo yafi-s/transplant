@@ -992,7 +992,7 @@ fn limit(t: i32, nr: u64, r: &libc::user_regs_struct) -> Option<(std::time::Dura
     let socket = |which: i32| { let v: libc::timeval = option(&descriptor(t, r.rdi as i32)?, which)?; let d = Duration::new(v.tv_sec as u64, v.tv_usec as u32 * 1000); (!d.is_zero()).then_some((d, AGAIN)) };
     match nr as i64 {
         libc::SYS_connect => { let mut b = [0u8; 2]; let unix = Remote(t).read(r.rsi, &mut b).is_ok() && u16::from_le_bytes(b) as i32 == libc::AF_UNIX; socket(libc::SO_SNDTIMEO).map(|l| (l.0, if unix { AGAIN } else { -(libc::EINPROGRESS as i64) })) }
-        libc::SYS_epoll_wait | libc::SYS_epoll_pwait => (r.r10 as i32 >= 0).then(|| (Duration::from_millis(r.r10 as u32 as u64), 0)), libc::SYS_epoll_pwait2 => time(r.r10).map(|t| (t, 0)), libc::SYS_io_getevents | libc::SYS_io_pgetevents => time(r.r8).map(|t| (t, 0)),
+        libc::SYS_epoll_wait | libc::SYS_epoll_pwait => (r.r10 as i32 >= 0).then(|| (Duration::from_millis(r.r10 as u32 as u64), 0)), libc::SYS_epoll_pwait2 => time(r.r10).map(|t| (t, 0)), libc::SYS_io_getevents | 333 /* io_pgetevents */ => time(r.r8).map(|t| (t, 0)),
         libc::SYS_semtimedop => time(r.r10).map(|t| (t, AGAIN)), libc::SYS_rt_sigtimedwait => time(r.rdx).map(|t| (t, AGAIN)),
         libc::SYS_read | libc::SYS_readv | libc::SYS_recvfrom | libc::SYS_recvmsg | libc::SYS_recvmmsg | libc::SYS_accept | libc::SYS_accept4 => socket(libc::SO_RCVTIMEO), libc::SYS_write | libc::SYS_writev | libc::SYS_sendto | libc::SYS_sendmsg => socket(libc::SO_SNDTIMEO), _ => None }
 }
